@@ -705,7 +705,7 @@ scan_repo(){
      mv -f -- "$rf.failed" "$rf.failed.resubmitted"; rm -f -- "$rf.failed.reported" ;;
     23|70|75) ;;
     *) pf="$SHIP_POST_STATE_DIR/incidents/parked/$atom"
-      [[ ! -f $pf ]] || { echo "skip $atom parked unchanged key"; skip=$((skip+1)); continue; } # parked atom: a scan never re-hands over the same (atom, SHA) key; --submit clears the marker
+      [[ ! -f $pf || ( ${filter_atom:-} == "$atom" && ${watch:-0} != 1 ) ]] || { echo "skip $atom parked unchanged key"; skip=$((skip+1)); continue; } # parked atom: only an explicit one-shot call for this atom (--atom/--submit, not --watch) re-hands over the same (atom, SHA) key
     ;;
    esac
   fi
