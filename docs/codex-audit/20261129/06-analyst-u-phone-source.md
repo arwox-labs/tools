@@ -1,0 +1,13 @@
+КИНТ — только чтение. **Штатный источник телефона гостя — `GetGuestData`, ключ `Result.Телефон`.** В официальном примере запрос по ссылке на физлицо возвращает `"Телефон": null`. `KintClient::get()` уже извлекает `Result`, поэтому в PHP нужен `$data['Телефон']`. [КинтВики, §3.1.2.18 GetGuestData](https://wiki.kint.ru/API_%28Кинт%29#GetGuestData)
+
+| Метод | Поле по документации | Гость контакта 121 | Гость 2 | Гость 3 |
+|---|---|---|---|---|
+| `GetGuestData` | `Result.Телефон` | `curl error #6` | Не проверен | Не проверен |
+| `КартыГостя` | Телефон не указан. `Номер` в примере — номер карты | `curl error #6` | Не проверен | Не проверен |
+| `GetCatalog` по `яъФизическиеЛица` | Телефонный реквизит не указан. В примере `Fields=Наименование,Пол` | Не запрашивался | Не запрашивался | Не запрашивался |
+
+Для `КартыГостя` wiki указывает «стрРеквизиты (не поддерживается)». В общем описании API `Телефон` приведён как пример для `AdditionalProperties`; для `GetCatalog` по физлицам отдельный ключ телефона в ответе не показан. [КартыГостя](https://wiki.kint.ru/API_%28Кинт%29#КартыГостя) · [GetCatalog](https://wiki.kint.ru/API_%28Кинт%29#GetCatalog_(СписокЭлементов)) · [Параметры API](https://wiki.kint.ru/Описание_API_%28Кинт%29#Предопределенные_параметры_запроса)
+
+**Заполненность у трёх гостей не установлена.** При чтении брони сделки 287 клиент получил `curl error #6` — не удалось разрешить имя сервера КИНТ. По ссылке физлица из локального соответствия контакту 121 оба метода дали ту же ошибку. Для `GetGuestData` вариант с `Fields=Телефон` штатная политика отклонила до сети с `BLOCKED_KINT_READ_ONLY: parameter not allowed`. Живой вызов выполнен по документированному примеру без `Fields`. [KintReadOnlyPolicy.php:18](/root/workspaces/projects/.worktrees/codex/kint-phone/src/KintReadOnlyPolicy.php:18)
+
+**Что менять в коде.** `guestData()` берёт `Телефон` из строки брони или первого гостя документа. В `SyncEngine::resolveContact()` перед проверкой `no_phone`, если телефон пуст и есть ID физлица, вызвать `GetGuestData` с `['Физлицо' => ['Идентификатор' => $guestId]]`. Нормализованное значение `$data['Телефон']` передать в `$guest['Телефон']`. Ошибку чтения учитывать отдельно от успешного ответа с пустым полем. `contactFields()` уже переносит заполненный `Телефон` в `PHONE[0].VALUE`. [FieldMapper.php:281](/root/workspaces/projects/.worktrees/codex/kint-phone/src/FieldMapper.php:281) · [SyncEngine.php:898](/root/workspaces/projects/.worktrees/codex/kint-phone/src/SyncEngine.php:898) · [FieldMapper.php:269](/root/workspaces/projects/.worktrees/codex/kint-phone/src/FieldMapper.php:269)
