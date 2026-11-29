@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fail() {
+  printf 'vpn-index-sync-test: FAIL %s\n' "$1"
+  exit 1
+}
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+sync="$script_dir/vpn-index-sync"
+repo="$tmp/repo"
+mkdir -p "$repo/docs" "$repo/specs/050-vpn-test"
+git -C "$repo" init -q || fail git-init
+printf '# Hiddify X\nDetails\n' > "$repo/docs/hiddify-x.md"
+printf '# VPN test\nDetails\n' > "$repo/specs/050-vpn-test/spec.md"
+printf '# Plan\n' > "$repo/specs/050-vpn-test/plan.md"
+printf '# Tasks\n' > "$repo/specs/050-vpn-test/tasks.md"
+printf '# Ordinary document\nNo matching terms\n' > "$repo/docs/plain.md"
+cat > "$repo/docs/VPN.md" <<'EOF'
+# VPN index
+<!-- VPN-INDEX:AUTO:START -->
+old entry
+<!-- VPN-INDEX:AUTO:END -->
+EOF
+git -C "$repo" add docs/hiddify-x.md specs/050-vpn-test/spec.md specs/050-vpn-test/plan.md specs/050-vpn-test/tasks.md docs/plain.md docs/VPN.md || fail git-add
+"$sync" --repo "$repo" >/dev/null || fail sync
+block=$(sed -n '/VPN-INDEX:AUTO:START/,/VPN-INDEX:AUTO:END/p' "$repo/docs/VPN.md")
+[[ $(printf '%s\n' "$block" | grep -c '^| `') -eq 2 ]] || fail entry-count
+[[ $(printf '%s\n' "$block" | grep -c '^| `specs/050-vpn-test`') -eq 1 ]] || fail spec-row-count
+[[ "$block" == *'specs/050-vpn-test` | VPN test (3 файлов)'* ]] || fail spec-row-content
+[[ "$block" != *plain.md* ]] || fail plain-included
+"$sync" --check --repo "$repo" >/dev/null || fail check-current
+printf '# New VPN doc\n' > "$repo/docs/vpn-new.md"
+git -C "$repo" add docs/vpn-new.md || fail add-new
+set +e
+"$sync" --check --repo "$repo" >/dev/null 2>&1
+rc=$?
+set -e
+[[ $rc -eq 1 ]] || fail check-stale
+sed -i '/VPN-INDEX:AUTO:/d' "$repo/docs/VPN.md"
+set +e
+"$sync" --repo "$repo" >/dev/null 2>&1
+rc=$?
+set -e
+[[ $rc -eq 3 ]] || fail missing-markers
+printf 'vpn-index-sync-test: PASS\n'

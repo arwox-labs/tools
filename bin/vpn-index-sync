@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Synchronize the generated VPN document index in a Markdown file."""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+KEYWORDS = (
+    "vpn", "hiddify", "3x-ui", "x-ui", "xray", "vless", "vmess",
+    "reality", "shadowsocks", "16 кб", "ru-direct",
+)
+START = "<!-- VPN-INDEX:AUTO:START -->"
+END = "<!-- VPN-INDEX:AUTO:END -->"
+
+
+def markdown_cell(value):
+    return value.replace("|", r"\|").replace("\n", " ").strip()
+
+
+def collect(repo, doc):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo), "ls-files"],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        print("vpn-index-sync: git ls-files failed: " + detail.strip(), file=sys.stderr)
+        raise SystemExit(2)
+
+    doc_abs = doc.resolve()
+    docs = {}
+    spec_files = {}
+    for name in result.stdout.splitlines():
+        if not name.endswith(".md") or not (name.startswith("docs/") or name.startswith("specs/")):
+            continue
+        path = repo / name
+        if path.resolve() == doc_abs:
+            continue
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as source:
+                first_line = source.readline().rstrip("\r\n")
+        except OSError:
+            continue
+        title = (re.sub(r"^\s*#\s+", "", first_line, count=1)
+                 if re.match(r"^\s*#\s+", first_line) else "")
+        matches = any(word in (name + "\n" + first_line).casefold() for word in KEYWORDS)
+        if name.startswith("docs/"):
+            if matches:
+                docs[name] = f"| `{markdown_cell(name)}` | {markdown_cell(title[:110])} |"
+        else:
+            catalog = name[len("specs/"):].split("/", 1)[0]
+            spec_files.setdefault(catalog, []).append((name, title, matches))
+
+    rows = [docs[name] for name in sorted(docs)]
+    for catalog in sorted(spec_files):
+        files = sorted(spec_files[catalog])
+        if not any(matches for _, _, matches in files):
+            continue
+        spec_path = repo / "specs" / catalog / "spec.md"
+        try:
+            with spec_path.open("r", encoding="utf-8", errors="replace") as source:
+                first_line = source.readline().rstrip("\r\n")
+        except OSError:
+            first_line = ""
+        title = (re.sub(r"^\s*#\s+", "", first_line, count=1)
+                 if re.match(r"^\s*#\s+", first_line) else "")
+        if not title:
+            title = next((file_title for _, file_title, _ in files if file_title), "")
+        label = f"specs/{catalog}"
+        rows.append(f"| `{label}` | {markdown_cell(title[:110])} ({len(files)} файлов) |")
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default="/root/workspaces/projects")
+    parser.add_argument("--doc")
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    repo = Path(args.repo).resolve()
+    doc = Path(args.doc) if args.doc else repo / "docs/VPN.md"
+    if not doc.is_absolute():
+        doc = Path.cwd() / doc
+    try:
+        original = doc.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"vpn-index-sync: cannot read {doc}: {exc}", file=sys.stderr)
+        return 2
+
+    lines = original.splitlines(keepends=True)
+    start_indices = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == START]
+    end_indices = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == END]
+    if not start_indices or not end_indices or start_indices[0] >= end_indices[0]:
+        print(f"vpn-index-sync: markers not found in {doc}", file=sys.stderr)
+        return 3
+
+    rows = collect(repo, doc)
+    start_i, end_i = start_indices[0], end_indices[0]
+    newline = "\r\n" if any(line.endswith("\r\n") for line in lines) else "\n"
+    updated = "".join(lines[:start_i + 1]) + newline.join(rows) + (newline if rows else "") + "".join(lines[end_i:])
+    if args.check:
+        if updated != original:
+            print(f"vpn-index-sync: STALE {doc} (ожидается {len(rows)} строк)")
+            return 1
+        print(f"vpn-index-sync: OK {len(rows)} entries")
+        return 0
+    try:
+        doc.write_text(updated, encoding="utf-8", newline="")
+    except OSError as exc:
+        print(f"vpn-index-sync: cannot write {doc}: {exc}", file=sys.stderr)
+        return 2
+    print(f"vpn-index-sync: updated {len(rows)} entries")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
