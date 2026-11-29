@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# npm-panel-cert-retry — выдать сертификат Let's Encrypt для админки NPM на npm.b244.ru
+# и включить хост 45, когда сертификат получен. Только официальный API NPM.
+# Повторные запуски безопасны: если сертификат уже есть, работа не повторяется.
+set -uo pipefail
+
+NPM_ENV_FILE=${NPM_ENV_FILE:-/root/workspaces/secrets/system/services/npm.env}
+API=http://127.0.0.1:81/api
+HOST_ID=${HOST_ID:-45}
+DOMAIN=${DOMAIN:-npm.b244.ru}
+LOG=/root/workspaces/tools/state/npm-panel-cert.log
+mkdir -p "$(dirname "$LOG")"
+
+log() { printf '%s %s\n' "$(date -Is)" "$*" >>"$LOG"; }
+
+# shellcheck disable=SC1090
+source "$NPM_ENV_FILE" 2>/dev/null || { log "нет $NPM_ENV_FILE"; exit 1; }
+PASS=${NPM_PASSWORD:-${NPM_PASS:-}}
+
+TOKEN=$(curl -s -X POST "$API/tokens" -H 'Content-Type: application/json' \
+  -d "{\"identity\":\"$NPM_EMAIL\",\"secret\":\"$PASS\"}" | jq -r '.token // empty')
+[[ -n "$TOKEN" ]] || { log "нет токена NPM"; exit 1; }
+AUTH="Authorization: Bearer $TOKEN"
+
+HOST=$(curl -s "$API/nginx/proxy-hosts/$HOST_ID" -H "$AUTH")
+CERT_ID=$(jq -r '.certificate_id // 0' <<<"$HOST")
+ENABLED=$(jq -r '.enabled' <<<"$HOST")
+
+if [[ "$CERT_ID" != "0" && "$CERT_ID" != "null" ]]; then
+  if [[ "$ENABLED" != "true" ]]; then
+    curl -s -X PUT "$API/nginx/proxy-hosts/$HOST_ID" -H "$AUTH" -H 'Content-Type: application/json' \
+      -d "{\"enabled\":true,\"certificate_id\":$CERT_ID,\"ssl_forced\":true,\"http2_support\":false}" >/dev/null
+    log "хост включён с сертификатом $CERT_ID"
+  else
+    log "уже настроено: сертификат $CERT_ID, хост включён"
+  fi
+  exit 0
+fi
+
+RESP=$(curl -s -X POST "$API/nginx/certificates" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"domain_names\":[\"$DOMAIN\"],\"provider\":\"letsencrypt\",\"meta\":{\"dns_challenge\":false}}")
+NEW_ID=$(jq -r '.id // empty' <<<"$RESP")
+if [[ -z "$NEW_ID" ]]; then
+  log "выпуск не удался: $(jq -r '.error.message // "нет id"' <<<"$RESP")"
+  exit 0
+fi
+log "сертификат получен: $NEW_ID"
+curl -s -X PUT "$API/nginx/proxy-hosts/$HOST_ID" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"enabled\":true,\"certificate_id\":$NEW_ID,\"ssl_forced\":true,\"http2_support\":false}" >/dev/null
+log "хост $HOST_ID включён с сертификатом $NEW_ID"
