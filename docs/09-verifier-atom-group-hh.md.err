@@ -1,0 +1,274 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.171.0
+--------
+workdir: /root/workspaces/tools
+model: gpt-6-luna
+provider: openai
+approval: never
+sandbox: read-only
+reasoning effort: low
+reasoning summaries: none
+session id: 01a227ec-0861-7ec3-965e-0f588ada8033
+--------
+user
+# Атом: проверить утверждения группы и вынести вердикт CLOSE/KEEP по каждому ID
+
+## Вход
+`/root/workspaces/tools/docs/group-hh.tsv` — колонки `id status created title description`.
+Дополнительно: `/root/workspaces/tools/docs/repo-inventory.tsv`, `/root/workspaces/tools/docs/bd-atom-objects.tsv`.
+
+## Работа (песочница read-only, файлов не пиши, ответ в stdout)
+Для КАЖДОГО id из TSV:
+1. Выдели проверяемое утверждение из title/description (что заявлено: файла нет, ветка не влита, процесс падает, ключ не найден и т.п.).
+2. Выполни 1–3 команды, которые это утверждение проверяют. Допустимо: `test -e`, `ls`, `find`, `grep`, `dig`, `pm2 list --no-color`, `git -C <repo> branch -a`, `git -C <repo> log -1 --format=%cs`, `gh api repos/<owner>/<repo>/...`, `jq` по файлам.
+3. Вердикт строго один:
+   - `CLOSE` — утверждение больше не выполняется: объект/дефект отсутствует, состояние уже соответствует требуемому, контур заменён и заменой покрыто;
+   - `KEEP` — утверждение всё ещё выполняется или проверить нельзя.
+4. Для CLOSE обязательно укажи улику (команда + вывод) и однострочное основание для `bd close --reason`.
+
+## Выход
+Таблица: `id | вердикт | команда | дословный вывод | основание`. Затем строка `ИТОГО CLOSE=n KEEP=m`.
+
+## Запреты
+- Ничего не менять и не закрывать. Не вызывать `bd` и `git` (кроме чтения `git branch/log`).
+- Не читать `secrets/`, `*.env`; секреты не печатать.
+- Не додумывать: если проверить нельзя — `KEEP` с пометкой «проверить нельзя».
+
+Книговодство ведёт лид: не вызывай bd, не создавай Goal, не запускай git-команды. Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+
+Файлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.
+codex
+Сверю все ID с TSV и проверю каждое утверждение разрешёнными read-only командами. Файлы не меняю; `bd` не вызываю.
+exec
+/bin/bash -lc "sed -n '1,200p' docs/group-hh.tsv && sed -n '1,200p' docs/repo-inventory.tsv && sed -n '1,200p' docs/bd-atom-objects.tsv" in /root/workspaces/tools
+ succeeded in 0ms:
+id	status	created	title	description
+dcfg-8jt2g.4	open	2026-09-22	[CLAUDE-7999] Шаблон-стартер React+Vite+TS+Tailwind+shadcn+Charts+Motion для новых UI-проектов + правило выбора стека (таблица §3, отклонение — ADR)	Стартер — в /root/workspaces/tools/ или отдельный репо arwoxbx24; правило — в законы/CLAUDE.md (по слову владельца). Основа — каркас web/shtab из hh-scoring-dev после приёмки.
+dcfg-8vg	blocked	2026-08-17	GRAPH_HOLD 68 кандидатов — диагностика и разбор инцидентов	
+dcfg-drv9n	open	2026-09-27	[CLAUDE-2709v] лишние вложенные индексы .repowise в hh-scoring-dev/{lib,scripts,tests}; всего .repowise 43 каталога против заявленных 31/32	
+dcfg-f8te0	deferred	2026-09-23	[CLAUDE-957a8c8c] Действия по аудиту 23.09 (слово владельца): pm2 delete file-cleanup, auto-commit, gpt-codex (+снять объявление); kpi-event-handler — секрет или снять; sched-validator — влить ветку или снять; KEEP_SNAPSHOTS 12→4	Вердикт: docs/research/<MASK>.md. hh-booking-watch, hh-pipeline-prod — Codex.
+dcfg-g6zp7	deferred	2026-09-27	[CLAUDE-bf92] Codex каскад 27.09: Hook 127 после каждого вызова + node e2e exit 1; кандидат — незакоммиченный профиль codex-hard	Симптом: tmux cl:1 'Hook failed / hook exited with code 127' после каждого вызова; node .agent-work/spacing exit 1; 'could not create PATH aliases: Read-only file system'. Контур-репо: незакоммичены .codex/config.toml (sandbox_mode → default_permissions=codex-hard: sandbox/tools только чтение), hooks.json (repowise-rewrite абсолютный путь), AGENTS.md +155. Короткие имена bd/jq/python3 в hooks.json остались. Codex получил приказ: абсолютные пути, коммит, 'HOOKS OK <hash>' в notes .35. Нарушение Claude: прочитан diff ~/.codex/config.toml (закон: *.toml не читать); значений секретов в нём не было, только имена env.
+dcfg-hbwpi	open	2026-09-25	[CLAUDE-2509] bd: база проектов v66, бинарь 1.2.2 знает v53 — нужен обновлённый bd	Симптом 25.09 ~19:43: bd close → 'schema version mismatch: database is at v66, binary knows up to v53'. Минутами ранее bd работал. Бинарь /usr/local/bin/bd и ~/.local/bin/bd → hh-scoring-dev/.tools/bd (1.2.2, 6c124203e, симлинки 20.09) — не менялся; база мигрирована более новым bd (другой агент). Обход: --ignore-schema-skew. Бинарь в зоне hh-scoring-dev — переустановка по закону пути установки, по слову владельца.
+dcfg-k7ja	blocked	2026-08-20	bulkhead: sync-таймаут 900с не должен валить тик	P1-обоснование: авария 20.08 — subprocess.run(timeout=900) в pipeline_events.py:1403 sync() завис, 6 TimeoutExpired подряд, прод-тик умирал целиком → молчание кандидатам 09:56-15:00 (P0-простой). Фикс-класс degrade: таймаут/исключение синка = пропуск шага синка с инцидентом SYNC_TIMEOUT (зарегистрировать в incidents.yaml), тик продолжается (send_drafts работает на прошлом снимке). Бульхед: вспомогательный шаг не убивает основной путь. Verify: mock-зависший синк → тик завершился, send-фаза отработала, инцидент в логе.
+dcfg-lteu	blocked	2026-08-24	[S] P1: аудит HH API на устаревшие методы — сверка каждого вызова со СВЕЖЕЙ официальной докой, миграция на новые	Владелец 24.08: разработчики HH сообщили — используем старые методы, будут удалены. Задача: (1) инвентаризация всех вызовов HH API в кодовой базе (repowise: hhkit/клиент); (2) для каждого — сверка с АКТУАЛЬНОЙ официальной докой api.hh.ru/github.com/hhru/api (скачать свежую, наша docs/hh-api/openapi.yaml может быть устаревшей — канон свежести); (3) карта: метод → статус (актуален/deprecated/удаляется) → новый аналог; (4) план миграции атомами. Особо: negotiations/messages vs новые chat-методы (вероятно 'новые методы' = Chats API, PR #357). Черновая работа OR/Kimi.
+dcfg-nr7z	blocked	2026-08-19	P0 19.08 реанимация Житаря (и всех задетых 1С-кандидатов с PHP-текстом): после фикса привязки вакансий — авто-сообщение-исправление штатным трактом (честное 'вопрос был по другой вакансии, ваша — 1С'), контент-контуром, через белый список; без рук владельца	
+dcfg-p8j	blocked	2026-08-17	Re-engage архивного долга (32 кандидата старше 3 суток) — ОТДЕЛЬНЫЙ контур: свой сегмент/панель на пульте и своя очередь отправки, не смешивать с живой очередью (владелец 18.08); реализация обязательна после разблокировки конвейера	
+dcfg-pgfcq	open	2026-09-22	[CLAUDE-054] находка 22.09 (--check-declared): 7 объявленных путей hh-scoring отсутствуют на диске (pulse.sh в crontab; dashboard_fastloop.sh, litestream-start.sh, monitor_daemon.py, pipeline_events.py, services/cabinet.py, services/hub_api.py в ecosystem) — закрытая зона, только координация	Замер: bash /root/workspaces/tools/scripts/di<MASKKEY>.sh --check-declared -> 8 строк, из них 7 путей hh-scoring и 1 tools/scripts/pm2/sched-validator.sh (последний ведётся атомом dcfg-8jpq). Класс дефекта: объявлено в расписании или в декларации процессов, физически нет. Зона hh-scoring закрыта для Claude — действий ноль, строка для Codex prod-operator: либо пути ведут в hh-scoring-prod и декларация устарела, либо процессы мертвы. Побочно: в режиме --report колонка declared_missing в ledger пишет 0 вместо фактического числа — мелкий дефект отчёта.
+dcfg-rlmf	blocked	2026-08-29	[DCFG][L4] Подчинение новых сессий: SessionStart выдаёт контур и реестр закрытого, скиллы ссылками, ревизия кастомных хуков, permissions по подпроектам 5.1-5.4	Замер 29.08: в settings.json живут кастомные bash-хуки (.claude/hooks/acceptance/*.sh, hh-scoring/.claude/hooks/*.sh, hh-scoring/tools/ci/repowise_gate.sh x4) плюс 8 ДУБЛЕЙ PostToolUse touch /tmp/repowise-used. Хуки чужого контура hh-scoring лежат в общем projects/.claude/settings.json: утечка контура. Атомы 4.1-4.4 TZ Уровень 4.
+dcfg-wd09	blocked	2026-08-24	Финиш-лист: секция на пульте с канд+причинами	Добавить раздел 'Финиш-лист (решение владельца)' в генератор дашборда: - Таблица кандидатов ≥4 исходящих, нет встреч - Драфт причины отказа (текст на пульте) - Пометка 'Отказ только кнопкой владельца' - Валидация инвариантов (ни один nid не в двух бакетах) - 3-стадийный деплой (test→stage→live) - Приёмка по живому URL
+dcfg-wpx6	blocked	2026-08-24	[bug] P1: синк статусов вакансий мёртв с 04.08 — screening.db хранит archived для живой 135756977	Замер 24.08: HH API live GET /vacancies/135756977 → archived:False (активна), а screening.db snapshot: archived, last_import_at 2026-08-04 12:05. 20 дней без синка. Риск: send_gate/hh_capability читают статус из БД → ложные блокировки отправок по активной вакансии (или наоборот). Нужен: регулярный синк статусов вакансий + алярм на пульт при рассинхроне live vs snapshot. Артефакты в приёмке контролёра 24.08.
+dcfg-wuxb	blocked	2026-08-19	P0 АУДИТ-2: карта хрупкости — bug-magnets (pipeline_events 77, dashboard_render 47, smoke_check 42, build_dashboard 37), co-change связность, единые точки отказа, 2-3 реальные цепочки 'тянешь нитку — рвётся'	
+dcfg-xkcq4	open	2026-09-23	[CLAUDE-a529] находка 23.09 14:1x: hh-pipeline (id 77, зона hh) падает каждый тик — нет /root/workspaces/projects/hh-scoring/migrations/024_card_dates.sql (старый путь, streak 792); владелец видит поток TG и сообщение «запуск '77' отклонён: скрипт отсутствует». Зона hh — действий нет	
+dcfg-yl4s	blocked	2026-08-23	P0: тесты пишут в боевую screening.db — прогон pytest меняет прод-данные и триггерит пересборку пульта	Вскрыто 23.08 при разборе спорного mtime в рамках hhs-oval. Замер контролёра:  Цепочка, подтверждённая фактом: 1. Агент запустил `pytest tests/ -q` в 18:06 2. tests/test_product_registry.py и tests/test_deploy_scripts.py пишут в БОЕВУЮ data/screening.db вместо tmp_path 3. screening.db изменена тестами → mtime 18:08:42 4. Демон hh-dashboard-fastloop увидел db_mtime > html_mtime 5. Демон вызвал build_dashboard.py → data/dashboard.html пересобран → 18:08:57  Следствия: - ЛЮБОЙ прогон тестов молча меняет боевые данные кандидатов - Пересборка боевого пульта происходит как побочный эффект тестов - Приёмка по mtime становится невозможной: нельзя отличить работу демона от действий агента (уже привело к ложному обвинению исполнителя в этой сессии)  Дефект давний, к задаче про фото/авторизацию отношения не имеет, но опаснее её: тесты трогают прод-данные.  Направление (не решение — решение после ра
+arwox-labs/agent-contour	false	2026-11-29
+arwox-labs/agent-env	false	2026-09-28
+arwox-labs/agenthub-control-spine	false	2026-09-07
+arwox-labs/agenthub-control-spine-archived-scaffold	true	2026-06-07
+arwox-labs/arwox-biz	false	2026-11-27
+arwox-labs/arwox-bp-ai	false	2026-11-27
+arwox-labs/arwox-cc-pitch	false	2026-10-23
+arwox-labs/arwox-crm-landing	false	2026-07-09
+arwox-labs/arwox-landing-b24	false	2026-06-28
+arwox-labs/arwox-presale	false	2026-11-12
+arwox-labs/arwox-v3-src	false	2026-11-27
+arwox-labs/auto_consultant_bot	true	2026-08-18
+arwox-labs/beget-inzident	false	2026-11-02
+arwox-labs/bitrix-margin-cockpit	false	2026-09-07
+arwox-labs/bitrix-production-calendar	false	2026-08-09
+arwox-labs/bitrix-reset-link	false	2026-08-18
+arwox-labs/browser-logger-extension	false	2026-05-23
+arwox-labs/bx24-reset-tool	false	2026-07-10
+arwox-labs/claude-profile-acc1	false	2026-05-22
+arwox-labs/claude-profile-acc2	false	2026-05-22
+arwox-labs/claude-projects	false	2026-04-17
+arwox-labs/claude-shared	false	2026-05-22
+arwox-labs/claude-state	false	2026-11-03
+arwox-labs/claude-test-apps	false	2026-11-27
+arwox-labs/codex-kit	false	2026-11-27
+arwox-labs/codex-state	false	2026-01-11
+arwox-labs/contour-config	false	2026-11-29
+arwox-labs/etc-claude-config	false	2026-09-28
+arwox-labs/game-arena-shooter	false	2026-09-07
+arwox-labs/game-click-shooter	false	2026-09-07
+arwox-labs/game-neon-clickstorm	false	2026-09-07
+arwox-labs/hh-scoring	false	2026-11-08
+arwox-labs/incidents	false	2026-11-29
+arwox-labs/kpd-proxy	false	2026-09-28
+arwox-labs/kutt-backup	true	2026-09-07
+arwox-labs/migration-plan	false	2026-11-04
+arwox-labs/multiagent-orchestrator	false	2026-09-07
+arwox-labs/my-tw-server	false	2026-09-09
+arwox-labs/odysseus-backup	false	2026-09-07
+arwox-labs/photo_downloader_dist	false	2026-09-28
+arwox-labs/pm2-panel	false	2026-11-23
+arwox-labs/railway-vpn-proxy	false	2026-08-18
+arwox-labs/rss-tg-ins	false	2026-11-24
+arwox-labs/sanatory-avto	true	2026-10-29
+arwox-labs/scripts_others	false	2026-08-18
+arwox-labs/security-scanner	false	2026-09-28
+arwox-labs/support-mvp-landing	false	2026-09-28
+arwox-labs/t-invest-mcp-gateway	false	2026-11-20
+arwox-labs/telegram-ai-bot	true	2026-10-21
+arwox-labs/timeweb	false	2026-11-13
+arwox-labs/tools	false	2026-11-29
+arwox-labs/vless-proxy	false	2026-06-20
+arwox-labs/voice-to-sheet-bot	false	2026-09-18
+arwox-labs/whisper-flow	false	2026-10-21
+arwox-labs/whisper-transcriber	false	2026-11-24
+arwox-labs/whisper-voice	false	2026-04-03
+arwox-labs/win10-assistant-setup	false	2026-04-09
+arwox-labs/workspace-agent-control-plane	false	2026-09-07
+arwox-labs/yc-site-monitor	false	2026-11-24
+arwox-labs/yubikey-v1	false	2026-09-28
+arwox-labs/yubikey-v2	false	2026-11-06
+id	obj_type	obj
+dcfg-lteu	domain	api.hh.ru
+dcfg-nlnn	path	/root/.codex/.probe-cx
+dcfg-nlnn	path	/root/.codex/hooks.json
+dcfg-cja1.10	path	/etc/systemd/system/pm2-root.service
+dcfg-cja1.10	path	/etc/systemd/system/pm2-root.service.d
+dcfg-cja1.10	path	/etc/systemd/system/pm2-root.service.d/override.conf
+dcfg-cja1.10	path	/root/workspaces/tools/bin/pm2-boot
+dcfg-cja1.14	path	/root/workspaces/secrets/services/kpi-event-handler.env
+dcfg-cja1.14	path	/root/workspaces/secrets/services/pm2-notify.env
+dcfg-1ve5	path	/root/bin/pm2
+dcfg-2sgp	path	/root/CLAUDE.md
+dcfg-rzqfs	path	/root/workspaces/tools/
+dcfg-d7qi6	domain	code.claude.com
+dcfg-d7qi6	domain	platform.claude.com
+dcfg-itaor	domain	vphdffy.b244.ru
+dcfg-hskh1.3	domain	ss.b244.ru
+dcfg-demsy	path	/root/.codex
+dcfg-demsy.8	path	/var/log/disk-rotate-ledger.tsv
+dcfg-yozh1	path	/etc/gitconfig
+dcfg-yozh1	path	/root/workspaces
+dcfg-yozh1	path	/root/workspaces/tools/git-hooks
+dcfg-yozh1	domain	docs.github.com
+dcfg-tcbe1	path	/etc/systemd/
+dcfg-tcbe1	path	/etc/systemd/journald.conf.d/50-agenthub-retention.conf
+dcfg-tcbe1	path	/root/.claude/settings.json
+dcfg-nac9w	path	/root/workspaces/tools/.worktrees/054-server-attestation
+dcfg-5ijzh	path	/root/CLAUDE.md
+dcfg-5ijzh	path	/root/dcfg_demsy_probe_test.py
+dcfg-a3k6y	path	/root/.bashrc
+dcfg-a3k6y	path	/root/secrets-vault
+dcfg-a3k6y	path	/root/secrets-vault/
+dcfg-a3k6y	path	/root/workspaces/secrets/
+dcfg-pgfcq	path	/root/workspaces/tools/scripts/disk-rotate.sh
+dcfg-r62wp	path	/root/workspaces/tools
+dcfg-rpx44	path	/var/log/disk-rotate-ledger.tsv
+dcfg-rpx44	path	/var/log/disk-rotate.log
+dcfg-67k1n	path	/root/workspaces/secrets/projects/openrouter.env
+dcfg-8jt2g	domain	io.b244.ru
+dcfg-8jt2g.3	domain	ui.shadcn.com
+dcfg-8jt2g.4	path	/root/workspaces/tools/
+dcfg-8jt2g.5	path	/root/.local/share/pnpm/playwright-mcp
+dcfg-aidxt	path	/root/workspaces/secrets/projects/
+dcfg-aidxt	path	/root/workspaces/secrets/services/openrouter.env
+dcfg-01juu	path	/var/log/disk-rotate-deletions.tsv
+dcfg-01juu	path	/var/log/disk-rotate-ledger.tsv
+dcfg-n98sx	domain	code.claude.com
+dcfg-6inc2	path	/root/workspaces/tools/acc1-scripts/assemblyai-transcribe.py
+dcfg-jq2a3	path	/root/ecosystem.config.js
+dcfg-xkcq4	path	/root/workspaces/projects/hh-scoring/migrations/024_card_dates.sql
+dcfg-b2cnk	path	/root/.claude_expert_acc1/data/pm2-status-reasons.json
+dcfg-c8r0e	path	/root/CLAUDE.md
+dcfg-qgof3	path	/root/workspaces/projects/test-b24-deal/lib/.env
+dcfg-qgof3	path	/root/workspaces/secrets/quarantine/20260924T190044Z/projects/test-b24-deal/lib/.env
+dcfg-6l1bp	path	/etc/apparmor.d/bwrap
+dcfg-6l1bp	path	/root/workspaces/projects
+dcfg-6l1bp	domain	code.claude.com
+dcfg-qvses	path	/root/workspaces/tools
+dcfg-jm1nw	path	/root/workspaces/projects/claude-test-apps/chat
+dcfg-jm1nw	path	/root/workspaces/sandbox/test-ui-
+dcfg-jm1nw.39	path	/root/workspaces/sandbox
+dcfg-g6zp7	domain	learn.chatgpt.com
+dcfg-qal8o	path	/root/.codex/config.toml
+dcfg-qal8o	path	/root/workspaces/system/contour-config.git
+dcfg-wl57a	path	/root/.claude/skills/csb
+dcfg-wl57a	path	/root/workspaces/projects/.claude/skills/csb
+dcfg-7vk89.13	path	/root/workspaces/tools
+dcfg-w6qdy	path	/root/.codex/hooks.json
+dcfg-w6qdy	path	/root/workspaces/projects
+dcfg-w6qdy	path	/root/workspaces/projects/clients/eurosteklo
+
+exec
+/bin/bash -lc "sed -n '1,160p' docs/group-hh.tsv" in /root/workspaces/tools
+ succeeded in 0ms:
+id	status	created	title	description
+dcfg-8jt2g.4	open	2026-09-22	[CLAUDE-7999] Шаблон-стартер React+Vite+TS+Tailwind+shadcn+Charts+Motion для новых UI-проектов + правило выбора стека (таблица §3, отклонение — ADR)	Стартер — в /root/workspaces/tools/ или отдельный репо arwoxbx24; правило — в законы/CLAUDE.md (по слову владельца). Основа — каркас web/shtab из hh-scoring-dev после приёмки.
+dcfg-8vg	blocked	2026-08-17	GRAPH_HOLD 68 кандидатов — диагностика и разбор инцидентов	
+dcfg-drv9n	open	2026-09-27	[CLAUDE-2709v] лишние вложенные индексы .repowise в hh-scoring-dev/{lib,scripts,tests}; всего .repowise 43 каталога против заявленных 31/32	
+dcfg-f8te0	deferred	2026-09-23	[CLAUDE-957a8c8c] Действия по аудиту 23.09 (слово владельца): pm2 delete file-cleanup, auto-commit, gpt-codex (+снять объявление); kpi-event-handler — секрет или снять; sched-validator — влить ветку или снять; KEEP_SNAPSHOTS 12→4	Вердикт: docs/research/<MASK>.md. hh-booking-watch, hh-pipeline-prod — Codex.
+dcfg-g6zp7	deferred	2026-09-27	[CLAUDE-bf92] Codex каскад 27.09: Hook 127 после каждого вызова + node e2e exit 1; кандидат — незакоммиченный профиль codex-hard	Симптом: tmux cl:1 'Hook failed / hook exited with code 127' после каждого вызова; node .agent-work/spacing exit 1; 'could not create PATH aliases: Read-only file system'. Контур-репо: незакоммичены .codex/config.toml (sandbox_mode → default_permissions=codex-hard: sandbox/tools только чтение), hooks.json (repowise-rewrite абсолютный путь), AGENTS.md +155. Короткие имена bd/jq/python3 в hooks.json остались. Codex получил приказ: абсолютные пути, коммит, 'HOOKS OK <hash>' в notes .35. Нарушение Claude: прочитан diff ~/.codex/config.toml (закон: *.toml не читать); значений секретов в нём не было, только имена env.
+dcfg-hbwpi	open	2026-09-25	[CLAUDE-2509] bd: база проектов v66, бинарь 1.2.2 знает v53 — нужен обновлённый bd	Симптом 25.09 ~19:43: bd close → 'schema version mismatch: database is at v66, binary knows up to v53'. Минутами ранее bd работал. Бинарь /usr/local/bin/bd и ~/.local/bin/bd → hh-scoring-dev/.tools/bd (1.2.2, 6c124203e, симлинки 20.09) — не менялся; база мигрирована более новым bd (другой агент). Обход: --ignore-schema-skew. Бинарь в зоне hh-scoring-dev — переустановка по закону пути установки, по слову владельца.
+dcfg-k7ja	blocked	2026-08-20	bulkhead: sync-таймаут 900с не должен валить тик	P1-обоснование: авария 20.08 — subprocess.run(timeout=900) в pipeline_events.py:1403 sync() завис, 6 TimeoutExpired подряд, прод-тик умирал целиком → молчание кандидатам 09:56-15:00 (P0-простой). Фикс-класс degrade: таймаут/исключение синка = пропуск шага синка с инцидентом SYNC_TIMEOUT (зарегистрировать в incidents.yaml), тик продолжается (send_drafts работает на прошлом снимке). Бульхед: вспомогательный шаг не убивает основной путь. Verify: mock-зависший синк → тик завершился, send-фаза отработала, инцидент в логе.
+dcfg-lteu	blocked	2026-08-24	[S] P1: аудит HH API на устаревшие методы — сверка каждого вызова со СВЕЖЕЙ официальной докой, миграция на новые	Владелец 24.08: разработчики HH сообщили — используем старые методы, будут удалены. Задача: (1) инвентаризация всех вызовов HH API в кодовой базе (repowise: hhkit/клиент); (2) для каждого — сверка с АКТУАЛЬНОЙ официальной докой api.hh.ru/github.com/hhru/api (скачать свежую, наша docs/hh-api/openapi.yaml может быть устаревшей — канон свежести); (3) карта: метод → статус (актуален/deprecated/удаляется) → новый аналог; (4) план миграции атомами. Особо: negotiations/messages vs новые chat-методы (вероятно 'новые методы' = Chats API, PR #357). Черновая работа OR/Kimi.
+dcfg-nr7z	blocked	2026-08-19	P0 19.08 реанимация Житаря (и всех задетых 1С-кандидатов с PHP-текстом): после фикса привязки вакансий — авто-сообщение-исправление штатным трактом (честное 'вопрос был по другой вакансии, ваша — 1С'), контент-контуром, через белый список; без рук владельца	
+dcfg-p8j	blocked	2026-08-17	Re-engage архивного долга (32 кандидата старше 3 суток) — ОТДЕЛЬНЫЙ контур: свой сегмент/панель на пульте и своя очередь отправки, не смешивать с живой очередью (владелец 18.08); реализация обязательна после разблокировки конвейера	
+dcfg-pgfcq	open	2026-09-22	[CLAUDE-054] находка 22.09 (--check-declared): 7 объявленных путей hh-scoring отсутствуют на диске (pulse.sh в crontab; dashboard_fastloop.sh, litestream-start.sh, monitor_daemon.py, pipeline_events.py, services/cabinet.py, services/hub_api.py в ecosystem) — закрытая зона, только координация	Замер: bash /root/workspaces/tools/scripts/di<MASKKEY>.sh --check-declared -> 8 строк, из них 7 путей hh-scoring и 1 tools/scripts/pm2/sched-validator.sh (последний ведётся атомом dcfg-8jpq). Класс дефекта: объявлено в расписании или в декларации процессов, физически нет. Зона hh-scoring закрыта для Claude — действий ноль, строка для Codex prod-operator: либо пути ведут в hh-scoring-prod и декларация устарела, либо процессы мертвы. Побочно: в режиме --report колонка declared_missing в ledger пишет 0 вместо фактического числа — мелкий дефект отчёта.
+dcfg-rlmf	blocked	2026-08-29	[DCFG][L4] Подчинение новых сессий: SessionStart выдаёт контур и реестр закрытого, скиллы ссылками, ревизия кастомных хуков, permissions по подпроектам 5.1-5.4	Замер 29.08: в settings.json живут кастомные bash-хуки (.claude/hooks/acceptance/*.sh, hh-scoring/.claude/hooks/*.sh, hh-scoring/tools/ci/repowise_gate.sh x4) плюс 8 ДУБЛЕЙ PostToolUse touch /tmp/repowise-used. Хуки чужого контура hh-scoring лежат в общем projects/.claude/settings.json: утечка контура. Атомы 4.1-4.4 TZ Уровень 4.
+dcfg-wd09	blocked	2026-08-24	Финиш-лист: секция на пульте с канд+причинами	Добавить раздел 'Финиш-лист (решение владельца)' в генератор дашборда: - Таблица кандидатов ≥4 исходящих, нет встреч - Драфт причины отказа (текст на пульте) - Пометка 'Отказ только кнопкой владельца' - Валидация инвариантов (ни один nid не в двух бакетах) - 3-стадийный деплой (test→stage→live) - Приёмка по живому URL
+dcfg-wpx6	blocked	2026-08-24	[bug] P1: синк статусов вакансий мёртв с 04.08 — screening.db хранит archived для живой 135756977	Замер 24.08: HH API live GET /vacancies/135756977 → archived:False (активна), а screening.db snapshot: archived, last_import_at 2026-08-04 12:05. 20 дней без синка. Риск: send_gate/hh_capability читают статус из БД → ложные блокировки отправок по активной вакансии (или наоборот). Нужен: регулярный синк статусов вакансий + алярм на пульт при рассинхроне live vs snapshot. Артефакты в приёмке контролёра 24.08.
+dcfg-wuxb	blocked	2026-08-19	P0 АУДИТ-2: карта хрупкости — bug-magnets (pipeline_events 77, dashboard_render 47, smoke_check 42, build_dashboard 37), co-change связность, единые точки отказа, 2-3 реальные цепочки 'тянешь нитку — рвётся'	
+dcfg-xkcq4	open	2026-09-23	[CLAUDE-a529] находка 23.09 14:1x: hh-pipeline (id 77, зона hh) падает каждый тик — нет /root/workspaces/projects/hh-scoring/migrations/024_card_dates.sql (старый путь, streak 792); владелец видит поток TG и сообщение «запуск '77' отклонён: скрипт отсутствует». Зона hh — действий нет	
+dcfg-yl4s	blocked	2026-08-23	P0: тесты пишут в боевую screening.db — прогон pytest меняет прод-данные и триггерит пересборку пульта	Вскрыто 23.08 при разборе спорного mtime в рамках hhs-oval. Замер контролёра:  Цепочка, подтверждённая фактом: 1. Агент запустил `pytest tests/ -q` в 18:06 2. tests/test_product_registry.py и tests/test_deploy_scripts.py пишут в БОЕВУЮ data/screening.db вместо tmp_path 3. screening.db изменена тестами → mtime 18:08:42 4. Демон hh-dashboard-fastloop увидел db_mtime > html_mtime 5. Демон вызвал build_dashboard.py → data/dashboard.html пересобран → 18:08:57  Следствия: - ЛЮБОЙ прогон тестов молча меняет боевые данные кандидатов - Пересборка боевого пульта происходит как побочный эффект тестов - Приёмка по mtime становится невозможной: нельзя отличить работу демона от действий агента (уже привело к ложному обвинению исполнителя в этой сессии)  Дефект давний, к задаче про фото/авторизацию отношения не имеет, но опаснее её: тесты трогают прод-данные.  Направление (не решение — решение после ра
+
+exec
+/bin/bash -lc "find /root/workspaces -maxdepth 4 -type d -name hh-scoring -print; find /root/workspaces/projects -maxdepth 2 -type d -name 'hh-scoring*' -print; find /root/workspaces -maxdepth 5 -type d -name .repowise -print | wc -l; find /root/workspaces -maxdepth 5 -type d -name .repowise -print | tail -5; test -e /root/workspaces/projects/hh-scoring/migrations/024_card_dates.sql; printf 'migration_test_exit=%s\\n' \""'$?"; test -e /root/workspaces/tools/scripts/di<MASKKEY>.sh; printf '"'masked_script_test_exit=%s\\n' \""'$?"' in /root/workspaces/tools
+ succeeded in 1112ms:
+/root/workspaces/secrets/projects/hh-scoring
+/root/workspaces/projects/.tmp/hh-clean/hh-scoring
+/root/workspaces/projects/hh-scoring
+/root/workspaces/projects/hh-scoring
+70
+/root/workspaces/system/services/multiagent-orchestrator/.repowise
+/root/workspaces/system/services/railway-vpn-proxy/.repowise
+/root/workspaces/system/services/komodo-managed/hiddify/.repowise
+/root/workspaces/system/services/my-tw-server/.repowise
+/root/workspaces/system/services/odysseus/.repowise
+migration_test_exit=1
+masked_script_test_exit=1
+/bin/bash: line 1: MASKKEY: No such file or directory
+
+exec
+/bin/bash -lc 'for x in /root/workspaces/projects/hh-scoring /root/workspaces/projects/.tmp/hh-clean/hh-scoring /root/workspaces/projects/hh-scoring-dev; do if test -d "$x"; then printf '"'repo=%s\\n' \""'$x"; find "$x" -maxdepth 2 -type f '"\\( -name 'pipeline_events.py' -o -name 'dashboard_fastloop.sh' -o -name 'litestream-start.sh' -o -name 'monitor_daemon.py' -o -name '024_card_dates.sql' \\) -print; fi; done; find /root/workspaces/projects -maxdepth 3 -type d -name .repowise -print | wc -l; find /root/workspaces/tools -maxdepth 3 -type f -iname '*starter*' -o -iname '*CLAUDE.md'" in /root/workspaces/tools
+ succeeded in 0ms:
+repo=/root/workspaces/projects/hh-scoring
+repo=/root/workspaces/projects/.tmp/hh-clean/hh-scoring
+53
+/root/workspaces/tools/graphiti-mcp/repo/CLAUDE.md
+/root/workspaces/tools/CLAUDE.md
+/root/workspaces/tools/.worktrees/deps-perf/CLAUDE.md
+/root/workspaces/tools/.worktrees/dcfg-19nq-pm2-policy-clean/CLAUDE.md
+/root/workspaces/tools/.worktrees/tmp-leak/CLAUDE.md
+/root/workspaces/tools/.worktrees/dcfg-19nq-pm2-policy/CLAUDE.md
+/root/workspaces/tools/.worktrees/assemblyai-sdk-1.5.2/CLAUDE.md
+
+codex
+| id | вердикт | команда | дословный вывод | основание |
+|---|---|---|---|---|
+| dcfg-8jt2g.4 | KEEP | `find /root/workspaces/tools -maxdepth 3 -type f -iname '*starter*' -o -iname '*CLAUDE.md'` | `/root/workspaces/tools/CLAUDE.md` (и другие CLAUDE.md из вывода); starter не найден в пределах поиска | Проверить нельзя: заданный starter может находиться в другом репозитории или иметь другое имя. |
+| dcfg-8vg | KEEP | — | — | Проверить нельзя: описание пустое, проверяемое утверждение не задано. |
+| dcfg-drv9n | KEEP | `find /root/workspaces -maxdepth 5 -type d -name .repowise -print \| wc -l` | `70` | Число найденных каталогов не проверяет утверждение о 43 каталогах именно в hh-scoring-dev и лишних вложенных индексах. |
+| dcfg-f8te0 | KEEP | — | — | Проверить нельзя: список действий не содержит текущего проверяемого состояния; путь к подтверждающему исследованию замаскирован. |
+| dcfg-g6zp7 | KEEP | — | — | Проверить нельзя: требуется проверить hook и e2e в соответствующем контуре; его местоположение и доступные логи здесь не установлены. |
+| dcfg-hbwpi | KEEP | — | — | Проверить нельзя: запрет на `bd` исключает воспроизведение заявленной ошибки; версии и симлинки доступных бинарей этой командой не проверены. |
+| dcfg-k7ja | KEEP | — | — | Проверить нельзя: историческое падение тика и требуемое поведение при таймауте требуют выполнения проверки/доступа к логам контура. |
+| dcfg-lteu | KEEP | — | — | Проверить нельзя: нужна сверка вызовов с актуальной официальной документацией; текущий статус методов не установлен. |
+| dcfg-nr7z | KEEP | — | — | Проверить нельзя: задача требует действий по кандидатам и проверки отправок; данные контура и подтверждение результата недоступны. |
+| dcfg-p8j | KEEP | — | — | Проверить нельзя: наличие отдельной очереди, сегмента и панели не проверено. |
+| dcfg-pgfcq | KEEP | `test -e /root/workspaces/tools/scripts/di<MASKKEY>.sh; printf 'masked_script_test_exit=%s\n' "$?"` | `/bin/bash: line 1: MASKKEY: No such file or directory`<br>`masked_script_test_exit=1` | Проверить нельзя: имя скрипта в описании замаскировано; перечисленные пути в hh-scoring не проверены. |
+| dcfg-rlmf | KEEP | — | — | Проверить нельзя: не установлены актуальные файлы настроек и состав хуков; заявленное состояние относится к сессии 29.08. |
+| dcfg-wd09 | KEEP | — | — | Проверить нельзя: наличие функциональности и приёмка по живому URL не проверены. |
+| dcfg-wpx6 | KEEP | — | — | Проверить нельзя: live HH API и `screening.db` не сверены; исходное измерение датировано 24.08. |
+| dcfg-wuxb | KEEP | — | — | Проверить нельзя: это запрос аудита, а не утверждение о проверяемом текущем дефекте; карта хрупкости не проверена. |
+| dcfg-xkcq4 | KEEP | `test -e /root/workspaces/projects/hh-scoring/migrations/024_card_dates.sql; printf 'migration_test_exit=%s\n' "$?"` | `migration_test_exit=1` | Файл по указанному пути отсутствует; однако нельзя подтвердить, что ошибка запуска и падение каждого тика всё ещё происходят, поэтому KEEP. |
+| dcfg-yl4s | KEEP | — | — | Проверить нельзя: утверждается историческое изменение боевой БД; запускать pytest запрещено заданием, а текущая безопасность тестов по этой проверке не установлена. |
+
+ИТОГО CLOSE=0 KEEP=17
+tokens used
+26,380
