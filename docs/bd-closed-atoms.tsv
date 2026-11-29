@@ -1,0 +1,631 @@
+id	closed	title
+dcfg-k6rmf	2026-11-28	incident: параллельная сессия сбрасывает SSL и обнуляет сертификат kint.b244.ru (хост 41)
+dcfg-d58y	2026-11-28	kint-b24: раздел 15 AGENTS.md — приёмка по доказательствам, запрет фальсификации
+dcfg-lzswy	2026-11-15	[CODEX-infra-01a1ded6] Reduce backup egress without weakening 3h recovery
+dcfg-157gx	2026-11-15	[CODEX-infra-01a1ded6] Diagnose Yandex Cloud balance drain 14-15 November
+dcfg-vfrlg	2026-11-04	[config] GOAL: code-archive — архив GitHub→GitLab должен работать после разделения на два владельца
+dcfg-1xjsm	2026-10-27	[CLAUDE-config-1deb] INCIDENT: /goal evaluator loops to the 9-block cap on unreachable goals in all agent sess
+dcfg-53nxh	2026-10-27	[CLAUDE-product-46d5] forms: personal data only in RU - remove outage DNS switch to 45.139.76.176 (RIPE NL) by
+dcfg-ic7bo	2026-10-27	[CLAUDE-product-46d5] P0 forms failover: restore auto DNS switch Yandex->TimeWeb in forms-gw-guard (revert too
+dcfg-xe40m	2026-10-26	[CLAUDE-config-c522] INCIDENT: lead-hint cap 8 blocks every agent window after dcfg-rxpbj wiring
+dcfg-rxpbj.11	2026-10-26	[CLAUDE-config-c522] S4 audit and deliver
+dcfg-rxpbj.12	2026-10-26	[CLAUDE-config-c522] S5 close
+dcfg-rxpbj.10	2026-10-26	[CLAUDE-config-c522] S3 verify
+dcfg-rxpbj.8	2026-10-26	[CLAUDE-config-c522] S1 audit facts
+dcfg-rxpbj.9	2026-10-26	[CLAUDE-config-c522] S2 workers T1-T4
+dcfg-rxpbj.7	2026-10-26	[CLAUDE-config-c522] S0 preflight
+dcfg-rxpbj.6	2026-10-26	[CLAUDE-config-c522] S5 close
+dcfg-rxpbj.4	2026-10-26	[CLAUDE-config-c522] S3 verify
+dcfg-rxpbj.5	2026-10-26	[CLAUDE-config-c522] S4 audit and deliver
+dcfg-rxpbj.2	2026-10-26	[CLAUDE-config-c522] S1 audit facts
+dcfg-rxpbj.3	2026-10-26	[CLAUDE-config-c522] S2 workers T1-T4
+dcfg-rxpbj.1	2026-10-26	[CLAUDE-config-c522] S0 preflight
+dcfg-rxpbj	2026-10-26	[CLAUDE-config-c522] Workers split: Go-worker vs SDK-worker, one-time failover, Haiku last resort, hard lead l
+dcfg-zwrpf	2026-10-26	[CLAUDE-infra-f3af] INCIDENT disk / 99% full, 1.8G free: find what grew, free space safely
+dcfg-eyyu1	2026-10-25	[CLAUDE-config-944b] INCIDENT: 6 parallel helpers OOM-killed the whole lead session — PARALLEL HELPERS capacit
+dcfg-pp24y	2026-10-27	[CLAUDE-config-fd71] ANOMALY: idle helper/background runs burn tokens across all agents — gh pr checks --watch
+dcfg-s8r5y	2026-10-24	[CLAUDE-config-6cbe] INCIDENT: lead-hint code-lock (tools PR 405) denied all main Claude sessions server-wide,
+dcfg-der9l.6	2026-10-24	[CLAUDE-config-6cbe] ERR6: lead started single helpers and waited while K>=2 units were ready
+dcfg-rbzzz	2026-10-24	[CLAUDE-config-6cbe] ARCH HOLE P0: lead starts one helper and waits while K>=2 units are ready — machine-enfor
+dcfg-ik4jb.1	2026-10-20	[CLAUDE-config-f94f] agent-contour: validate as local pre-commit gate; PR trigger off until quota reset 01.11
+dcfg-g13wg	2026-10-19	[CLAUDE-infra-37c6] ИНЦИДЕНТ: рабочий сайт строй-ремонт.рф (212.109.222.58) отдаёт наружу /.git и /.env
+dcfg-1s6z3	2026-10-19	[CLAUDE-infra-37c6] УТЕЧКА: stroy-test.b244.ru отдаёт /.git наружу — репозиторий скачан ботами 11–18.10
+dcfg-pkzcf	2026-10-17	[CLAUDE-config-f427] sdk-agent-test final line PASS (AC1 literal) + independent sdk-agent read review of PR #3
+dcfg-2fqqy	2026-10-18	[ship-post] INFRA exit 70
+dcfg-pw5c6	2026-10-17	[CLAUDE-config-d241] audit: closed sdk-agent atoms (22) — is every accepted function present in tools today an
+dcfg-80rgm	2026-10-18	ship: аудит ошибок L1 и решение чинить/отказаться (owner 17.10)
+dcfg-rxkq1	2026-10-16	[CLAUDE-delivery-31e8] GitHub Actions quota 1805/2000 min (90%) on arwoxbx24, reset 01.11: cut CI minutes so d
+dcfg-74h33.2	2026-10-15	[CLAUDE-delivery-548f] S2 ship-post: auto-submit on close, actor derive, h4ox4, nshi5, idle self-restart
+dcfg-74h33	2026-10-16	[CLAUDE-delivery-548f] Zero-touch ship delivery: bd close triggers courier auto-submit
+dcfg-e5mji	2026-10-11	[CLAUDE-config-cef1] Блок 2: машинный контроль честности доклада (приказ владельца 11.10 «жёстко усилить»)
+dcfg-8yqv4.30	2026-10-10	[CLAUDE-ship-7139] spec:099 v6 ADR-34 — scan_repo не ждёт доставки: замок на атом, замок репо только на скан
+dcfg-8yqv4.23	2026-10-10	[CLAUDE-config-ship] spec:099 v6 U15 — FR-035 ADR-28 — record_failure: задача на атом и код по таблице кодов v
+dcfg-demsy.22	2026-10-21	[CLAUDE-infra-1fb4] tools: слить origin/main в цепочку di<MASKKEY> .13–.21 (PR DIRTY после squash #169)
+dcfg-8yqv4.12	2026-10-09	[CLAUDE-config-da04] spec:099 v4 U10 — ship: классификатор plain/staged/guarded, guarded без отказа (prod-hold
+dcfg-8yqv4.11	2026-10-09	[CLAUDE-config-da04] spec:099 v4 — два состояния dev/prod во всех репо ga_roots без исключений: классы plain/s
+dcfg-4ecoz	2026-10-08	[CLAUDE-infra-9c01] forms-gw-guard: при затяжном сбое шлюза одно сообщение в Telegram, 10 повторов подавлены (
+dcfg-0rkak	2026-10-05	[CLAUDE-config-7666] tools/bin/place-files: перенос готовых файлов данных (в т.ч. .html-отчётов) внутри репо б
+dcfg-8yqv4.10	2026-10-05	[CLAUDE-config-7666] spec:099 v2 U19: projects — .github/ship-required-workflows = ci.yml (до U10, ADR-12)
+dcfg-ctb8n	2026-10-11	[<MASK>] CR spec099: CI identity, merge lock и recovery delivery
+dcfg-j969k.5	2026-10-03	[CODEX-0310] final-close 9б: Beads server mode и штатный prune
+dcfg-yozh1.7	2026-10-02	[CLAUDE-5b80] spec:013 ADR-4: allow-хэш для строк с меткой исключения — барьер блокирует свой код, копия tools
+dcfg-ub3uv	2026-10-02	[CLAUDE-avto0210] di<MASKKEY>: каталог /var/lib/di<MASKKEY> не создаётся — фаза 2 гейта (удаление после restic
+dcfg-na8q1	2026-09-23	[CLAUDE-fa9b] Отгрузка хвостов fa9b: 3 дока csb-каскада → PR agent-contour; autoCompactWindow+.tmux.conf → PR 
+dcfg-8bdl8	2026-09-23	[CLAUDE-957a8c8c] P0 hh прод на удалённых файлах: каталог projects/hh-scoring пуст с 20.09 16:17, а 7 online p
+dcfg-xibzb	2026-09-22	[CLAUDE-d5d1] ЭПИК spec:055 автоочистка диска с гейтом бэкапа restic поверх spec:054: закон «сначала копия, уд
+dcfg-1tywl	2026-09-22	[CLAUDE-054] [STRAY-SECRET] /root/workspaces/tools/etc/tools-env — env-файл с ключами вне secrets/ (gitleaks x
+dcfg-5iung	2026-09-22	[CLAUDE-vpn] [STRAY-SECRET] /tmp/panel-now.json (снимок панели Hiddify 19.09, 0664) содержит приватные ключи п
+dcfg-nckzu.5	2026-09-19	[CLAUDE-vpn] ADR 19.09 (слово владельца): управление только на сервере — заглушка RU (panel country=ru → forbi
+dcfg-zqdc7	2026-10-05	[CLAUDE-3e2d] csb ЗАВЕРШЕНИЕ: контрольная точка ≠ GitHub/merge/рестарт — агент мержит сам (I11), рестарт prod 
+dcfg-wbc0	2026-09-22	[CLAUDE-65d0] [STRAY-SECRET] /root/.bashrc содержит 3 секрета inline (gitleaks при попытке взять файл под конт
+dcfg-v25p	2026-09-13	[CLAUDE] rss-tg-ins P0 предохранители от флуда: идемпотентный digest (журнал до отправки), at-most-once команд
+dcfg-sf19	2026-09-13	[CODEX] P0: восстановить штатный Codex и контроль очереди
+dcfg-1462u	2026-11-28	kint-b24: паритет полей — сайт показывает не меньше, чем сделка в B24
+dcfg-ql1g8	2026-11-28	kint-b24: полная связка сделка↔контакт↔компания — контакту не пишется COMPANY_ID
+dcfg-x1gqv	2026-11-28	kint: backfill телефонов из GetGuestData, 0 контактов без телефона
+dcfg-yrnuq	2026-11-28	kint: ADR/SDR — сырой сайт против валидированного потока B24
+dcfg-mam2j	2026-11-28	kint: UI показывает все заявки, чекбокс «скрыть без телефона»
+dcfg-v120s	2026-11-28	kint-b24: маркер отправки PDF пишется по подтверждению пачки (дубли PDF-комментариев)
+dcfg-8d3md	2026-11-28	contour:config — анти-соглашательство и подтверждение плана
+dcfg-ft2hv	2026-11-28	contour:config — жёсткие permissions deny + guard на NPM PUT (сертификаты)
+dcfg-9qef3	2026-11-29	komodo: исчез контейнер mongo — crash loop 9330, восстановлен из штатного compose
+dcfg-zjn6	2026-11-28	kint-b24: согласование с incidents-сессией — границы контуров и статус сертификата
+dcfg-vbxv	2026-11-28	kint-b24: общий замок записи для демона и кнопки/CLI (риск из reviews/<MASK>)
+dcfg-m2wn	2026-11-28	tools: codex-role — детект отказа по факту правок (nochange), текстовые маркеры только для read-only
+dcfg-qb76	2026-11-28	kint-b24: номерная команда счёта отправляет пачку и сообщает фактическое состояние (риск 8/10)
+dcfg-7iws	2026-11-28	kint-b24: ci.yml вызывает bin/check.sh, дубли проверок в YAML убраны (правило 49)
+dcfg-6des	2026-11-28	tools: codex-role — снапшот-копия, runner_sha, setsid+kill по таймауту, rc!=0 на текстовый отказ
+dcfg-7aew	2026-11-28	tools: codex-role — writable_roots без secrets, </dev/null, книговодство снято с исполнителя
+dcfg-atv5	2026-11-28	kint-b24: освободить бюджет тестов <=8985 (комментарии-дубли)
+dcfg-34uc6	2026-11-14	[CODEX-config-01a1] Codex hardening: rules, lifecycle and resource limits
+dcfg-x3w02	2026-11-14	[CODEX-config-01a1] Global automatic GitHub delivery and microplans
+dcfg-8kr0n	2026-11-29	[<MASK>] SSH Termius: разбор ночных тайм-аутов 13–14 ноября
+dcfg-6uhjk.27	2026-11-20	[T-027] Timeweb: пароль root в git-истории не ротирован
+dcfg-6uhjk.2	2026-11-29	[T-002] NPM admin :81 закрыть снаружи (после T-001)
+dcfg-6uhjk.4	2026-11-29	[T-004] fail2ban: решение по [sshd] и прыжки f2b-* из INPUT
+dcfg-6uhjk.1	2026-11-29	[T-001] secbase в DOCKER-USER: вернуть правило :81 и PartOf=docker.service (регресс Д1)
+dcfg-r1b5m	2026-11-04	[incident] P0: закрыт внешний доступ к PM2 God, админке NPM и dev-портам; fail2ban без риска самобана
+dcfg-56t7y	2026-11-04	[config] secrets: bash-интерпретаторы обходят deny (python/awk/sed/node/base64)
+dcfg-3dgx8	2026-11-04	[config] OpenCode v2.2.5: точечные permission-гейты по каталогу классов ошибок
+dcfg-xefxu	2026-11-04	[bug] code-archive: архивная копия затеняет живую при совпадении имён (sanatory-avto)
+dcfg-s0oop	2026-11-03	[config] GOAL: остаток arwoxbx24 — 8 репо довести до финального состояния
+dcfg-q4iw9	2026-11-03	[incident] Утечка API-ключей: claude-state/redis-export-2026-03-*.json + hh-scoring snapshots
+dcfg-xqplu	2026-10-28	[CLAUDE-infra-4101] PHP CVE-2026-109618/109619: live recheck of closed atoms + Beget hosting PHP audit (read-o
+dcfg-i451f	2026-10-27	[CLAUDE-infra-c522] OpenCode runs slow (median 169 s -> 432 s on 26.10), swap full: system design of worker lo
+dcfg-86c43	2026-10-26	[CLAUDE-config-3578] Agent discipline: goal-gate hook, 2 workers, instant channel switch, goal_task+hint-triag
+dcfg-vmk8k.2	2026-10-26	[CLAUDE-config-f3af] S3-S5 verify, deliver, close dcfg-e8xo5, backlog for 3 units
+dcfg-vmk8k.1	2026-10-26	[CLAUDE-config-f3af] S0-S2 spec 117 + rule edits via code-channel
+dcfg-vmk8k	2026-10-26	[CLAUDE-config-f3af] Goal formation rule PARTITION: every AC reachable by the agent alone; close dcfg-e8xo5
+dcfg-e8xo5.2	2026-10-26	[CLAUDE-infra-dbc4] S3-S5 restarts, verify, deliver, close
+dcfg-e8xo5.1	2026-10-26	[CLAUDE-infra-dbc4] S1-S2 spec 116 + goal-check fix + restart plan
+dcfg-e8xo5	2026-10-26	[CLAUDE-infra-dbc4] Close dcfg-8gvna tails: goal-check rc, one-by-one restarts, bd notes
+dcfg-8gvna.2	2026-10-26	[CLAUDE-infra-e59f] S3-S5 verify, review, deliver, close
+dcfg-8gvna.1	2026-10-26	[CLAUDE-infra-e59f] S1 audit + spec 115
+dcfg-8gvna	2026-10-26	[CLAUDE-infra-e59f] Security package updates: apt noble-security + tools deps (spec 115)
+dcfg-w9i62	2026-10-25	[CLAUDE-product-4ec3] arwox.ru: формы lid 362 — согласие на ПДн по 152-ФЗ (L1 исследование+план, L2 точечная п
+dcfg-3i566	2026-10-25	[CLAUDE-config-1909] lead-hint code-lock: close workflow-agent gap (critique part 5 item 3)
+dcfg-x46v3	2026-11-29	[CLAUDE-infra-cc0a] arwox-landing-hub missing from boot ecosystem - site falls on next resync
+dcfg-n1qni	2026-11-29	[CLAUDE-infra-cc0a] socat-warp 40001: make bind 172.20.0.1 permanent
+dcfg-q136x	2026-11-05	[CLAUDE-infra-fd71] Ядро 6.8.0-45 и 22 обновления безопасности (+33 ESM) не установлены около года
+dcfg-g5xwb	2026-11-05	[CLAUDE-infra-fd71] Диск сервера заполнен на 97% (свободно 3.1 ГБ): риск остановки сайтов, баз и бэкапов
+dcfg-nsj1y	2026-10-25	[CLAUDE-infra-fd71] Служебные порты и открытый прокси слушают на всех адресах: pm2-api 9210 (pm2.b244.ru), NPM
+dcfg-c8g9j	2026-10-25	[CLAUDE-infra-fd71] INCIDENT: secrets-registry pm2 job stopped, secret-leak scan not running
+dcfg-dsam4	2026-10-25	[CLAUDE-infra-fd71] INCIDENT: docker-backup pm2 job stopped, docker volume snapshots stale since 2026-10-07
+dcfg-q8c5n	2026-10-25	[CLAUDE-infra-fd71] incidents agent rule layer: scenarios, tools, MCP, methods, coverage check
+dcfg-b7rwu	2026-10-24	[CLAUDE-config-fd71] Решить судьбу изменений PR 56 contour-config (26 файлов, удалены 6 ярлыков агентов/навыко
+dcfg-p97mw	2026-10-24	[CLAUDE-config-8c50] lead-hint: counting holes — gh chain exempt, killed not a boundary, hint threshold hardco
+dcfg-kb6yq	2026-10-24	[CLAUDE-config-8c50] live /root/.claude/settings.json drifts from contour-config main: PreToolUse and Stop lea
+dcfg-dji4f	2026-10-24	[CLAUDE-config-8c50] lead-hint: idle denies burn tokens — evidence gh reads counted as investigation, PostTool
+dcfg-obhf2	2026-10-24	[CLAUDE-config-08fa] fix EXT-05 upgrade Node.js 20 to supported LTS branch
+dcfg-nmyaz.5	2026-10-24	[CLAUDE-config-8c50] Lead does helper work itself: re-measure helper-share one week after delivery, decide str
+dcfg-ep852	2026-10-23	[CLAUDE-clients-112a] stroyremont: auto-deploy to prod off (deploy.yml + docker-restart.yml behind PROD_DEPLOY
+dcfg-iv39y	2026-10-22	[CLAUDE-config-af2e] Канал кода: активный = go, модель opencode-go/deepseek-v4.1-flash, resume glm-5.3-flash, 
+dcfg-7oh5b	2026-10-22	[CLAUDE-clients-dc7a] stroyremont: PHP CVE-2026-109618/109619 on old PHP (test 5.6.40, prod 5.3.29) — compensa
+dcfg-n59cp	2026-10-21	[CLAUDE-product-e685] arwox.ru: U3–U6 плана dev/prod — замеры REST на dev, deploy/rollback/check, ветка dev, A
+dcfg-p448h	2026-10-21	[CLAUDE-product-72f1] arwox-xxx: исследование рынка + план лендинга и SEO по 3 темам (ИИ для бизнеса, приложен
+dcfg-vpyh0	2026-10-21	[CLAUDE-infra-88d4] backup Telegram: curl без --fail — отказ Telegram API (HTTP 4xx) считается успехом, достав
+dcfg-64p7w	2026-10-20	[CLAUDE-infra-bb52] server-backup: low RPO — cron каждые 3 ч, forget --keep-hourly 48, restic check ежедневно 
+dcfg-snani	2026-10-20	[CLAUDE-config-27f9] Skill-pack test layer 20.10: skill-doctor run, descriptions, cache integrity, updates, ca
+dcfg-z4gtt.6	2026-10-22	[CLAUDE-config-1cd1] AC5: restic snapshot contains /root/workspaces/git-dirs
+dcfg-gdr5v	2026-10-20	[CLAUDE-config-1cd1] safe-delete: mode dup — remove verified duplicate git archive (bundle/tar/git dir copy) w
+dcfg-7bzy7	2026-10-20	[CLAUDE-config-1cd1] nested-repos counts git submodules and .pytest-tmp fixtures as nested repos (false positi
+dcfg-kuj0z	2026-10-20	[CLAUDE-config-fba7] managed-settings: agents may create PRIVATE GitHub repos only (gh repo create --private);
+dcfg-ix4qc	2026-10-20	[CLAUDE-clients-d8c0] Client projects into clients/: stroyremont, techsplav, eurosteklo check; registry and ig
+dcfg-97vrs	2026-10-24	[CLAUDE-config-e294] Lead delegation control v2: helpers on the active code channel, hints and helper-share me
+dcfg-yb2ys.4	2026-11-05	[CLAUDE-vpn] S3 дельта upstream: Hiddify v12.3.3→v14.0.2, 3x-ui 2.8.10→3.10.2 — ≥3 URL commit/compare, кастоми
+dcfg-nli7s	2026-10-19	[CLAUDE-config-d0b8] PRIME.md v2: align bd prime text with law (TaskCreate in-turn allowed), add undefer, reas
+dcfg-syy6f	2026-10-19	[CLAUDE-config-b70e] Settings and permission tails: routes for the claude path and hooksPath read, gh-write an
+dcfg-79jlz	2026-10-19	[CLAUDE-config-b70e] laws vs managed deny: bd close via --reason-file, PR body with server test output at gh p
+dcfg-28bio	2026-10-18	[CLAUDE-config-4b7c] CODE CHANNELS law: sdk default, OpenCode Go and OpenRouter on owner word only (exclusive 
+dcfg-4rqr4	2026-10-17	[ship-post] Courier runs autonomously (PM2 --watch) and retries parked atoms forever; owner: run only on expli
+dcfg-ulpfp	2026-10-25	[CLAUDE-config-f421] Stop prompt-hook (settings.json:160) false-blocks agents: audit 15 sessions + fix
+dcfg-87dez	2026-11-05	Сервер: load average ~300 при 8 ядрах (17.10 15:03) — тесты падают по таймауту 15 с
+dcfg-y9sez	2026-10-17	[CLAUDE-config-d241] sdk-agent daily cap 3.00 → 5.00 USD (owner 17.10)
+dcfg-vu610	2026-10-16	[CLAUDE-config-31e8] safe-delete dir: remove agent test repos /root/workspaces/sandbox/test-* (procedure LAWS-
+dcfg-k2yg3	2026-10-15	[CLAUDE-infra-fc14] forms.arwox.ru stuck on reserve since 11.10 — no failback to Yandex API Gateway
+dcfg-8jj7r	2026-10-12	[CLAUDE-config-f0f7] code-channel: per-worktree flock (plan line 95, AC4)
+dcfg-xx37i	2026-10-22	[CLAUDE-config-d320] pm2-boot --update-env переносит env сессии Claude (<MASK> и др.) в процессы pm2
+dcfg-pux33	2026-10-10	[CLAUDE-config-da04] ship-post --watch не работает: нет процесса после 19:51, атомы ready не доставляются
+dcfg-tdd86.11	2026-10-10	spec:035 v2 — дополнение: микроатомы, пролонгация, один процесс, сдача без коммита исполнителя
+dcfg-tdd86.4	2026-10-10	code-channel: защита от дублей — один атом один процесс (spec:035 FR-022)
+dcfg-tdd86.5	2026-10-10	code-channel: аудит таймаутов 590 с — данные runs.jsonl, причины, правило микроатома (spec:035 FR-020)
+dcfg-tdd86.6	2026-10-10	code-channel: пролонгация — шаблон раздела «Факт после прогона N» и чек-лист запуска (spec:035 FR-021)
+dcfg-tdd86.3	2026-10-10	code-channel: исполнитель то коммитит (без трейлеров), то нет — единый контракт сдачи (spec:035 FR-023)
+dcfg-tdd86.1	2026-10-10	code-channel: относительный путь проекта → rc 3 без сообщения (bin/code-channel:36)
+dcfg-yle3s	2026-10-10	[CLAUDE-config-1fb4] ЭПИК: усиление контроля задач bd — дубли, межагентные комментарии в активные атомы, апдей
+dcfg-hd5at.5	2026-10-10	[CLAUDE-config-2693] U3b реальный прогон Go: правка docs/code-channel.md под U2 (exit 24 только без правок, ef
+dcfg-tkfgu	2026-10-10	[CLAUDE-config-2693] регресс U1: удалён guard [[ -n $before || -n $after ]] перед сравнением form_snap — не-gi
+dcfg-cdbsw	2026-10-10	[CLAUDE-config-2693] code-channel form=2 codex exit 24 read-only в worktree tools/.worktrees/claude/dcfg-hd5at
+dcfg-hd5at.3	2026-10-10	[CLAUDE-config-2693] U3 справка tools/docs/code-channel.md (≤60 строк) реальным прогоном Go + указатели CE-ROU
+dcfg-hd5at	2026-10-10	[CLAUDE-config-2693] code-channel: единый конфиг провайдеров (enabled/order/model), Go первым, codex сильная м
+dcfg-6namg	2026-10-09	[CLAUDE-config-da04] ship-post: после слияния основные папки tools/projects не обновляются — ship --handover п
+dcfg-po0b4	2026-10-10	[CLAUDE-config-e6e0] code-channel: машинно обязать исполнителей (opencode/codex) к разведке через repowise/CBM
+dcfg-1j117	2026-11-05	[CLAUDE-infra-f636] NPM 2.15.1 пишет закрытый ключ custom-сертификата в docker-лог proxy-manager-app-1 (Writin
+dcfg-1ci20.3	2026-10-08	[CLAUDE-infra-9c01] spec:103 U1 — forms-dns-switch.sh: status|apply normal|apply outage через Beget API dns/ge
+dcfg-ryprf	2026-10-08	[CLAUDE-infra-9c01] spec:090 CR-03: проверка первой живой ночи гейта projects (cron 04:00 GATE_MODE=enforce) —
+dcfg-p84uh	2026-10-16	[CLAUDE-infra-419e] Уведомления 03–08.10: forms.arwox.ru 503/000, GitLab-копия tools падает на удалённом workt
+dcfg-ukpzt	2026-10-07	[CLAUDE-infra-fe27] Валидация Telegram-уведомлений 05–06.10: старое/актуальное, починка актуального, «Чинит аг
+dcfg-lfief	2026-10-07	[CLAUDE-config-fe27] docker-backup: тома Docker в restic напрямую вместо ежедневного tar -czf — неизменённое н
+dcfg-8yqv4.3	2026-10-05	[CLAUDE-config-7666] spec:099 v2 U12: возобновляемый перенос и точный live SHA (FR-025, FR-026; F03, F04)
+dcfg-oqmo0	2026-10-11	[CODEX-config-0ba3] Codex 28.09 застрял на ГЕЙТ ПРЕДУСЛОВИЯ после своего bd close: проверить, актуально ли сей
+dcfg-t53lo	2026-10-03	[CLAUDE-62dd] Telegram «копия в GitLab не выполнена»: code-archive принимает флаги (--help/--drill) как имя ре
+dcfg-wjful	2026-10-03	[CODEX-0310] Запретить изолированные tmux-серверы в Codex rules
+dcfg-6jzz1	2026-10-03	[CLAUDE-64f0] ПАМЯТЬ: отдельная спека — чистка глобальной памяти + триггерные точки из последних 30–35 сессий 
+dcfg-43n91.22	2026-10-02	[CLAUDE-0210] spec:089 T038 US8 v4: удалить режим --local из tools/bin/code-archive (journal_local, local_mode
+dcfg-43n91.21	2026-10-02	[CLAUDE-0210] spec:089 T037 US8 v4: удалить вызов архива из tools/git-hooks/dispatch (строки 32–36, событие ко
+dcfg-43n91.20	2026-10-02	[CLAUDE-0210] spec:089 разбор сессии 5b804103 руками opencode: согласованная блок-схема копии + круг правок по
+dcfg-43n91.16	2026-10-03	[CODEX-0210] spec:089 T035 US7: включить защиту «*» на живой группе GitLab (--protect-all) + проверка E16 на т
+dcfg-43n91.14	2026-10-03	[CODEX-0210] spec:089 T033 US7: убрать сторожа code-archive-watch (pm2 delete, ecosystem, скрипт в trash) — D1
+dcfg-43n91.12	2026-10-02	[CLAUDE-0210] spec:089 T030 US7: одно сообщение владельцу в Telegram при сбое и err:secret (D16)
+dcfg-43n91.11	2026-10-02	[CLAUDE-0210] spec:089 T028(--local)+T029+T032 US7: режим code-archive --local + строка события в dispatch (D1
+dcfg-yozh1.5	2026-10-02	[CLAUDE-e4b5] Сохранить в git agent-contour несохранённые документы projects: 72 MD + 1 HTML + specs 031/035/0
+dcfg-yozh1.3	2026-10-02	[CODEX-0210] spec:013 T010,T018,T011 Codex rights and history inventory
+dcfg-yozh1.2	2026-10-02	[CLAUDE-0210] spec:013 T006,T008,T009: один hooksPath, deny Claude, deny opencode (главный агент)
+dcfg-43n91.10	2026-10-03	[CODEX-0210] spec:089 agent-contour GitLab live repair
+dcfg-t56za.13	2026-10-02	[CLAUDE-avto0210] spec:090 enforce-готовность: codex-zone всегда dry-run из run-night, строки run-night в TSV,
+dcfg-vczl4	2026-10-02	[CODEX-01a0fb38] spec:090 C1 рецензия и официальные подтверждения Codex
+dcfg-t56za	2026-10-02	[CLAUDE-avto0210] spec:090 зона Codex + кэши + сжатие в общей автоуборке диска
+dcfg-43n91.1	2026-10-02	[CLAUDE-0210] spec:089 T003-T004 code-archive: тест-каркас + ядро (копия, чистые адреса, flock, журнал)
+dcfg-9ag8z	2026-10-01	[CLAUDE-0110] Контур 4: удаление только с бэкапом — tools/bin/safe-delete (тег archive + bundle verify + sha25
+dcfg-mnwd1	2026-10-01	[CLAUDE-0110] Контур 3: одна база main — агенты от origin/main, основной каталог на main, консолидация 068 и в
+dcfg-kes6c	2026-10-01	[CODEX-4458] AGENTS diet and spec:088 recommendations
+dcfg-9gh0s	2026-10-01	[CODEX-4458] spec:088 Самоаудит настроек и релизов Codex CLI
+dcfg-fkabx	2026-09-30	[CLAUDE] Глобальная политика веток claude/codex + протокол передачи (ideate 30.09)
+dcfg-lta2u	2026-09-27	[CODEX] кодекс: spec:084 ADR-2 — MCP CBM+repowise в Codex для любого проекта projects/* без ручных шагов, disa
+dcfg-7pr9c	2026-10-10	[CLAUDE-bf92] code-channel: новые файлы в untracked .agent-work/ не видны → лишний прогон 3 провайдеров, exit 
+dcfg-jm1nw.1	2026-09-27	[CLAUDE-bf92] spec:077 T004-T006 песочница test-ui-chat: git init, scaffold vite react-ts+tailwind+motion+luci
+dcfg-2yav1	2026-09-26	[CLAUDE-517d] spec:075 csb-audit ЭПИК: упрощение и детерминизация csb — ПРИКАЗы без противоречий, многоуровнев
+dcfg-hdn98.1	2026-09-25	[CLAUDE-2509] spec:069 T1 techsplav: факты FR-001…FR-009 из официальных источников 1С/Б24 → research/addendum-
+dcfg-pnep3	2026-09-25	[CLAUDE-2509] spec:065 techsplav: выгрузка сделки Б24 6250 за 2 мес + транскрибация аудио (opencode)
+dcfg-vvjr5.3	2026-09-23	[CLAUDE-535c] spec:030 FR-008/010 лестница моделей бесплатные→платные одним списком; порядок форм code-channel
+dcfg-guzj7.1	2026-09-23	[CLAUDE-2309] spec:056 code: лестница+резерв+Итог+topic_runs в scan.py (T002–T012,T014–T016)
+dcfg-8hnoi	2026-09-22	[CLAUDE-yc] Разбор: почему Yandex Cloud списал много денег за неделю 15–22.09 — найти сервис/ресурс-источник
+dcfg-mo2vp	2026-09-22	[CLAUDE-957a8c8c] settings.json: allow Bash(sudo iptables:*) обходит deny Bash(iptables:*)/iptables -F — sudo 
+dcfg-scm9g	2026-10-03	[CLAUDE-d5d1] ОТЛОЖЕНО до конца spec:055: канал кода даёт ложный зелёный — песочница opencode не читает файлы 
+dcfg-ud0tk	2026-09-22	[CLAUDE-2209] rss-tg-ins: подтвердить этапы конвейера — проверка, классификация, кластеризация/дедуп, очистка 
+dcfg-fi3ad	2026-09-22	[CLAUDE-2209] Аудит работы Codex CODEX-6828 (PR #11, #12) в rss-tg-ins + какая LLM генерирует дайджест
+dcfg-se967	2026-11-05	[CLAUDE-vpn] ИНЦИДЕНТ 20.09 20:44 МСК: мой docker stop/start 3x-ui (E1) во время теста владельца → 41×502 на р
+dcfg-bfrws	2026-11-05	[CLAUDE-vpn] ИНЦИДЕНТ 20.09 17:18–17:19: ротация 3x-ui (spec 049 .2) — пароль SS2022 клиента задан не base64-3
+dcfg-t4seq	2026-11-05	[CLAUDE-vpn] находка 20.09: ss.b244.ru — открытый subconverter /sub (конвертирует чужие ссылки, 200) и готовые
+dcfg-g1n6u	2026-11-05	[CLAUDE-vpn] находка 19.09 17:3x: 7 хостов NPM отдают 502 (dash, git, n8, pdf-generator, port, transcribe, yub
+dcfg-rqo0a	2026-11-05	[CLAUDE-hdfy] P1 NPM: мосты kpd-proxy-upstream/arwox-upstream/yubikey-v1-upstream/yubikey-v2/transcribe/dev-tr
+dcfg-sgb1a	2026-09-17	[CLAUDE-1f98] rss-tg-ins ЦЕЛЬ: глубина дайджеста — разбор thinking-моделью, Главное без обрезки, 🆕, порог карт
+dcfg-8bgu	2026-11-05	[CLAUDE-5cb6] hiddify mariadb: два контейнера на одном bind /var/lib/mysql (mariadb_container 2429 рестартов, 
+dcfg-eodh	2026-11-20	[CLAUDE-3419] канал кода форма 1 (opencode) отказал 15.09 в workflow code-atom: exit 1 «Error: Missing Authent
+dcfg-7sta	2026-09-13	[CLAUDE] rss-tg-ins P1 обратная связь: ответ на дубликат кода «уже исключён …», смена знака = переоценка, /pro
+dcfg-i2dv	2026-10-01	[CODEX] Завершить credential-backed приемку Tools
+dcfg-wtrr	2026-09-13	[CLAUDE] kpi-event-handler: объявление без env_file, KPI_AUTH_TOKEN теряется при перезапуске
+dcfg-pixey	2026-11-29	fail2ban: усилить защиту — recidive jail, алерт на ERROR, retention 90 дней (аналитика 29.11)
+dcfg-aiwwc	2026-11-28	kint-b24: освободить бюджет тестов до <=8975 (сейчас ровно 9000)
+dcfg-gacrc	2026-11-28	incidents/system: 7 незакоммиченных изменений, у репо нет remote
+dcfg-sn7pj	2026-11-28	incidents/system: 7 незакоммиченных изменений, у репо нет remote
+dcfg-55kx	2026-11-28	Fix OpenCode gate plugin runtime event subscriptions
+dcfg-cigb	2026-11-28	[CODEX-kint-window] Add one day to exclusive KINT booking range ends
+dcfg-j9af	2026-11-28	Убрать хрупкий -o guard из Codex wrappers
+dcfg-ewxg	2026-11-28	Fix OpenCode v2 gate plugin event subscriptions
+dcfg-71yv	2026-11-27	[CODEX-archives-20261127] Move three dead directories to dated archives
+dcfg-bj2d	2026-11-27	[CODEX-probe] Append TEST-T5B to isolated probe file and print result
+dcfg-6at8	2026-11-27	[<MASK>] Append TEST-T5-OK to isolated probe file
+dcfg-jjxa	2026-11-27	config: service.json generic-api-key вне secrets/
+dcfg-hyhi	2026-11-27	[CODEX-rolemodels-27nov] OpenCode provider ladder decision record
+dcfg-8u2t	2026-11-27	OpenCode 2.4.2 enabled_providers isolated negative probes
+dcfg-aups	2026-11-27	Update OpenCode provider allowlist comments
+dcfg-fxlu	2026-11-27	[CODEX-rolemodels-27nov] Provider ladder and OpenRouter role rows
+dcfg-74c0	2026-11-27	push-runbook-doc
+dcfg-4bzh	2026-11-27	Document push button and timeline entry
+dcfg-m951	2026-11-25	[<MASK>] Register demo public domain
+dcfg-x2o7	2026-11-25	[CODEX-demo-auth] Gate demo docroot
+dcfg-b83s	2026-11-25	[<MASK>] Repair forbidden-construct quality gate
+dcfg-usk1	2026-11-27	system repo: runtime-дампы hiddify/mariadb под git (16 изменённых файлов, включая ibdata1 и ib_logfile0)
+dcfg-iw84	2026-11-25	R4 b24-amount-pdf-research: deal amount and invoice PDF without product rows
+dcfg-nj6w	2026-11-25	A2 raw KINT relations page
+dcfg-6nco	2026-11-25	KINT raw relations for one paid booking
+dcfg-tfry	2026-11-24	[<MASK>] Read-only disk guard
+dcfg-jvl4	2026-11-24	[CODEX-gdrive-path] scripts/pm2/agent-download.sh ссылается на отсутствующий gdrive-download.sh (rc=127)
+dcfg-7yx5	2026-11-24	[CODEX-agent-download] закон AGENTS.md п.10 ссылается на несуществующий agent-download.sh
+dcfg-6zri	2026-11-24	[CODEX-incidents-M6] Guard scheduled script paths
+dcfg-wmih	2026-11-24	[<MASK>] M3+M4 short quota notification and local full mode
+dcfg-6uql	2026-11-24	[<MASK>] A9 local branch ownership and fixture cleanup
+dcfg-zfon	2026-11-24	[CODEX-config-A8] Branch hygiene ladder regression check
+dcfg-nbn1	2026-11-24	Проектные opencode.json для индексных MCP: edit-deny барьер, файлы ставит владелец
+dcfg-mg4h	2026-11-22	[CODEX-infra-fcea] Recover root disk, GitLab mirrors and Yandex backup cost
+dcfg-00a6	2026-11-20	Scope Gitleaks checks to disclosure while preserving service authentication
+dcfg-shz8	2026-11-20	[CODEX-infra-cx-s3] Bound rapid syslog and kernel log growth on root
+dcfg-g5md	2026-11-20	[CODEX-config] Verify current GitHub archive copies on owner GitLab
+dcfg-2ot0.1	2026-11-20	[CODEX-infra-665b] Independently verify HR and backup recovery
+dcfg-dqx8	2026-11-20	[CODEX-infra-01a1f948] Compare visual Docker management and Traefik ingress
+dcfg-lme1	2026-11-20	[CODEX-config-665b] Cross-session feedback and autonomous GitHub delivery decisions
+dcfg-52n6r.1	2026-11-20	[CODEX-incidents] Deliver and verify the Hiddify nginx2root remediation
+dcfg-r3qx	2026-11-20	[CODEX-config-adf8] Persist owner execution contract in the effective project instructions
+dcfg-ccil	2026-11-21	[CODEX-infra-adf8] Recheck recursive storage and recover root disk headroom
+dcfg-2fdj	2026-11-20	[CODEX-infra-adf8] Reclaim disk from redundant Auto Review snapshots
+dcfg-335f	2026-11-20	[CODEX-config-665b] Restore autonomous PR checks and review routing
+dcfg-tm1of	2026-11-20	[CODEX-config-357c] Investigate and clean Codex temporary artifacts
+dcfg-jhyf5	2026-11-20	[CODEX-config-4959] Document sandbox-only architecture and security review for T-Invest MCP
+dcfg-5hbc4	2026-11-20	[CODEX-config-8fba] Shrink Codex instruction indexes and link ta<MASKKEY> microfiles
+dcfg-mqxgz	2026-11-20	[CODEX-infra-adf8] Specify and plan the Yandex Cloud savings and quota notification
+dcfg-4uurd	2026-11-20	[CODEX-config-8fba] Set global Codex GitHub delivery and dev/prod routing
+dcfg-f4vur	2026-11-20	[CODEX-config-4959] Initialize the existing T-Invest MCP gateway for Codex development
+dcfg-0rtqb	2026-11-20	[CODEX-config-8fba] Keep Codex team lead instructions concise and verifiable
+dcfg-zzrlu	2026-11-20	[CODEX-infra-adf8] Resolve existing tools-smoke go_tmp_write_allow failure before PR 519 delivery
+dcfg-ca02d	2026-11-20	[CODEX-infra-adf8] Audit Yandex Cloud spend against the 150–200 RUB monthly target
+dcfg-7xydg	2026-11-20	[CODEX-config-1656] Apply and verify the owner-directed provider settings workflow
+dcfg-nzdjx	2026-11-20	[CODEX-config-1656] Review stale Codex configuration backlog
+dcfg-e7fz8	2026-11-20	[CODEX-config-f7e7] Fit the deployed MCP guidance under the existing instruction budget
+dcfg-q17c2	2026-11-20	[CODEX-config-f7e7] Global Codex docs search and bounded recovery
+dcfg-0pkpn	2026-11-19	[CODEX-config-4b82] Audit archived Codex harness against current CLI and prompting guidance
+dcfg-ma8dc	2026-11-19	[CODEX-config-4b82] Require targeted research for architecture and prevent repeated diagnosis
+dcfg-anltm	2026-11-19	[<MASK>] Connect TeamoRouter provider to OpenCode (goal)
+dcfg-gsped	2026-11-19	[CODEX-config-check1811] Verify configured TeamoRouter code execution
+dcfg-g0f88	2026-11-18	[CODEX-config-01a1edcc] Repair Compound Engineering marketplace startup refresh
+dcfg-fzuj9	2026-11-19	[<MASK>] Connect TeamoRouter to OpenCode
+dcfg-rtob2	2026-11-17	[CODEX-config-1992] Restore global Codex MCP startup
+dcfg-sl721	2026-11-17	[CODEX-infra-2bee] Apply approved compact server backup retention
+dcfg-kv70j	2026-11-17	[CODEX-infra-2bee] Structure Telegram cloud cost alerts
+dcfg-fswg9.1	2026-11-17	[AC1] Current Yandex Cloud resource/service/SKU reports identify charged projects and reconcile totals with ex
+dcfg-fswg9.2	2026-11-17	[AC2] Existing Telegram balance notification includes period and project/resource expense breakdown, passes no
+dcfg-fswg9	2026-11-17	[CODEX-infra-2bee] Attribute Yandex Cloud costs and enrich Telegram balance alerts
+dcfg-don7b	2026-11-17	[CODEX-config-7c89] Review this session from inception and audit access-impact claims
+dcfg-3vexp	2026-11-17	[CODEX-config-e881] Verify current BitrixGPT through OpenCode code-channel
+dcfg-3cwp4.1	2026-11-15	[AC1] AGENTS.md and CLAUDE.md require OpenCode delegation after goal planning with owner scope, plan, budgets 
+dcfg-3cwp4.2	2026-11-15	[AC2] Real free OpenCode audit reads both rules, reports consistent obligations and no material findings, rc0 
+dcfg-3cwp4.3	2026-11-15	[AC3] Scoped private GitHub merge and installed document content are verified, with unrelated changes preserve
+dcfg-3cwp4	2026-11-15	[CODEX-config-01a1e00c] Require model-independent OpenCode delegation after goal planning
+dcfg-2mx04.2	2026-11-15	[AC2] Current BitrixGPT 6.0 and LongCat Free catalog/parameters are sourced, selectable through existing route
+dcfg-2mx04.3	2026-11-15	[AC3] Required regression tests/review and exact scoped GitHub delivery are verified; runtime matches delivere
+dcfg-2mx04.1	2026-11-15	[AC1] Stable OpenCode update and global directory-independent default: version/config sources plus real repo a
+dcfg-wu71w	2026-11-15	[CODEX-config-fe53] spec:001 safe-delete manual inventory and focused safety review
+dcfg-3f2kd.2.1	2026-11-15	[CODEX-config-ca03] Managed deny-read recovery depth 1
+dcfg-iqzbh	2026-11-15	[CODEX-infra-01a1ded6] CI help contracts block backup delivery
+dcfg-lzswy.4	2026-11-15	[CODEX-infra-01a1ded6] Accept delivered backup correction without future waits
+dcfg-lzswy.1	2026-11-15	[CODEX-infra-01a1ded6] Isolate source and checkpoint
+dcfg-lzswy.2	2026-11-15	[CODEX-infra-01a1ded6] Implement night-only prune test first
+dcfg-lzswy.3	2026-11-15	[CODEX-infra-01a1ded6] Review and deliver code/tests
+dcfg-0nkq9	2026-11-15	[CODEX-config-01a1dba7] Устранить многословие Codex и проверить расход и загрузку lean hooks
+dcfg-zadv4.2	2026-11-14	[AC2] df -P / после штатной очистки показывает Use% <=89, служба уборки активна, Docker и рабочие данные не ме
+dcfg-zadv4.1	2026-11-14	[AC1] stat, du и lsof подтверждают точные временные пути Codex, их размер и отсутствие открытых файлов; резуль
+dcfg-zadv4	2026-11-14	[CODEX-infra-01a1dba7] Очистить проверенный временный мусор Codex и снизить занятость диска
+dcfg-6o7c9	2026-11-14	[<MASK>] Remove verified obsolete agent-contour worktree
+dcfg-bqozk	2026-11-14	[<MASK>] Единый центр управления агентами: точечный аудит и реализация
+dcfg-xi4uk.1	2026-11-14	[AC1] Native Codex configuration restricts writes to selected work and approved service paths; rollback captur
+dcfg-xi4uk.2	2026-11-14	[AC2] Deterministic <MASK> cycle succeeds and outside writes fail without LLM calls.
+dcfg-xi4uk	2026-11-14	[<MASK>] Apply Codex project permissions with complete file lifecycle
+dcfg-fyheg	2026-11-14	[CODEX-config-caveman] Restore Ponytail and Caveman plugin availability
+dcfg-o6ai5	2026-11-14	[CODEX-config-01a1] Preserve pre-existing config after native sync
+dcfg-34uc6.3	2026-11-14	[CODEX-config-01a1] [AC3] Verified GitHub delivery
+dcfg-34uc6.1	2026-11-14	[CODEX-config-01a1] [AC1] Installed configuration and native rule checks
+dcfg-34uc6.2	2026-11-14	[CODEX-config-01a1] [AC2] Runtime completion and resource limits
+dcfg-bcbu3	2026-11-14	[CODEX-config-01a1] Correct retired Codex hook reference rejected by delivery validation
+dcfg-66zlv.2	2026-11-14	[CODEX-config-01a1] [AC2] Global guidance installed and verified
+dcfg-66zlv.1	2026-11-14	[CODEX-config-01a1] [AC1] Source-backed global Codex guidance prepared
+dcfg-66zlv	2026-11-14	[CODEX-config-01a1] Correct global Codex evidence, scope and retry behavior
+dcfg-2mx04	2026-11-15	[handoff] OpenCode BitrixGPT route rejects installed model
+dcfg-va3en	2026-11-13	[CODEX-config-r113] Audit disabled Codex archive and propose safe recovery
+dcfg-wvy6r	2026-11-13	[CODEX-config-ags1] Disable global Codex command approval prompts
+dcfg-6zzoy	2026-11-13	[CODEX-config-ags1] Configure agentskill official setup for Codex
+dcfg-2mwc8.7	2026-11-13	[CODEX-infra-01a1d556] Windows Hiddify periodic outage: bounded diagnostics and acceptance
+dcfg-q433q	2026-11-13	[CODEX-config-01a1d4a2] Instruction size startup warning
+dcfg-8erh4.5	2026-11-12	[AC5] gh pr view → merged
+dcfg-8erh4.2	2026-11-12	[AC2] test -f docs/research/<MASK>.md и grep таблицы 12 стеков → 12 строк;
+dcfg-8erh4.3	2026-11-12	[AC3] npx-независимо: grep 'Angular' в UI-STANDARD.md → есть строка запрета без ADR;
+dcfg-8erh4.4	2026-11-12	[AC4] git show --stat HEAD → только 6 путей цели;
+dcfg-8erh4.1	2026-11-12	[AC1] grep -c 'Lawson' в 5 целевых файлах → ≥1 в каждом;
+dcfg-8erh4	2026-11-12	[<MASK>] Frontend stack by AI cost: benchmark Lawson 2026-10-28 → UI-STANDARD, csb routing, speckit templates,
+dcfg-ssdm0	2026-11-10	[<MASK>] Yandex Cloud: проверка аварии 8-11.10 и целостности S3/бэкапов/форм
+dcfg-6uhjk.8	2026-11-29	[T-008] Диск / 89% (12G свободно)
+dcfg-48bxm	2026-11-10	test-title
+dcfg-k388h.1	2026-11-10	[AC1] KPI v5 и v6 сведены в один статический калькулятор с общим расчётным ядром, сценариями «Я» и «Студия код
+dcfg-k388h.2	2026-11-10	[AC2] YubiKey-архив признан старым дублем v2 либо уникальной веткой; уникальная настройка режима перенесена в 
+dcfg-k388h	2026-11-10	[OPENCODE-kpi-yubi] Объединить KPI-калькуляторы и классифицировать YubiKey-архив
+dcfg-4nj1f	2026-11-29	[<MASK>] WordPress Core: RCE CVE-2026-119977 (TOCTOU, CISA KEV 03.11) — проверить и обновить WP-сайты до 7.1.4
+dcfg-bpkhe	2026-11-07	[CODEX-opencode-e533] ADR сессии: одно правило - одна функция; разрешения и тесты производные, не копии
+dcfg-jzmql.5	2026-11-07	[AC5] Два каталога этой сессии удалены штатным инструментом
+dcfg-jzmql.2	2026-11-07	[AC2] Вручную: ветка под worktree -> safe-delete branch rc 2, worktree цел
+dcfg-jzmql.3	2026-11-07	[AC3] Битый HEAD worktree -> safe-delete worktree rc 0, каталог исчез
+dcfg-jzmql.4	2026-11-07	[AC4] PR слит, живой bin/safe-delete md5 == origin/main
+dcfg-jzmql.1	2026-11-07	[AC1] bin/safe-delete-test -> итог PASS (включая T133, T134), 0 FAIL, TEST_RC=0
+dcfg-uscf6.4	2026-11-07	[AC4] PR слит; живой bin/safe-delete md5 == origin/main
+dcfg-uscf6.5	2026-11-07	[AC5] После деплоя 4 локальные codex/ca-* ветки удалены через safe-delete (rc 0)
+dcfg-uscf6.2	2026-11-07	[AC2] Неслитая codex/* -> rc 2 и текст 'отказ по правилу'
+dcfg-uscf6.3	2026-11-07	[AC3] main/master/HEAD -> rc 2 (регресс)
+dcfg-uscf6.1	2026-11-07	[AC1] bin/safe-delete-test -> PASS без FAIL, TEST_RC=0; есть новый кейс merged codex deleted
+dcfg-jzmql	2026-11-07	[CODEX-opencode-e533] safe-delete: удаление ветки под worktree ломает worktree (битый HEAD), worktree-режим па
+dcfg-uscf6	2026-11-07	[CODEX-opencode-e533] safe-delete: codex/* удаляется только если слит — иначе вечный локальный хвост
+dcfg-dugpk.3	2026-11-07	[AC3] bash bin/code-archive-test -> TEST_RC=0, ^FAIL пусто
+dcfg-dugpk.4	2026-11-07	[AC4] PR слит, живой bin/code-archive md5 == origin/main, живой прогон code-archive tools RC=0
+dcfg-dugpk.2	2026-11-07	[AC2] bash -n bin/code-archive -> SYNTAX_RC=0
+dcfg-dugpk.1	2026-11-07	[AC1] grep -n 'push --porcelain' bin/code-archive -> три строки с 'timeout 1800'
+dcfg-dugpk	2026-11-07	[CODEX-opencode-e533] code-archive: push к GitLab без жёсткого timeout (стр.410, 420, 441)
+dcfg-2oxsi.3	2026-11-07	[AC3] bash bin/code-archive-test -> PASS 44 FAIL 0, TEST_RC=0
+dcfg-2oxsi.4	2026-11-07	[AC4] PR слит в arwox-labs/tools, живой bin/code-archive md5 == origin/main, живой прогон code-archive tools R
+dcfg-2oxsi.2	2026-11-07	[AC2] bash -n bin/code-archive -> SYNTAX_RC=0
+dcfg-2oxsi.1	2026-11-07	[AC1] grep -n 'ls-remote' bin/code-archive: у вызовов к $gl_dest есть timeout 60
+dcfg-2oxsi	2026-11-07	[CODEX-opencode-e533] code-archive: ls-remote к GitLab без timeout — повисший проход (стр.365, 432)
+dcfg-g7fr5.4	2026-11-07	[AC4] grep -c 'В чём дело|Строка агенту' bin/code-archive -> 0; реальные err:* идут только через notify_event
+dcfg-g7fr5.5	2026-11-07	[AC5] PR в arwox-labs/tools слит; живой bin/code-archive md5 == origin/main
+dcfg-g7fr5.6	2026-11-07	[AC6] Живой прогон code-archive tools -> RC=0, строка журнала ok:gitlab-rewritten, в Telegram ничего
+dcfg-g7fr5.2	2026-11-07	[AC2] bash bin/code-archive-test -> PASS 53 FAIL 0, TEST_RC=0; Check 53 утверждает notify_blocks == 0
+dcfg-g7fr5.3	2026-11-07	[AC3] Объект отклонённой вершины физически в GitLab под refs/heads/rewritten/* (ls-remote), файл state/<name>.
+dcfg-g7fr5.1	2026-11-07	[AC1] bash -n bin/code-archive -> SYNTAX_RC=0
+dcfg-g7fr5	2026-11-07	[CODEX-opencode-e533] code-archive: non-fast-forward вообще без Telegram — только журнал и архив rewritten/<ts
+dcfg-8hxce.4	2026-11-07	[AC4] Доставлено веткой codex/* + PR в arwox-labs/tools, смерджено; origin/main содержит коммит
+dcfg-8hxce.2	2026-11-07	[AC2] bin/code-archive-test — exit 0, включая новый тест: два прохода по разошедшейся ветке дают ровно 1 уведо
+dcfg-8hxce.3	2026-11-07	[AC3] Повторная ветка не создаёт новых rewritten/<ts> для того же объекта (идемпотентность сохранена)
+dcfg-8hxce.1	2026-11-07	[AC1] bash -n bin/code-archive — без вывода; shellcheck (если в CI) без новых замечаний
+dcfg-8hxce	2026-11-07	[CODEX-opencode-e533] code-archive: повторные алерты non-fast-forward в GitLab — слать один раз на ветку
+dcfg-py8e4.1	2026-11-06	[AC1] grep -n 'MoSCoW' по файлам скилла methodology -> непустой вывод с определением Must/Should/Could/Won't
+dcfg-py8e4.2	2026-11-06	[AC2] Скилл загружается: инструмент skill по id methodology возвращает текст, содержащий 'MoSCoW'
+dcfg-py8e4.3	2026-11-06	[AC3] Формат соседних пунктов не сломан (точное число строк diff <= 3)
+dcfg-w3j9f.2	2026-11-06	[AC2] grep -n '"model": "opencode-go/mimo-v2.6-flash"' — 3 вхождения (tester, explore, title); worker остаётся
+dcfg-w3j9f.3	2026-11-06	[AC3] Живая проверка: субагент на gemini-4-argon выполняет реальный tool-call и возвращает результат (доказате
+dcfg-w3j9f.4	2026-11-06	[AC4] Конфиг закоммичен в /root/workspaces/system/contour-config.git
+dcfg-w3j9f.1	2026-11-06	[AC1] grep -n '"model": "opencode-go/gemini-4-argon"' /root/.config/opencode/opencode.jsonc — строка 10; grep 
+dcfg-py8e4	2026-11-06	[CODEX-opencode-e533] methodology: добавить MoSCoW в скилл (сейчас только в AGENTS.md:19)
+dcfg-w3j9f	2026-11-06	[CODEX-opencode-e533] opencode: model tiering — build на старшей gemini-4-argon, tester на дешёвой mimo, verif
+dcfg-9rncp.2	2026-11-06	[AC2] bash -n на изменённых скриптах без ошибок
+dcfg-9rncp.3	2026-11-06	[AC3] Алерт zone-silent:codex больше не выставляется: grep zone-silent /var/log/di<MASKKEY>.tsv не содержит co
+dcfg-9rncp.1	2026-11-06	[AC1] В /var/lib/di<MASKKEY>/zones.tsv после ночного прогона появляется строка codex ... run-done (доказательс
+dcfg-9rncp	2026-11-06	[CODEX-opencode-e533] di<MASKKEY>: run-night.sh пропускает ночной прогон codex из-за UTC-даты (skip без run-do
+dcfg-74f90	2026-11-05	[OPENCODE-incidents-05] Аудит: docker.sock смонтирован в 5 контейнеров — что реально нужно, что можно убрать
+dcfg-w970y	2026-11-05	[OPENCODE-incidents-05] boot_gate FAIL каждый час: smoke_check exit 1 — MODEL_NOT_FOUND у трёх fallback-ролей 
+dcfg-pvznh.2	2026-11-05	[AC2] решение: оставить как есть или выровнять refs - выбрано и записано
+dcfg-pvznh.3	2026-11-05	[AC3] повторных drill:mismatch по репозиторию нет
+dcfg-pvznh.1	2026-11-05	[AC1] расхождение объяснено фактами из логов
+dcfg-vfrlg.6	2026-11-04	[config] code-archive: выравнивать github-remote у пропущенных репозиториев
+dcfg-vfrlg.4	2026-11-04	[incident] claude-state: вычистить утекшую копию из GitLab-зеркала
+dcfg-vfrlg.5	2026-11-04	[config] документация: code-archive двухвладельческий
+dcfg-vfrlg.1	2026-11-04	[config] code-archive: два источника (arwox-labs + arwoxbx24) + per-owner shrink guard
+dcfg-vfrlg.2	2026-11-04	[config] code-archive-drill: два источника
+dcfg-vfrlg.3	2026-11-04	[config] state + live: залить 58 репозиториев labs в GitLab
+dcfg-s0oop.5	2026-11-03	[config] hh-scoring — РАЗБОР 567МБ: вложенные репо внутри (agent-env-migrator, agenthub-control-spine, arwox-b
+dcfg-s0oop.6	2026-11-03	[config] auto_consultant_bot — ПЕРЕНОС+АРХИВ: проверить что бот нигде не запущен (нет в pm2) → transfer в labs
+dcfg-s0oop.7	2026-11-03	[config] <MASK> — ОСТАЁТСЯ в орг: подтвердить клиентский статус (remote push <MASK>, pm2 transcription-panel) 
+dcfg-s0oop.8	2026-11-03	[config] transcription-dev — ОСТАЁТСЯ в орг: dev-контур того же клиентского продукта (pm2 transcription-panel-
+dcfg-s0oop.2	2026-11-03	[config] kutt-backup — ПЕРЕНОС: подтвердить что это исходник живого short-links (docker kutt-server-1, /root/w
+dcfg-s0oop.3	2026-11-03	[config] telegram-ai-bot — ПЕРЕНОС: namespace ghcr.io/<owner> в workflow → transfer → пересобрать пакет под но
+dcfg-s0oop.4	2026-11-03	[config] claude-state — ПЕРЕНОС после чистки: убрать redis-export-2026-03-*.json из HEAD+истории (git filter-r
+dcfg-s0oop.1	2026-11-03	[config] arwox-bp-ai — ПЕРЕНОС: залить локальные 2 коммита (ветка claude/dcfg-d231a-arwox-bp-ai) → PR/merge → 
+dcfg-gxzct	2026-10-28	[CLAUDE-config-0940] BP-AI session problems P1-P7: reproduce, root cause, fix or atom, regression test, table 
+dcfg-b1rjl	2026-10-28	[CLAUDE-config-0940] goal_task: /goal status checks scoped to goal paths, no closing-format clause
+dcfg-36b5h.5	2026-10-28	[CLAUDE-product-89f5] arwox-bp-ai S4 review+delivery
+dcfg-36b5h.4	2026-10-28	[CLAUDE-product-89f5] arwox-bp-ai S3 verify
+dcfg-36b5h.3	2026-10-28	[CLAUDE-product-89f5] arwox-bp-ai S2 streams U1-U5
+dcfg-36b5h.2	2026-10-28	[CLAUDE-product-89f5] arwox-bp-ai S1 spec+TZ
+dcfg-36b5h.1	2026-10-28	[CLAUDE-product-89f5] arwox-bp-ai S0 preflight
+dcfg-36b5h	2026-10-28	[CLAUDE-product-89f5] arwox-bp-ai: отзывы b244.ru/wEb → кластеры, возможности БП, идеи ARWOX, HTML-отчёт
+dcfg-nbu7q	2026-10-28	[CLAUDE-config-0940] Аудит методологии прогон 2: добор упущенных дыр, 10 закрытий r2, раздел 7 отчёта, проверя
+dcfg-yzkg3	2026-10-28	[CLAUDE-config-78e4] Аудит методологии «Найди дыру»: матрица применимости, дыры по 4 слоям, 10 закрытий, незав
+dcfg-57a0f	2026-10-28	[CLAUDE-config-3b19] gate demo: live journal-gate refusal (temporary)
+dcfg-1ozcm	2026-10-28	[CLAUDE-config-3b19] gates everywhere: journal-gate all trackers, commit-gate all repos
+dcfg-5m2ws.1	2026-10-27	[CLAUDE-config-3b19] verify gates on real task: fix spec 076:113 (from dcfg-hjp1z)
+dcfg-5m2ws	2026-10-27	[CLAUDE-config-3b19] rules 3 blocks: run-twice, rebuild diff, pre-mortem, decisions/, methodology table + 4 me
+dcfg-mxeo0.2	2026-10-27	[<MASK>] bd for agents without errors: notes from file, no lead-allowlist deny on bd text
+dcfg-rwqoi	2026-10-27	[CLAUDE-clients-36c9] all-materials: текстовые материалы Евростекла из private в main копией client-materials/
+dcfg-klq75	2026-10-27	[CLAUDE-config-c584] goal formation only by official /goal doc, no open-task deadlock, customization inventory
+dcfg-0mfpb	2026-10-27	[CLAUDE-clients-36c9] ci-free-merge: слить PR 55, 33, 45 Евростекла, min-ci без платных минут
+dcfg-mxeo0	2026-10-27	[CLAUDE-config-1deb] goal-check dry run paints red Error Exit code 1 in every agent session
+dcfg-4gfk2	2026-10-27	[CLAUDE-config-1deb] fix owner requests R03 R04 R06 R09-R14 R18 from the MGs audit
+dcfg-b8u97	2026-10-27	[CLAUDE-config-1deb] anomaly-poll-2710: fix lead-hint git -C/--git-dir parse, code-channel --help/--plan foreg
+dcfg-gyt1c	2026-10-27	[CLAUDE-config-1deb] mgs-audit-2710: every done/closed/merged claim of transcript b244.ru/MGs and session c61e
+dcfg-vz14y	2026-10-27	[CLAUDE-config-c61e] goal close loop: Stop evaluator says Goal not yet met after GOAL=MET because the closing 
+dcfg-mkcrq.11	2026-10-27	[CLAUDE-config-c61e] U5 contract: goal_task SKILL.md and core use GOAL=CLOSED, reachable goal formation, final
+dcfg-mkcrq.10	2026-10-27	[CLAUDE-config-c61e] U4 git-sync local-first: live main ahead of origin fast-forwards after GitHub merge, test
+dcfg-mkcrq.9	2026-10-27	[CLAUDE-config-c61e] U3 goal-gate: Stop refusal names the real reason for a /goal line inside a report, tests 
+dcfg-mkcrq.7	2026-10-27	[CLAUDE-config-c61e] U1 registry docs/research/2026-10-27-goal-loops.md: owner paste verbatim and P01-P18 with
+dcfg-mkcrq.8	2026-10-27	[CLAUDE-config-c61e] U2 goal-check: GOAL=CLOSED via EXCLUDE lines with owner quote and atom, per-AC timeout, t
+dcfg-mkcrq.5	2026-10-27	[CLAUDE-config-c61e] S4 review and deliver: code-channel audit review, one delivery per repo (tools, projects,
+dcfg-mkcrq.6	2026-10-27	[CLAUDE-config-c61e] S5 close: FINISH GATE, goal-check dcfg-mkcrq, cleanup, report
+dcfg-mkcrq.4	2026-10-27	[CLAUDE-config-c61e] S3 verify: each AC command once, tests via test-once, red then green
+dcfg-mkcrq.2	2026-10-27	[CLAUDE-config-c61e] S1 audit and spec: code-channel audit FACT lines, spec and TZ per unit
+dcfg-mkcrq.3	2026-10-27	[CLAUDE-config-c61e] S2 dispatch: units U1-U5 through code-channel in parallel streams
+dcfg-mkcrq.1	2026-10-27	[CLAUDE-config-c61e] S0 preflight: epic, children, acceptance in epic, worktrees per stream
+dcfg-mkcrq	2026-10-27	[CLAUDE-config-c61e] goal-loops-2710: goals close by a deterministic check — goal-check GOAL=CLOSED and per-AC
+dcfg-fhedu	2026-10-27	[CLAUDE-product-46d5] arwox: внедрить решение Клода Веб PR 88 — пункт о лицензиях в 392 и 394, 392 п. 5.2, пер
+dcfg-uu8v6	2026-10-27	[CLAUDE-product-46d5] backlog: forms outage reserve inside RU before any RU-only guard
+dcfg-syyat.3	2026-10-26	[CLAUDE-product-46d5] dcfg-syyat T-C S4 S5: verify 78, review, delivery, cleanup
+dcfg-syyat.2	2026-10-26	[CLAUDE-product-46d5] dcfg-syyat T-B: unpublic dev page 372 site 80 + snapshot
+dcfg-syyat.1	2026-10-26	[CLAUDE-product-46d5] dcfg-syyat S1-S2 T-A: dns-switch RU-only precheck + case69/70
+dcfg-x0iaq	2026-10-27	[CLAUDE-infra-1f36] Close dcfg-1ynxk tails
+dcfg-syyat	2026-10-27	[CLAUDE-product-46d5] arwox: хвосты dcfg-hfkdm.2 закрыты — сторож только RU, страница 372 снята, ветки, verify
+dcfg-vhx74	2026-10-26	[<MASK>] dev site80 page 372 (codex rollback 19.07) loads fonts.googleapis, no write route
+dcfg-9h38u	2026-10-26	[<MASK>] arwox.ru 384/390: строка редакции и F-390-01 в документах вендоров - только по слову владельца
+dcfg-hfkdm.2	2026-10-26	[CLAUDE-product-a146] arwox.ru: findings F/N + U1 U2 U9 U12 live, PR 71 closed
+dcfg-1ynxk.5	2026-10-26	[CLAUDE-infra-864c] S5 close: FINISH GATE, goal-check, cleanup
+dcfg-1ynxk.4	2026-10-26	[CLAUDE-infra-864c] S4 review + deliver PRs hh-scoring, tools, agent-contour
+dcfg-1ynxk.3	2026-10-26	[CLAUDE-infra-864c] S3 verify: real Codex offload, restore drill, feat-003, partition report
+dcfg-1ynxk.2	2026-10-26	[CLAUDE-infra-864c] S2 dispatch T1 hh-scoring, T2 safe-delete, T3 Codex offload rule
+dcfg-1ynxk.1	2026-10-26	[CLAUDE-infra-864c] S1 audit + spec/plan/tasks + TZ
+dcfg-1ynxk	2026-10-26	[CLAUDE-infra-864c] close dcfg-hj6ya tails (pm2 by name, PR 415, safe-delete ARG_MAX, feat-003) + offload Code
+dcfg-60wao	2026-10-26	[CLAUDE-config-3578] goal-gate: goal checks only in goal sessions, epic id after goal-check, shared tracker, q
+dcfg-hfkdm.1	2026-10-26	[CLAUDE-product-a146] arwox.ru: перепроверка 5 оферт по 152-ФЗ, правка и выкладка
+dcfg-hj6ya	2026-10-26	[CLAUDE-infra-f3af] disk max safe cleanup + close dcfg-zwrpf tails + hh-scoring-dev unshipped work and deploy 
+dcfg-86c43.4	2026-10-26	[CLAUDE-config-3578] S3-S5 verify, review, 3 PRs, close
+dcfg-86c43.3	2026-10-26	[CLAUDE-config-3578] S2 dispatch T1-T5 via code-channel
+dcfg-86c43.2	2026-10-26	[CLAUDE-config-3578] S1 audit + spec 118 + TZ T1-T5
+dcfg-86c43.1	2026-10-26	[CLAUDE-config-3578] S0 preflight: worktrees tools/contour-config/agent-contour
+dcfg-lj5rf	2026-10-26	[CLAUDE-product-f3af] arwox-v3-src: AC3 build proof on sandbox clone excluded by owner ban
+dcfg-zwrpf.3	2026-10-26	[CLAUDE-infra-f3af] dcfg-zwrpf S4 review and delivery
+dcfg-zwrpf.2	2026-10-26	[CLAUDE-infra-f3af] dcfg-zwrpf S2-S3 di<MASKKEY> rules, test, enforce run
+dcfg-zwrpf.1	2026-10-26	[CLAUDE-infra-f3af] dcfg-zwrpf S1 audit candidates and spec
+dcfg-rojvd	2026-10-26	[CLAUDE-product-f3af] arwox-v3-src: закрыть 8 Dependabot-уязвимостей сборки (vite, postcss, browserslist, sour
+dcfg-i93h2	2026-10-26	[<MASK>] one-by-one service restart after library upgrades
+dcfg-9d0wi	2026-10-26	[<MASK>] Automatic security updates: unattended-upgrades removed, updates pile up after one-time install
+dcfg-cu7e5	2026-10-26	[<MASK>] goal-check PASS on rc!=0 when expected text is inside the error message
+dcfg-y3hsh	2026-10-25	[CLAUDE-config-05eb] GOAL-DELIVERY: одна отгрузка в GitHub на цель, шаги коммитятся локально
+dcfg-mfxt0	2026-10-25	[CLAUDE-config-2f90] Contour simplification: in_progress<=3, rule core<=40000 bytes, hooks<=6, rollback tag pr
+dcfg-xfx9d	2026-11-05	[CLAUDE-infra-fd71] security-scanner остановлен 45 дней (последний лог 10.09, не по расписанию): автоматическа
+dcfg-a1j7p	2026-11-05	[CLAUDE-infra-fd71] docker.sock смонтирован в portainer, komodo и hiddify (privileged): взлом панели = полный 
+dcfg-blium.1	2026-10-25	[AC1] old and new dump URLs answer 404 and the access-log verdict for 2026-10-18..2026-10-25 is recorded in th
+dcfg-8zgk2	2026-11-05	[CLAUDE-infra-fd71] INCIDENT: Node.js 20.19.4 (end of life 2026-04-30) is first node on PATH via nvm
+dcfg-w10mm	2026-11-05	[CLAUDE-infra-fd71] INCIDENT: railway-vpn-proxy image built FROM alpine:3.20 (end of life 2026-04-01)
+dcfg-pp24y.1	2026-10-27	[AC1] transcript measure over 7 days: count of idle runs and tokens per pattern, with command and numbers
+dcfg-pp24y.2	2026-10-27	[AC2] 5 Whys root cause line with file:line
+dcfg-pp24y.3	2026-10-27	[AC3] fix merged with a test: repo without CI gives no failed-notification (positive) and real failed checks s
+dcfg-cpxcs	2026-10-27	[CLAUDE-config-fd71] anomaly: OpenCode helpers cannot run safe-delete for their temp files (path root refusal,
+dcfg-k9wcy	2026-10-24	[CLAUDE-config-028d] goal-discipline: goal_task — 3 выхода, бюджет ходов, CONTOUR-строка, исследование через c
+dcfg-hne2f	2026-10-24	[CLAUDE-config-8c50] lead-strict softer: helper launch never counted, limit 8, capped count text; rule conflic
+dcfg-f53hg	2026-10-24	[GIT-SYNC] contour err:checkout
+dcfg-r8yuj	2026-10-24	[CLAUDE-config-08fa] fix EXT-14 upgrade container MariaDB 12.3.2 to 12.3.3
+dcfg-tcb31	2026-10-24	[CLAUDE-config-8c50] Law text claims managed deny on code-file Edit; managed has none (skill-packs.md:5, /root
+dcfg-6usmj	2026-10-24	[CLAUDE-clients-a197] git-sync: twin check depends on caller cwd (err:checkout from outside the work tree); --
+dcfg-wg42k	2026-10-22	[CLAUDE-clients-a197] clients/docs — единая папка методологии, шаблонов и бренда документов по Битрикс24 (ППО,
+dcfg-demsy.23.5	2026-10-22	[CLAUDE-infra-14b6] U4+U5: di<MASKKEY> notify says disk grew instead of negative freed; selfcheck ALL PASS; dr
+dcfg-f1i1q	2026-11-29	[<MASK>] PHP host packages on apt-mark hold: future PHP security fixes do not install automatically; decide po
+dcfg-1mlg8.1	2026-10-27	[AC1] curl живой главной: счётчик не вызывается до согласия;
+dcfg-1mlg8.2	2026-10-27	[AC2] agent-browser: после клика согласия счётчик загружается
+dcfg-1mlg8	2026-10-27	[CLAUDE-product-dbb9] arwox.ru: Яндекс Метрика запускается только после согласия посетителя на cookie (сайт 78
+dcfg-g4tec	2026-10-27	[<MASK>] arwox.ru: спросить юриста о согласии на cookie для Яндекс Метрики
+dcfg-8kdqk	2026-10-20	[CLAUDE-config-1cd1] safe-delete refuses leftover /root/workspaces/git-dirs/quarantine-20261020 (git-dirs outs
+dcfg-ntvk3	2026-10-20	[CLAUDE-config-e294] csb stage 9: dead-code check (repowise get_dead_code) over the atom's own files, owner 20
+dcfg-kvz5v	2026-10-19	[CLAUDE-config-d0b8] bd audit: why agents break on beads + TodoWrite/TaskCreate ban in PRIME.md vs law (resear
+dcfg-z5z58	2026-10-19	[CLAUDE-config-b191] /doctor checks 0,2-6 for projects contour: audit report, hooks p95, findings as bd atoms
+dcfg-6vk80	2026-10-19	[CLAUDE-config-b70e] Лишние копии settings убраны: завершённые worktree удалены через safe-delete, .bak-копии 
+dcfg-061b9	2026-10-18	[CLAUDE-infra-7394] Удалить с сервера тестовый лендинг arwox (arwox.b244.ru) и мосты kpd/arwox; копии остаются
+dcfg-5l4d2	2026-10-17	[<MASK>] F1 blind spot: v2 rule misses 'Статус: DONE', 'DONE 🟢', Codex wording and replies that mention PARTIA
+dcfg-l3ztf.2	2026-10-17	[CLAUDE-config-a8fd] U2 projects: spec 109 v2 (F1 definition), tasks.md all checked, commit spec dir
+dcfg-3hm7s	2026-10-20	Execute owner decision 17.10: make non-client private repos public after secret scan (free CI)
+dcfg-5bc84	2026-10-17	[<MASK>] goal-guard Stop hook: 84 of 106 Stop blocks in last 15 sessions (d24136e6=32, 31e8888b=20, 85b1c5fc=1
+dcfg-tf331.9	2026-10-17	S5c courier: accept public origin (tools made public by owner 17.10)
+dcfg-kyvur	2026-10-17	[CLAUDE-config-b95d] safe-delete log_batch fails on fresh backup dir (no ledger yet): wc -l before first appen
+dcfg-p6mn5.7	2026-10-17	S7 scan_repo: log skip reason for non-closed atoms too (660/662/663/711, 649)
+dcfg-9so4t.8	2026-10-17	[CLAUDE-config-a069] spec:007 v3: safe-delete без ложных отказов на своём мусоре — worktree bare git-dir, пуст
+dcfg-s4k5j.3	2026-10-17	[CLAUDE-config-d241] laws: active code hand chosen by owner word (now sdk), no automatic go fallback — /root/C
+dcfg-ok2il	2026-10-17	[CLAUDE-infra-6a36] safe-delete refuses own install dir /root/.local/share/blesh (+ ~/.cache/blesh, ~/.local/s
+dcfg-s4k5j	2026-10-17	[CLAUDE-config-d241] Tails of goal 'SDK executor on Haiku': managed deny+subagent haiku, real channel→SDK pass
+dcfg-knjsr	2026-10-27	[<MASK>] Yandex calls its cloud unstable after DC loss; forms gateway+function live there — decide if forms-ba
+dcfg-epnp3	2026-10-17	[CLAUDE-config-83bc] Убрать /root/.config/claude-statusline/config.toml (отвергнутая claude-statusline) — safe
+dcfg-bf6pk	2026-10-17	[CLAUDE-config-83bc] place-files отказывает «destination outside root» для worktree репозитория tools — нет шт
+dcfg-cvyea.7	2026-10-17	[CLAUDE-config-83bc] Доставка в репозиторий tools: hooks/statusline-segment.sh + test, ccstatusline/package.js
+dcfg-jpord.1	2026-10-17	[CLAUDE-config-85b1] methodology (Claude side): split SKILL.md into index + 3 section files one level deep (pr
+dcfg-umxsv	2026-10-17	[CLAUDE-config-85b1] safe-delete worktree: fails for a worktree of another git-dir (contour-config) — update_r
+dcfg-kt0bs	2026-10-17	[CLAUDE-config-85b1] methodology: System Design section D (Claude copy) + Codex mirror + Hybrid-store follow-u
+dcfg-oqtdg	2026-10-16	[CLAUDE-config-85b1] sdk-agent hardening from SDK audit A: symlink path escape, key not inherited by Check, Ch
+dcfg-ii1ih	2026-10-16	[CLAUDE-config-85b1] safe-delete link hardening from SDK audit C: segment checks in live branch, link restore,
+dcfg-l7t7f	2026-10-16	[CLAUDE-config-85b1] code-channel hardening from SDK audit B: stop list, real sdk rc, test-only env override, 
+dcfg-kj836	2026-10-16	[CLAUDE-config-85b1] sdk-agent Check: refuse an executable that the same TZ lists for writing (rewrite-then-ru
+dcfg-w7868	2026-10-17	[CLAUDE-config-85b1] cleanup: safe-delete dir refuses sandbox/test-85b1-sdk (clone of tools contains .beads/co
+dcfg-w8ul9	2026-10-15	[CLAUDE-infra-3221] forms-ctl restore leaves drill state file -> guard marks real alerts УЧЕНИЯ; guard test 50
+dcfg-54orm	2026-10-27	[<MASK>] Measure real Opus session startup tokens before/after csb router + plugin/connector cuts
+dcfg-qswvc	2026-10-15	[CLAUDE-config-756e] Token spend: csb thin router + disable unused plugins/connectors
+dcfg-4j1mb	2026-10-18	[CLAUDE-delivery-65c2] ship chain: per-repo Beads root, no-CI path, break-glass, inventory
+dcfg-fmhy8	2026-10-13	[CLAUDE-config-ba93] safe-delete: N paths per call + batched-cleanup rule (Claude+Codex)
+dcfg-lz3a3	2026-10-12	[CLAUDE-config-f0f7] code-channel: OpenCode stall detection by official config (timeout false, OPENCODE_CONFIG
+dcfg-ve9vn	2026-10-12	[CLAUDE-config-f0f7] code-atom.js + CLAUDE.md: background channel call without any timeout or ceiling (owner: 
+dcfg-19zqt	2026-10-12	[CLAUDE-config-f0f7] code-channel: remove all run timers (owner order: no timers, no hardcoded values)
+dcfg-ga8ri	2026-10-12	[CLAUDE-config-f0f7] AC3 delivery: code-atom.js background call (Codex holds dcfg-x171s.12.7.1 and cannot writ
+dcfg-3f4rj	2026-10-17	[CLAUDE-config-f0f7] tmux-send: rc 0 «доставлено», а текст висит в поле ввода работающего Codex (нужен Tab в о
+dcfg-8d64o	2026-10-12	[CLAUDE-infra-7a8e] S3 storage repair: stuck HH replica upload, auto-abort guard, Codex s3-audit leftovers
+dcfg-itk83	2026-10-12	[CLAUDE-config-193e] Rename skill methods → methodology (Claude + Codex)
+dcfg-e2vgs	2026-10-11	[CLAUDE-config-f214] Plugin and skill updates audit 11.10 (report)
+dcfg-0z5d1.10	2026-10-11	[CLAUDE-config-cef1] S4 коммиты, урок ce-compound, /doctor владельца, закрытие эпика
+dcfg-hof2v	2026-10-11	[CLAUDE-product-e6e0] Сторож форм: флап и спам Telegram 11.10 (99 сообщений) — итог мозгового штурма, вариант 
+dcfg-o1fjl	2026-10-10	[CLAUDE-config-57df] Канал кода: возврат go на бесплатную longcat-2.5-preview-free (отмена kimi, слово владель
+dcfg-x171s.10	2026-10-10	[CLAUDE-config-57df] откат сторожа молчания FR-033 (31b9778): ложно убивает живые прогоны
+dcfg-x171s.8	2026-10-10	[CLAUDE-config-57df] opencode-go: chunkTimeout 90 с — обрыв зависшего потока модели и повтор вместо простоя до
+dcfg-x171s.4	2026-10-10	[CLAUDE-config-57df] два потока Go: правило csb стадии 7 — <=2 прогона канала, 1-2 атома на поток, без общих ф
+dcfg-x171s.3	2026-10-10	[CLAUDE-config-57df] code-channel: rc=124 -> продолжить ту же сессию opencode на следующей модели (--session +
+dcfg-x171s.2	2026-10-10	[CLAUDE-config-57df] замер 3 моделей Go на 3 одинаковых ТЗ -> модель формы go в config/code-channel.json
+dcfg-x171s.1	2026-10-10	[CLAUDE-config-57df] spec:035 v2: FR-024+ конвейер Go — модель по замеру, продолжение сессии при rc=124, два п
+dcfg-fkwsp	2026-10-10	[CLAUDE-config-1fb4] safe-delete worktree: один git status на worktree вместо git_file на каждый файл (минуты 
+dcfg-1pyhg	2026-10-17	[<MASK>] tmux-send не отправляет сообщение в окно Codex: текст остаётся в поле ввода, rc 1 (3 из 3 попыток 10.
+dcfg-dub9a	2026-10-11	[ship-post] delivery failure tools dcfg-demsy.16 exit 50
+dcfg-a2r7f	2026-10-10	[CLAUDE-config-2693] code-channel: после run=124 (таймаут Go) пишет «form=go rc=0 без изменений» и уходит в co
+dcfg-erwjn	2026-10-11	[ship-post] delivery failure tools exit 30
+dcfg-04jtb	2026-10-10	[ship-post] delivery failure tools exit 50
+dcfg-l2b1o	2026-10-11	[ship-post] delivery failure arwox-v3-src exit 50
+dcfg-fl9er.5	2026-10-09	[CLAUDE-config-69bb] Контракт справки для всех tools/bin: --help → usage, rc 0, без действий + проверка в CI t
+dcfg-fl9er.4	2026-10-09	[CLAUDE-config-69bb] tools/bin/tmux-send: --help/-h печатает usage и exit 0, без отправки (сейчас --help = отп
+dcfg-6k1fd	2026-10-09	[CLAUDE-config-69bb] deny-повторы pm2 jlist/describe 34 за 7 дн: реестр docs/PM2-PROCESSES.md учит запрещённой
+dcfg-dqs8b	2026-10-24	[CR-config-69bb] Живой Stop-хук tools/bin/goal-guard не под git (git status: ?? bin/goal-guard); 2 зомби codex
+dcfg-9dezt	2026-10-09	[CR-config-69bb] Петли tmux send-keys Enter в окно Codex: 33/23/17/14 раз за сессию (54eff299, fe276e17, 419e5
+dcfg-fl9er.3	2026-10-09	[CLAUDE-config-69bb] Замер ошибок Bash агентов 7 дней: классы, токены, петли, сессии
+dcfg-vl6lx	2026-10-16	[GIT-SYNC] arwox-v3-src rescued refs/rescue/20261009-1623/main-wip
+dcfg-qhnw8	2026-10-10	[CLAUDE-config-6543] CI projects: отказ PR с новым дублем номера specs/NNN — машинный замок поверх правила в s
+dcfg-kr2xg	2026-10-16	[GIT-SYNC] arwox-v3-src err:untracked 
+dcfg-gqiu8	2026-10-10	[CLAUDE-config-6543] code-atom.js: строка 22 велит передать в канал текст ТЗ (prefix + cat), строка 30 — путь;
+dcfg-wowp4.3	2026-10-09	[CLAUDE-config-6543] safe-delete link: удаление висящих симлинков (~/.claude/agents) с записью в журнал
+dcfg-wowp4	2026-10-09	[CLAUDE-config-6543] Аномалии /doctor 09.10: исправить только найденные
+dcfg-vzy6r	2026-10-09	[CLAUDE-infra-e6e0] ship-post: проверка assignee=claude несовместима с bd close от actor Claude — коммит есть,
+dcfg-162rq	2026-10-08	[CLAUDE-infra-9c01] di<MASKKEY>: после удаления в том же прогоне удалённые пути снова идут в fix_candidates → 
+dcfg-gured.3	2026-10-16	[CODEX-infra-01a11633] spec:053 dcfg-gured part journal stages without PII
+dcfg-df81x	2026-10-06	[CLAUDE-config-fe27] Ротация засвеченных секретов: arwox-biz/CLAUDE.md:10 (webhook), stroyremont/CLAUDE.md:104
+dcfg-dsjrc	2026-10-11	[CLAUDE-config-fe27] prompt-audit 06.10: секреты в CLAUDE.md, противоречия и мёртвые ссылки законов
+dcfg-qjj5x.1	2026-10-06	[<MASK>] S3 Docker code delivery T003
+dcfg-1teai	2026-10-06	[<MASK>]
+dcfg-spfss	2026-10-06	[<MASK>]
+dcfg-cxcbz	2026-10-05	[CLAUDE-config-40d1] Сверка логики удержания цели: goal-guard (Claude) ↔ Context Guard (Codex), цель совпадени
+dcfg-86nzi	2026-10-05	[CLAUDE-config-67eb] ship: ложный код 60 err:live, когда git-sync пропустил живую копию skip:active (правка вл
+dcfg-4iqa4	2026-10-18	[<MASK>] Read-only аудит ship, Dev/Prod и действий Claude
+dcfg-i02d9	2026-10-05	[CLAUDE-config-67eb] spec:099 v2 — dev/prod только для проектов с живым продом; одна ветка по умолчанию; prod 
+dcfg-l2gy6	2026-10-04	[<MASK>] Установить native insights и разобрать 20 workspace-сессий
+dcfg-9jdfv.23	2026-10-02	[CLAUDE-0110] T037-fix6 spec:021 US5 ga_roots: подмодуль не корень; git-sync: репо без origin или без origin/m
+dcfg-9jdfv.18	2026-10-01	[CLAUDE-0110] T034-fix2 spec:021 US5 ga_branch_unmerged: ветка, доставленная handover-ом, не считается невлито
+dcfg-8uz9z.1	2026-10-02	[CR-0110] code-channel form 2 (codex exec): git commit в worktree падает 'index.lock: Read-only file system' —
+dcfg-9jdfv.11	2026-10-01	[CLAUDE-0110] T034 spec:021 US5 Drift tools: handover-ветка, merge origin/main, ship, git-sync tools
+dcfg-4e5bn	2026-10-01	[CLAUDE-0110] U4 ТЗ dcfg-wb9aw: видимость скиллов skill_listing + бюджет описаний 1%
+dcfg-5alsm	2026-10-10	[CLAUDE-2909] code-channel: ложный exit 16 «без изменений» в каталоге без git (form_snap не видит untracked) +
+dcfg-6sieo	2026-09-28	[CLAUDE-a87b] E51: коммит cab38b7 (SKILL.md навыков Claude) лежит на ветке Codex codex/a30b-code-atom-template
+dcfg-m65iu	2026-10-04	[CLAUDE-bf92] Поставить навык ui-ux-pro-max (nextlevelbuilder, SHA 823b0a14, MIT, валидация PASS 6/6) в projec
+dcfg-ffddj	2026-09-28	[CLAUDE-bea3] Контур-репо /root выгружен на ветку Codex codex/a30b-code-atom-template — коммит Claude de5bed4 
+dcfg-muo7y	2026-11-05	[CLAUDE-ntf] находка 25.09: bitrix-sdk-php-server :20080 /api/oauth-credentials.php отдаёт 503 до любых измене
+dcfg-vvjr5.7	2026-09-23	[CLAUDE-535c][POOL] spec:030 P3 анализ рынка моделей OpenRouter для кода → 2–3 модели (FR-016)
+dcfg-qzi5o	2026-09-28	[CLAUDE-a529] контур-репо стоит на ветке Codex codex/a30b-code-atom-template: мой коммит 43dfa21 (opencode.jso
+dcfg-948ik	2026-09-23	[CLAUDE-yc] Инвентаризация и живая проверка способов транскрибации (модели, ключи, локальные движки)
+dcfg-y1aji	2026-11-05	[CLAUDE-d5d1] spec:055 находка: docker-log-rotation (pm2, 30 мин) обрезает логи контейнеров >50MB без копии (/
+dcfg-3scjk	2026-09-28	[CLAUDE-d5d1] Контур-репо: HEAD на ветке codex/a30b-code-atom-template, туда идут все коммиты Claude; local ma
+dcfg-m9lv7	2026-09-28	[CLAUDE-054] находка 22.09: контур-репо /root стоит на ветке codex/a30b-code-atom-template — мой коммит 7ba2a0
+dcfg-bg00y	2026-11-05	[CLAUDE-vpn] находка 20.09: Hiddify порт 2096 отдаёт самоподписанный сертификат (issuer «Google Trust Services
+dcfg-tahrj	2026-11-05	[CLAUDE-vpn] находка: apply_configs.sh внутри docker-контейнера hiddify переписывает app.cfg SQLALCHEMY_DATABA
+dcfg-5qzr0	2026-10-05	[CLAUDE-b51b] P2 csb evals: позитивная ассерция GIT-АВТОМАТ — поле required_git (gh pr create / gh pr merge) д
+dcfg-7axo9	2026-11-20	[CLAUDE-fin] code-channel вызывает opencode run -m <model>, projects/CLAUDE.md строка 31 требует «--model не з
+dcfg-633fn	2026-11-20	[CLAUDE-2690] находка: codex exec (форма 2) создаёт свою ветку codex/<id> от ветки цели и коммитит туда; гейт 
+dcfg-40td4	2026-11-20	[CLAUDE-2690] code-channel auto: форма 1 bitrixgpt завершается exit 0 после лимита 8 шагов с незавершённой раб
+dcfg-in606	2026-10-10	[CLAUDE-fin] spec:035 доработка: code-channel — добавить model=<id> в stderr-строку наблюдаемости и явную стро
+dcfg-7lrf3	2026-10-01	[CODEX-a30b] Проверить D1–D7 спецификации skillpack и записать вердикт Codex
+dcfg-jylck	2026-11-20	[CLAUDE-4081] opencode после переключения на bitrixgpt (spec:030): в агенте workflow code-atom «Error: API key
+dcfg-le62	2026-09-15	[CLAUDE] pdf-decoder: axios 1.15.0 → ≥1.18.0 (GHSA-mmx7/jqh4/mwf2/7q8q, 06.07.2026); канал кода, npm test посл
+dcfg-9ikq	2026-09-15	[CLAUDE] rss-tg-ins (RSS-агент): пометки ИИ-аудита в БД — новая таблица ai_review(channel,id,run TEXT,tag TEXT
+dcfg-d2ti	2026-09-14	[CODEX-6717] probe
+dcfg-lj0qt	2026-11-28	hh.b244.ru: 502, зона hh запрещена владельцем 23.09 — нужен владелец
+dcfg-jy6ux	2026-11-28	arwox.b244.ru: 502, висячий proxy host 18 после удаления хаба владельцем 18.10
+dcfg-6uhjk.15	2026-11-29	[T-015] OpenSSL 3.0.13-0ubuntu3.16 / OpenSSH 1:9.6p1-3ubuntu13.20: сверка advisory
+dcfg-6uhjk.13	2026-11-29	[T-013] Node runtime v24.22.1: сверка поддержки
+dcfg-pvznh	2026-11-05	[tools] test-2026-re: GitLab main расходится с GitHub после rewrite 03.10
+dcfg-kw4np	2026-11-02	[OPENCODE-incidents-4c19] PHP 8.2: поддержка безопасности заканчивается 31.12.2026 (host php8.2-cli 8.2.35, Be
+dcfg-0qkxq	2026-11-02	[OPENCODE-config] Tavily MCP не подключён в OpenCode: ключ и секрет есть, записи в opencode.jsonc нет
+dcfg-2oeus	2026-11-02	[OPENCODE-incidents-4c19] PHP CVE-2026-115560: митигация session.upload_progress.enabled=0 не применена (host 
+dcfg-56yu3	2026-11-29	[CLAUDE-infra-cc0a] NPM admin 81 and 3x-ui 2053 public (behind login; 3x-ui :latest); Swarm 2377/7946 single n
+dcfg-zdfd6	2026-11-24	[CLAUDE-infra-cc0a] TLS git.b244.ru expires 24.11.2026 - check renewal by 10.11
+dcfg-gmbuc	2026-11-05	[CLAUDE-infra-fd71] INCIDENT: floating docker image tags (chromadb, ntfy, socat latest; portainer lts) and 5-m
+dcfg-1vp5y	2026-10-24	[CLAUDE-config-08fa] fix EXT-11 patch openssl and openssh-server packages
+dcfg-8nil2	2026-10-24	[CLAUDE-config-08fa] fix EXT-10 block Meta AI bots in nginx-proxy-manager
+dcfg-cu62x	2026-11-05	[CLAUDE-infra-dc7a] apt-get update exit 100: nginx.org repo NO_PUBKEY 2FD21310B49F6B46
+dcfg-hjp1z	2026-10-27	[CLAUDE-config-27f9] spec 076:113 wrong: owner-typed slash command is not blocked by Skill deny (plan R4)
+dcfg-5ahcv	2026-10-20	[CLAUDE-config-d8c0] git-maintenance-once.sh skips agent-contour after git dir move (tests -d $REPO/.git)
+dcfg-69w5x	2026-10-17	[CLAUDE-config-7666] мусор: пробная копия clients/eurosteklo/.agent-work/probe-0rkak/otchet.html (живая проба 
+dcfg-oelbk	2026-10-03	[CLAUDE-c0310] tools/.git/config user.email=test@test.com — тест пишет git config в живой репо tools
+dcfg-i2fvm	2026-10-01	[CLAUDE-c7t] ecosystem.config.js ui-chat-staging --directory указывает на старый sandbox/test-ui-chat/dist; <M
+dcfg-ve2dx	2026-10-10	[CLAUDE-2809a] tools/git-hooks/dispatch: exec в цепочке pre-push обходит trap — mktemp-файл остаётся в /tmp на
+dcfg-yyv1m	2026-09-28	[CLAUDE-a409] контур-репо /root выгружен на ветку codex/a30b-code-atom-template: коммиты Claude-конфигов (3f7f
+dcfg-807d	2026-11-20	[CLAUDE-65d0] spec:027 факт для владельца: закон «владелец локальные файлы не читает → share → b244.ru» для Co
+dcfg-6fwq	2026-09-14	[CODEX-75e1] probe
