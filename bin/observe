@@ -34,8 +34,14 @@ case ${1:-} in
         ;;
     pm2)
         [[ $# -eq 1 ]] || usage_error 'pm2 не принимает аргументы'
-        command -v pm2 >/dev/null 2>&1 || { printf 'observe: pm2 не найден\n' >&2; exit 1; }
-        pm2 list --no-color | awk '
+        pm2_output=
+        pm2_status=1
+        if command -v pm2 >/dev/null 2>&1; then
+            pm2_output=$(pm2 list --no-color 2>/dev/null)
+            pm2_status=$?
+        fi
+        if (( pm2_status == 0 )) && [[ -n ${pm2_output//[[:space:]]/} ]]; then
+            printf '%s\n' "$pm2_output" | awk '
             /name/ && /status/ {
                 n=split($0, h, /[│|]/)
                 for (i=1; i<=n; i++) {
@@ -59,6 +65,12 @@ case ${1:-} in
                     printf "%s %s %s %s\n", f[name], f[status], f[restarts], f[uptime]
             }
         '
+        elif [[ -f /root/.pm2/dump.pm2 ]]; then
+            jq -r 'sort_by(.name) | "NAME STATUS RESTARTS", (.[] | [.name, .pm2_env.status, .pm2_env.restart_time] | @tsv)' /root/.pm2/dump.pm2 | awk 'BEGIN { OFS=" " } { gsub(/\t/, OFS); print }'
+        else
+            printf 'observe: pm2 недоступен (нет сокета и dump.pm2)\n' >&2
+            exit 4
+        fi
         ;;
     journal)
         [[ $# -ge 2 && $# -le 4 && $2 =~ ^[A-Za-z0-9@._-]+$ ]] || usage_error 'ожидается journal <unit> [-n N]'
