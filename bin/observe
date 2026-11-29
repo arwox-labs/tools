@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+OBSERVE_DOCKER=${OBSERVE_DOCKER:-tcp://127.0.0.1:2375}
+
+usage_error() {
+    printf 'observe: %s\n' "$1" >&2
+    exit 2
+}
+
+valid_number() {
+    [[ $1 =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= ${2:-2147483647} ))
+}
+
+case ${1:-} in
+    ps)
+        [[ $# -eq 1 ]] || usage_error 'ps не принимает аргументы'
+        output=$(docker -H "$OBSERVE_DOCKER" ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}') || exit $?
+        printf '%s\n' "$output"
+        ;;
+    health)
+        [[ $# -eq 2 && $2 =~ ^[A-Za-z0-9_.-]+$ ]] || usage_error 'ожидается health <имя-контейнера>'
+        exec docker -H "$OBSERVE_DOCKER" inspect --type container "$2" --format '{{.Name}} {{.State.Status}} {{.RestartCount}} {{.Image}}'
+        ;;
+    logs)
+        [[ $# -ge 2 && $# -le 4 && $2 =~ ^[A-Za-z0-9_.-]+$ ]] || usage_error 'ожидается logs <имя-контейнера> [--tail N]'
+        tail_count=50
+        if [[ $# -gt 2 ]]; then
+            [[ $# -eq 4 && $3 == --tail ]] || usage_error 'ожидается logs <имя-контейнера> [--tail N]'
+            valid_number "$4" 500 || usage_error 'N должно быть от 1 до 500'
+            tail_count=$4
+        fi
+        exec docker -H "$OBSERVE_DOCKER" logs --tail "$tail_count" "$2"
+        ;;
+    pm2)
+        [[ $# -eq 1 ]] || usage_error 'pm2 не принимает аргументы'
+        command -v pm2 >/dev/null 2>&1 || { printf 'observe: pm2 не найден\n' >&2; exit 1; }
+        pm2 list --no-color | awk '
+            /name/ && /status/ {
+                n=split($0, h, /[│|]/)
+                for (i=1; i<=n; i++) {
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", h[i])
+                    if (h[i] == "name") name=i
+                    else if (h[i] == "status") status=i
+                    else if (h[i] == "↺" || h[i] == "restarts") restarts=i
+                    else if (h[i] == "uptime") uptime=i
+                }
+                if (name && status && restarts && uptime) {
+                    printf "NAME STATUS RESTARTS UPTIME\n"
+                    header=1
+                }
+                next
+            }
+            header && /^└/ { exit }
+            header && /^│/ {
+                n=split($0, f, /[│|]/)
+                for (i=1; i<=n; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", f[i])
+                if (n >= name && f[name] != "" && f[name] !~ /^-+$/)
+                    printf "%s %s %s %s\n", f[name], f[status], f[restarts], f[uptime]
+            }
+        '
+        ;;
+    journal)
+        [[ $# -ge 2 && $# -le 4 && $2 =~ ^[A-Za-z0-9@._-]+$ ]] || usage_error 'ожидается journal <unit> [-n N]'
+        count=50
+        if [[ $# -gt 2 ]]; then
+            [[ $# -eq 4 && $3 == -n ]] || usage_error 'ожидается journal <unit> [-n N]'
+            valid_number "$4" || usage_error 'N должно быть положительным числом'
+            count=$4
+        fi
+        exec journalctl -u "$2" -n "$count" --no-pager
+        ;;
+    ports)
+        [[ $# -eq 1 ]] || usage_error 'ports не принимает аргументы'
+        exec ss -ltn
+        ;;
+    http)
+        [[ $# -eq 2 ]] || usage_error 'ожидается http <url>'
+        [[ $2 =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?#@!$\&\'()*+,;=%-]*)?$ ]] || usage_error 'разрешены только URL http://127.0.0.1 или http://localhost'
+        exec curl -s -o /dev/null -w '%{http_code}' -m 5 -- "$2"
+        ;;
+    *) usage_error "неизвестная подкоманда '${1:-}'" ;;
+esac
