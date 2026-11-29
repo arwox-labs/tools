@@ -1,0 +1,14 @@
+[Unit]
+Description=Scan Fail2ban log for unreported errors
+After=fail2ban.service
+
+[Service]
+Type=oneshot
+ExecStart=/root/workspaces/tools/bin/fail2ban-guard
+User=root
+Group=root
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/root/workspaces/tools/state/fail2ban-guard
+ReadOnlyPaths=/var/log/fail2ban.log /root/workspaces/secrets/services/pm2-notify.env
