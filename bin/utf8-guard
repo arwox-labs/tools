@@ -29,6 +29,10 @@ checked=0
 for file in "${files[@]}"; do
   ext=${file##*.}
   ext=${ext,,}
+  case "$file" in .git/*|*/node_modules/*) continue ;; esac
+  if [[ -L "$file" ]]; then
+    continue
+  fi
   case "$ext" in png|jpg|jpeg|gif|pdf|zip|docx|xlsx|woff*|ico) continue ;; esac
   if [[ ! -f "$file" ]]; then
     printf 'FAIL %s: cannot read file\n' "$file" >&2
