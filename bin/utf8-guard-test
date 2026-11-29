@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -u
+guard=/root/workspaces/tools/bin/utf8-guard
+tmpdir=$(mktemp -d) || { printf 'utf8-guard-test: FAIL: mktemp failed\n' >&2; exit 1; }
+trap 'rm -rf -- "$tmpdir"' EXIT
+fail() { printf 'utf8-guard-test: FAIL: %s\n' "$1" >&2; exit 1; }
+printf 'валидный текст\n' >"$tmpdir/valid.md"
+"$guard" "$tmpdir/valid.md" >/dev/null 2>&1 || fail 'valid Markdown rejected'
+printf 'строка\n' >"$tmpdir/no-bom.txt"
+"$guard" "$tmpdir/no-bom.txt" >/dev/null 2>&1 && fail 'TXT without BOM accepted'
+"$guard" --fix "$tmpdir/no-bom.txt" >/dev/null 2>&1 || fail 'TXT BOM fix failed'
+[[ "$(LC_ALL=C head -c 3 "$tmpdir/no-bom.txt" | od -An -tx1 | tr -d ' \n')" == efbbbf ]] || fail 'TXT BOM bytes are wrong'
+printf '\303' >"$tmpdir/invalid.md"
+"$guard" "$tmpdir/invalid.md" >/dev/null 2>&1 && fail 'invalid UTF-8 accepted'
+printf '<html><head></head><body>текст</body></html>\n' >"$tmpdir/no-meta.html"
+"$guard" "$tmpdir/no-meta.html" >/dev/null 2>&1 && fail 'HTML without charset accepted'
+"$guard" --fix "$tmpdir/no-meta.html" >/dev/null 2>&1 || fail 'HTML charset fix failed'
+grep -Eiq 'charset="utf-8"' "$tmpdir/no-meta.html" || fail 'HTML charset missing after fix'
+printf 'utf8-guard-test: PASS\n'
