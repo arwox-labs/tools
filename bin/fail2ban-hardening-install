@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+JAIL_FILE=${JAIL_FILE:-/etc/fail2ban/jail.local}
+ROTATE_FILE=${ROTATE_FILE:-/etc/logrotate.d/fail2ban}
+STATE_DIR=${STATE_DIR:-/root/workspaces/tools/state/fail2ban-guard}
+
+usage() {
+    printf 'Usage: %s [--rollback <backup-dir>]\n' "${0##*/}" >&2
+    exit 2
+}
+
+fail() { printf '%s: %s\n' "${0##*/}" "$*" >&2; exit 2; }
+
+if [[ ${1:-} == --rollback ]]; then
+    [[ $# == 2 && -d $2 && -f $2/jail.local && -f $2/fail2ban ]] || usage
+    [[ $EUID -eq 0 ]] || fail 'must run as root'
+    install -o root -g root -m 0644 -- "$2/jail.local" "$JAIL_FILE" || fail 'cannot restore jail.local'
+    install -o root -g root -m 0644 -- "$2/fail2ban" "$ROTATE_FILE" || fail 'cannot restore logrotate config'
+    fail2ban-client reload || fail 'fail2ban-client reload failed after rollback'
+    exit 0
+fi
+[[ $# == 0 ]] || usage
+[[ $EUID -eq 0 ]] || fail 'must run as root'
+[[ -f $JAIL_FILE && -r $JAIL_FILE && -w $JAIL_FILE ]] || fail "missing or inaccessible $JAIL_FILE"
+[[ -f $ROTATE_FILE && -r $ROTATE_FILE && -w $ROTATE_FILE ]] || fail "missing or inaccessible $ROTATE_FILE"
+command -v install >/dev/null && command -v awk >/dev/null || fail 'required command unavailable'
+
+stamp=$(date +%Y%m%d-%H%M%S)
+backup_dir=$STATE_DIR/backup-$stamp
+while [[ -e $backup_dir ]]; do
+    sleep 1
+    stamp=$(date +%Y%m%d-%H%M%S)
+    backup_dir=$STATE_DIR/backup-$stamp
+done
+mkdir -p -- "$backup_dir" || fail "cannot create $backup_dir"
+cp -p -- "$JAIL_FILE" "$backup_dir/jail.local" || fail 'cannot back up jail.local'
+cp -p -- "$ROTATE_FILE" "$backup_dir/fail2ban" || fail 'cannot back up logrotate config'
+
+tmp_jail=$(mktemp "${JAIL_FILE}.XXXXXX") || fail 'cannot create temporary jail file'
+tmp_rotate=$(mktemp "${ROTATE_FILE}.XXXXXX") || { rm -f -- "$tmp_jail"; fail 'cannot create temporary logrotate file'; }
+cleanup() { rm -f -- "$tmp_jail" "$tmp_rotate"; }
+trap cleanup EXIT
+
+awk '
+function flush_npm() {
+    if (in_npm && !found_retry) print "maxretry = 3"
+}
+BEGIN { in_npm=0; found_retry=0; has_recidive=0 }
+{ line=$0 }
+line ~ /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+    flush_npm()
+    in_npm=(line ~ /^[[:space:]]*\[npm-admin\][[:space:]]*$/)
+    if (in_npm) { found_retry=0; seen_npm=1 }
+    if (line ~ /^[[:space:]]*\[recidive\][[:space:]]*$/) has_recidive=1
+    print line
+    next
+}
+in_npm && line ~ /^[[:space:]]*maxretry[[:space:]]*=/ {
+    if (!found_retry) print "maxretry = 3"
+    found_retry=1
+    next
+}
+{ print line }
+END {
+    flush_npm()
+    if (!in_npm && !seen_npm) { print ""; print "[npm-admin]"; print "maxretry = 3" }
+}
+' "$JAIL_FILE" >"$tmp_jail" || fail 'cannot update jail.local'
+if ! awk '/^[[:space:]]*\[recidive\][[:space:]]*$/ { found=1 } END { exit !found }' "$tmp_jail"; then
+    cat >>"$tmp_jail" <<'EOF'
+
+[recidive]
+enabled = true
+logpath = /var/log/fail2ban.log
+banaction = f2b-global[blocktype=DROP]
+bantime = 1w
+findtime = 1d
+maxretry = 5
+EOF
+fi
+awk '
+BEGIN { changed=0 }
+{ if ($0 ~ /^[[:space:]]*rotate[[:space:]]+4([[:space:]]*(#.*)?)?$/ && !changed) { sub(/rotate[[:space:]]+4/, "rotate 14"); changed=1 } print }
+' "$ROTATE_FILE" >"$tmp_rotate" || fail 'cannot update logrotate config'
+grep -Eq '^[[:space:]]*rotate[[:space:]]+14([[:space:]]*(#.*)?)?$' "$tmp_rotate" || fail 'rotate 4 entry not found'
+
+cat "$tmp_jail" >"$JAIL_FILE" || fail 'cannot write jail.local'
+cat "$tmp_rotate" >"$ROTATE_FILE" || fail 'cannot write logrotate config'
+if [[ ${FAIL2BAN_SKIP_RELOAD:-0} != 1 ]]; then
+    fail2ban-client reload || fail 'fail2ban-client reload failed'
+    fail2ban-client status
+    fail2ban-client get recidive bantime
+fi
+printf 'Backup: %s\n' "$backup_dir"

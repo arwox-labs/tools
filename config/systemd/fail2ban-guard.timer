@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Fail2ban log guard every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=fail2ban-guard.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

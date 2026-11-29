@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+LOG_FILE=${FAKE_LOG:-/var/log/fail2ban.log}
+STATE_DIR=${FAKE_STATE:-/root/workspaces/tools/state/fail2ban-guard}
+NOTIFY_ENV=${FAKE_NOTIFY_ENV:-/root/workspaces/secrets/services/pm2-notify.env}
+OFFSET_FILE=$STATE_DIR/offset
+PENDING_FILE=$STATE_DIR/pending-alerts.tsv
+GUARD_LOG=$STATE_DIR/guard.log
+
+mkdir -p -- "$STATE_DIR" 2>/dev/null || exit 2
+log() {
+    printf '%s %s\n' "$(date -Is)" "$*" >>"$GUARD_LOG"
+    tail -n 200 "$GUARD_LOG" >"$GUARD_LOG.tmp" 2>/dev/null && mv -f -- "$GUARD_LOG.tmp" "$GUARD_LOG"
+}
+
+send_telegram() {
+    local message=$1 token chat response rc
+    if [[ ! -r $NOTIFY_ENV ]]; then
+        log 'telegram skipped: notify env unavailable'
+        return 1
+    fi
+    # shellcheck disable=SC1090
+    source "$NOTIFY_ENV"
+    token=${TG_BOT_TOKEN:-}
+    chat=${TG_CHAT_ID:-}
+    if [[ -z $token || -z $chat ]] || ! command -v curl >/dev/null 2>&1; then
+        log 'telegram skipped: notify configuration unavailable'
+        return 1
+    fi
+    response=$(curl --silent --show-error --fail --max-time 15 \
+        --data-urlencode "chat_id=$chat" --data-urlencode "text=$message" \
+        "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null)
+    rc=$?
+    if (( rc == 0 )) && [[ $response == *'"ok":true'* ]]; then
+        log 'telegram sent'
+        return 0
+    fi
+    log 'telegram failed'
+    return 1
+}
+
+queue_alert() {
+    local message=$1 now
+    now=$(date +%s)
+    message=${message//$'\t'/ }
+    message=${message//$'\n'/'; '}
+    printf '%s\t%s\n' "$now" "$message" >>"$PENDING_FILE"
+}
+
+deliver_pending() {
+    [[ -f $PENDING_FILE ]] || return 0
+    local now ts message rest tmp="$PENDING_FILE.tmp"
+    now=$(date +%s)
+    : >"$tmp"
+    while IFS=$'\t' read -r ts message || [[ -n ${ts:-}${message:-} ]]; do
+        [[ $ts =~ ^[0-9]+$ ]] || continue
+        (( now - ts <= 86400 )) || { log 'pending alert expired'; continue; }
+        if ! send_telegram "$message"; then
+            printf '%s\t%s\n' "$ts" "$message" >>"$tmp"
+        fi
+    done <"$PENDING_FILE"
+    mv -f -- "$tmp" "$PENDING_FILE"
+}
+
+if [[ ${1:-} == --test ]]; then
+    [[ $# == 1 ]] || { printf 'Usage: %s [--test]\n' "${0##*/}" >&2; exit 2; }
+    send_telegram 'Fail2ban guard test alert' || true
+    exit 0
+fi
+[[ $# == 0 ]] || { printf 'Usage: %s [--test]\n' "${0##*/}" >&2; exit 2; }
+[[ -r $LOG_FILE ]] || { log 'fail2ban log unavailable'; exit 2; }
+
+deliver_pending
+size=$(wc -c <"$LOG_FILE") || exit 2
+size=${size//[[:space:]]/}
+if [[ ! -f $OFFSET_FILE ]]; then
+    printf '%s\n' "$size" >"$OFFSET_FILE"
+    log 'offset initialized'
+    exit 0
+fi
+offset=$(<"$OFFSET_FILE")
+[[ $offset =~ ^[0-9]+$ ]] || offset=0
+if (( size < offset )); then offset=0; fi
+if (( size > offset )); then
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == *' ERROR '* || $line == *'Invariant check failed'* ]]; then
+            message="Fail2ban alert: $line"
+            if ! send_telegram "$message"; then queue_alert "$message"; fi
+        fi
+    done < <(tail -c +$((offset + 1)) -- "$LOG_FILE")
+fi
+printf '%s\n' "$size" >"$OFFSET_FILE.tmp" && mv -f -- "$OFFSET_FILE.tmp" "$OFFSET_FILE"
+log 'scan complete'
+exit 0
