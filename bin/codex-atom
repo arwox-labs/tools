@@ -3,7 +3,8 @@ set -uo pipefail
 
 usage() {
     printf '%s\n' \
-        'usage: codex-atom <atom-file> [--project DIR] [--model M] [--read-only] [--dry-run]'
+        'usage: codex-atom <atom-file> [--project DIR] [--model M] [--read-only] [--dry-run]' \
+        'writing run takes <project>/.agent-work/codex-role.lock and refuses a second writer with exit 3'
 }
 
 fail() {
@@ -51,6 +52,31 @@ esac
 case $secrets in
     "$project"/*) fail 'project cannot make secrets writable'; exit 2 ;;
 esac
+
+if ((!read_only && !dry_run)); then
+    mkdir -p -- "$project/.agent-work" || { fail "cannot create agent-work directory"; exit 3; }
+    lock_file=$project/.agent-work/codex-role.lock
+    while :; do
+        if [[ -e $lock_file ]]; then
+            lock_pid=$(cat "$lock_file" 2>/dev/null || true)
+            if [[ $lock_pid =~ ^[0-9]+$ ]] && kill -0 "$lock_pid" 2>/dev/null; then
+                printf 'lock busy (pid %s)\n' "$lock_pid" >&2
+                exit 3
+            fi
+            rm -f -- "$lock_file" || { fail "cannot remove stale lock"; exit 3; }
+            continue
+        fi
+        if ( set -o noclobber; printf '%s\n' "$$" >"$lock_file" ) 2>/dev/null; then
+            break
+        fi
+    done
+    release_codex_atom_lock() {
+        if [[ $(cat "$lock_file" 2>/dev/null || true) == "$$" ]]; then
+            rm -f -- "$lock_file"
+        fi
+    }
+    trap release_codex_atom_lock EXIT
+fi
 
 # Beads workspace root: atoms live in the workspace tracker, not in a subproject repo.
 WS=/root/workspaces/projects
