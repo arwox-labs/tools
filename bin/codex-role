@@ -29,7 +29,7 @@ role_spec() {
         analyst)    echo "gpt-6.2-astra high read-only 6" ;;
         builder)    echo "gpt-6-luna medium workspace-write 7" ;;
         tester)     echo "gpt-6-luna medium workspace-write 8" ;;
-        verifier)   echo "gpt-6-luna low read-only 9" ;;
+        verifier)   echo "gpt-6.2-astra medium read-only 9" ;;
         reviewer)   echo "gpt-6.2-astra high read-only 10" ;;
         integrator) echo "gpt-6-luna medium workspace-write 11" ;;
         reporter)   echo "gpt-6-luna low read-only 12" ;;
@@ -81,6 +81,27 @@ artifact=$out/$(printf '%02d' "$order")-$role-$(basename "${atom%.md}").md
 atom_sha=$(sha256sum "$atom" | awk '{print $1}')
 runner_sha=$(sha256sum "$0" | awk '{print $1}')
 timeout_s=$([[ "$sandbox" == "read-only" ]] && echo 300 || echo 1800)
+effective_sandbox=$sandbox
+effective_workdir=$project
+codex_sandbox_config=()
+if [[ "$sandbox" == "read-only" ]]; then
+    # Codex 0.171.0 ignores sandbox_read_only.network_access. Give read-only
+    # roles network through workspace-write while limiting writes to artifacts.
+    effective_sandbox=workspace-write
+    # Workspace-write implicitly grants writes to -C's directory. Make the
+    # artifact directory the workspace so project sources remain read-only.
+    effective_workdir=$out
+    codex_sandbox_config+=(
+        -c 'sandbox_workspace_write.network_access=true'
+        -c "sandbox_workspace_write.writable_roots=[\"$out\"]"
+    )
+else
+    # Preserve the existing workspace-write role permissions unchanged.
+    codex_sandbox_config+=(
+        -c 'sandbox_workspace_write.network_access=true'
+        -c "sandbox_workspace_write.writable_roots=[\"$project\",\"$project/.agent-work\",\"/root/workspaces/projects/.beads\",\"/root/workspaces/tools/.beads\",\"/root/workspaces/tools/docs\",\"/root/workspaces/tools/state\",\"/root/.local/share/opencode/log\"]"
+    )
+fi
 
 prompt=$(cat "$atom")
 prompt+=$'\n\nКниговодство ведёт лид: не вызывай bd, не создавай Goal, не запускай git-команды. Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.'
@@ -123,9 +144,8 @@ if [[ "$sandbox" == "workspace-write" ]]; then
 fi
 before=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | awk '{print $1}')
 setsid timeout "$timeout_s" codex exec -m "$model" -c model_reasoning_effort="$effort" \
-    -c 'sandbox_workspace_write.network_access=true' \
-    -c "sandbox_workspace_write.writable_roots=[\"$project\",\"$project/.agent-work\",\"/root/workspaces/projects/.beads\",\"/root/workspaces/tools/.beads\",\"/root/workspaces/tools/docs\",\"/root/workspaces/tools/state\",\"/root/.local/share/opencode/log\"]" \
-    -s "$sandbox" --ignore-user-config --skip-git-repo-check -C "$project" "$prompt" \
+    "${codex_sandbox_config[@]}" \
+    -s "$effective_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
     </dev/null >"$artifact" 2>"$artifact.err" &
 pgid=$!
 wait $pgid; rc=$?
@@ -143,30 +163,30 @@ rm -f "$snapshot"
 bytes=$(wc -c <"$artifact" 2>/dev/null || echo 0)
 if [[ $rc -eq 124 ]]; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=124 partial=%s atom_sha=%s runner_sha=%s out=%s\n' \
-        "$role" "$model" "$sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
     head -3 "$artifact.err" >&2
     exit 124
 fi
 if [[ $rc -ne 0 ]]; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=%s atom_sha=%s runner_sha=%s out=%s err=%s\n' \
-        "$role" "$model" "$sandbox" "$rc" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$artifact.err"
+        "$role" "$model" "$effective_sandbox" "$rc" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$artifact.err"
     head -3 "$artifact.err" >&2
     exit "$rc"
 fi
 if [[ $rc -eq 0 && $sandbox == workspace-write && $before == $after ]]; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s nochange=1\n' \
-        "$role" "$model" "$sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
     exit 1
 fi
 if [[ ! -s "$artifact" ]]; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=0 atom_sha=%s runner_sha=%s out=%s empty=1\n' \
-        "$role" "$model" "$sandbox" 1 "$atom_sha" "$runner_sha" "$artifact"
+        "$role" "$model" "$effective_sandbox" 1 "$atom_sha" "$runner_sha" "$artifact"
     exit 1
 fi
 if [[ $sandbox == read-only ]] && grep -qiE '^[[:space:]]*(Не могу|Не выполнено|Остановился|Отказ)|доступ к файловой системе только для чтения|read-only file system' "$artifact"; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s refusal=1\n' \
-        "$role" "$model" "$sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
     exit 1
 fi
 printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s runner_sha=%s out=%s\n' \
-    "$role" "$model" "$sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+    "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
