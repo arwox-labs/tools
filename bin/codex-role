@@ -160,6 +160,12 @@ rm -f "$snapshot"
 # `Error: Failed to write last message file ... output path was replaced` и теряет готовый ответ.
 # Guard пустого ответа — проверка непустого "$artifact" ниже.
 
+from_stderr=0
+if [[ ! -s "$artifact" && -s "$artifact.err" ]] &&
+    grep -vE '^[[:space:]]*(tokens used|---)[[:space:]]*$' "$artifact.err" | grep -q '[^[:space:]]'; then
+    cp -f "$artifact.err" "$artifact"
+    from_stderr=1
+fi
 bytes=$(wc -c <"$artifact" 2>/dev/null || echo 0)
 if [[ $rc -eq 124 ]]; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=124 partial=%s atom_sha=%s runner_sha=%s out=%s\n' \
@@ -168,8 +174,8 @@ if [[ $rc -eq 124 ]]; then
     exit 124
 fi
 if [[ $rc -ne 0 ]]; then
-    printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=%s atom_sha=%s runner_sha=%s out=%s err=%s\n' \
-        "$role" "$model" "$effective_sandbox" "$rc" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$artifact.err"
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=%s atom_sha=%s runner_sha=%s out=%s err=%s%s\n' \
+        "$role" "$model" "$effective_sandbox" "$rc" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$artifact.err" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')"
     head -3 "$artifact.err" >&2
     exit "$rc"
 fi
@@ -188,5 +194,5 @@ if [[ $sandbox == read-only ]] && grep -qiE '^[[:space:]]*(Не могу|Не в
         "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
     exit 1
 fi
-printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s runner_sha=%s out=%s\n' \
-    "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s runner_sha=%s out=%s%s\n' \
+    "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')"
