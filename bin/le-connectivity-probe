@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# le-connectivity-probe — один замер: доходят ли пакеты Let's Encrypt до :80.
+# Запускает tcpdump, делает РОВНО ОДИН запрос сертификата и показывает,
+# приходили ли входящие SYN на 80 с чужих адресов. Больше одной попытки не делает.
+set -uo pipefail
+
+LOG=/root/workspaces/tools/state/le-probe.log
+CAP=/root/workspaces/tools/state/le-probe.pcap
+NPM_ENV_FILE=${NPM_ENV_FILE:-/root/workspaces/secrets/system/services/npm.env}
+API=http://127.0.0.1:81/api
+DOMAIN=${DOMAIN:-npm.b244.ru}
+mkdir -p "$(dirname "$LOG")"
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"; }
+
+: >"$CAP"
+tcpdump -i any -nn -w "$CAP" 'tcp port 80 and tcp[tcpflags] & tcp-syn != 0' >/dev/null 2>&1 &
+TD=$!
+sleep 2
+
+# shellcheck disable=SC1090
+source "$NPM_ENV_FILE" 2>/dev/null || { log "нет npm.env"; kill $TD 2>/dev/null; exit 1; }
+TOKEN=$(curl -s -X POST "$API/tokens" -H 'Content-Type: application/json' \
+  -d "{\"identity\":\"$NPM_EMAIL\",\"secret\":\"${NPM_PASSWORD:-$NPM_PASS}\"}" | jq -r '.token // empty')
+[[ -n "$TOKEN" ]] || { log "нет токена NPM"; kill $TD 2>/dev/null; exit 1; }
+
+RESP=$(curl -s -X POST "$API/nginx/certificates" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"domain_names\":[\"$DOMAIN\"],\"provider\":\"letsencrypt\",\"meta\":{\"dns_challenge\":false}}")
+sleep 3
+kill $TD 2>/dev/null
+wait $TD 2>/dev/null
+
+NEW_ID=$(jq -r '.id // empty' <<<"$RESP")
+if [[ -n "$NEW_ID" ]]; then
+  log "сертификат получен: $NEW_ID"
+  curl -s -X PUT "$API/nginx/proxy-hosts/45" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"enabled\":true,\"certificate_id\":$NEW_ID,\"ssl_forced\":true,\"http2_support\":false}" >/dev/null
+  log "хост 45 включён"
+else
+  log "выпуск не удался: $(jq -r '.error.message // "нет id"' <<<"$RESP" | head -c 200)"
+fi
+
+INBOUND=$(tcpdump -nn -r "$CAP" 2>/dev/null | awk '$3 ~ /\.80:/ {print $3}' | sed 's/\.80:$//' | sort -u | grep -v '^45\.139\.76\.176$' | grep -v '^172\.' | head -20)
+COUNT=$(printf '%s\n' "$INBOUND" | grep -c '[0-9]' || true)
+log "входящих SYN на 80 с чужих адресов: $COUNT"
+[[ -n "$INBOUND" ]] && printf '%s\n' "$INBOUND" >>"$LOG"
+tail -4 "$LOG"
