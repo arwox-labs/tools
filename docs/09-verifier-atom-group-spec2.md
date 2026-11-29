@@ -1,33 +1,31 @@
-Проверенные файлы: [group-spec2.tsv](/root/workspaces/tools/docs/group-spec2.tsv), [repo-inventory.tsv](/root/workspaces/tools/docs/repo-inventory.tsv), [bd-atom-objects.tsv](/root/workspaces/tools/docs/bd-atom-objects.tsv).
-
-Не могу выполнить требуемые проверки в этой сессии: файловая система доступна только для чтения, но указанная песочница дополнительно ограничивает чтение корнем `/root/workspaces/tools`; большинство утверждений требуют проверки путей и процессов вне этого дерева. TSV не содержат вывода таких проверок, поэтому улик для `CLOSE` нет. По вашему правилу непроверяемые утверждения получают `KEEP`.
+Команды выполнены из `/root/workspaces/tools/docs`. В таблице `P=/root/workspaces/projects`. Для строк с несколькими командами вывод приведён в том же порядке.
 
 | id | вердикт | команда | дословный вывод | основание |
 |---|---|---|---|---|
-| dcfg-idgdp | KEEP | проверить нельзя | — | Проверить актуальность официальных URL, цитат и модели по имеющимся данным нельзя. |
-| dcfg-iydu | KEEP | проверить нельзя | — | Проверить состояние сетевого барьера и условия его включения нельзя. |
-| dcfg-iyoor | KEEP | проверить нельзя | — | Проверить код и воспроизвести гонку параллельных запусков нельзя. |
-| dcfg-kba0v | KEEP | проверить нельзя | — | Проверить спецификацию, PR, quickstart и дочерние атомы по доступным данным нельзя. |
-| dcfg-kba0v.5 | KEEP | проверить нельзя | — | Нельзя запустить или проверить `transcribe-test` и критерии утечки. |
-| dcfg-kba0v.6 | KEEP | проверить нельзя | — | Нельзя проверить файлы навыка/реестров и записи памяти. |
-| dcfg-kba0v.7 | KEEP | проверить нельзя | — | Нельзя проверить живые файлы, симлинки и worktree. |
-| dcfg-ls528 | KEEP | проверить нельзя | — | Нельзя проверить заявленные серверные конфиги и тесты. |
-| dcfg-mplx | KEEP | проверить нельзя | — | Нельзя проверить статус PM2/systemd и guard.log после ребута. |
-| dcfg-myetk | KEEP | проверить нельзя | — | Нельзя повторить вызовы b24 и сравнить результат. |
-| dcfg-oqf8 | KEEP | проверить нельзя | — | Нельзя проверить план и подготовленность переноса на systemd. |
-| dcfg-oulrh | KEEP | проверить нельзя | — | Нельзя проверить код `pm2-api.js` и наличие fail-fast. |
-| dcfg-p7w5k | KEEP | проверить нельзя | — | Нельзя проверить конфигурацию Codex и описанные маршруты/документы. |
-| dcfg-qouo7 | KEEP | проверить нельзя | — | Входные таблицы не подтверждают текущее состояние ветки, файлов и коммита. |
-| dcfg-qp81l.5 | KEEP | проверить нельзя | — | Нельзя проверить конфигурацию XHTTP/NPM и матрицу тестов. |
-| dcfg-rzqfs | KEEP | проверить нельзя | — | Нельзя проверить все критерии реестра, транскрипты, shims и прогоны агентов. |
-| dcfg-rzqfs.2 | KEEP | проверить нельзя | — | Нельзя проверить бинарники, ссылки, `which` и недельную строку. |
-| dcfg-rzqfs.4 | KEEP | проверить нельзя | — | Нельзя прочитать транскрипты или проверить суточное число запусков. |
-| dcfg-scn74 | KEEP | проверить нельзя | — | Нельзя проверить серверную конфигурацию и клиентское поведение узла 7. |
-| dcfg-vn9qv | KEEP | проверить нельзя | — | Нельзя проверить реализацию и число вызовов `media.probe`/`check_host`. |
-| dcfg-wd3d | KEEP | проверить нельзя | — | Нельзя проверить pre-commit гейт и решение по allowlist. |
-| dcfg-wq79 | KEEP | проверить нельзя | — | Не проверялся `~/.mc/config.json`; утверждение остаётся непроверенным. |
-| dcfg-yozh1 | KEEP | проверить нельзя | — | Нельзя проверить выполнение условия: закрыта ли spec:054. |
-| dcfg-yx08i | KEEP | проверить нельзя | — | Нельзя проверить логи контейнера и журнал за указанные окна. |
-| dcfg-zvseh | KEEP | проверить нельзя | — | Нельзя проверить текущие hooks и поведение Codex/opencode. |
+| dcfg-idgdp | KEEP | `rg -n '2026-10-19;' "$P/docs/JURISDICTION.md"` | `47:Ежемесячная ревизия: собственный атом `‌`dcfg-idgdp`‌`, ближайшая дата 2026-10-19; автоматический таймер не установлен.` | В таблице ближайшей всё ещё указана октябрьская дата. Ноябрьскую ревизию URL, цитат и моделей подтвердить нельзя. |
+| dcfg-iydu | KEEP | `jq -c '(.sandbox // {}) \| {enabled,allowedDomains:(.network.allowedDomains // [] \| length)}' /root/.claude/settings.json` | `{"enabled":false,"allowedDomains":0}` | В пользовательских настройках Claude песочница выключена, разрешённых доменов нет. Контрольная точка владельца актуальна. |
+| dcfg-iyoor | CLOSE | `cat ../bin/code-channel` | `#!/usr/bin/env bash`<br>`printf '%s\n' 'code-channel is retired; use /root/workspaces/tools/bin/code-agent' >&2`<br>`exit 64` | Установленный `code-channel` безусловно завершается с кодом 64 до обращения к `bitrixgpt.block`. Гонка backoff в этом wrapper больше невозможна. |
+| dcfg-kba0v | KEEP | `grep -oF '[ ] T028' "$P"/specs/056-*/tasks.md`<br>`ls /root/workspaces/projects/.bin/transcribe-test` | `[ ] T028`<br>`ls: cannot access '/root/workspaces/projects/.bin/transcribe-test': No such file or directory` | Приёмка Q1–Q11 в плане не отмечена. Один из четырёх обязательных путей раскатки отсутствует, поэтому эпик не достиг критериев. |
+| dcfg-kba0v.5 | KEEP | `rg -o 'tmp="\$\(mktemp -d\)"' ../bin/transcribe-test` | `tmp="$(mktemp -d)"` | Самотест создаёт временный каталог. В режиме без записи проверить живые `PASS 7/7`, код 0 и результат проверки утечки нельзя. |
+| dcfg-kba0v.6 | KEEP | `grep -ci transcribe ../TOOLS-REGISTRY.md` | `0` | В обязательном реестре инструментов нет ни одного упоминания `transcribe`. |
+| dcfg-kba0v.7 | KEEP | `ls /root/workspaces/projects/.bin/transcribe-test` | `ls: cannot access '/root/workspaces/projects/.bin/transcribe-test': No such file or directory` | Отсутствует обязательный симлинк `.bin/transcribe-test`. Критерий четырёх ссылок не выполнен. |
+| dcfg-ls528 | KEEP | `rg -n 'TZ=\|mktime' /root/workspaces/system/services/hiddify/tools/sub-watchdog.sh` | `33:      t = mktime(a[3] " " mon[a[2]] " " a[1] " " a[4] " " a[5] " " a[6])` | Сторожок по-прежнему вызывает `mktime` без признака UTC. Фактический трёхчасовой сдвиг зависит от TZ процесса, его проверить не удалось. |
+| dcfg-mplx | KEEP | `who -b`<br>`systemctl show pm2-root -p ActiveState -p SubState` | `         system boot  2026-11-25 10:42`<br>`Failed to connect to bus: No data available` | После постановки задачи была загрузка системы. Без доступа к шине systemd проверить состояние `pm2-root` после неё нельзя. |
+| dcfg-myetk | KEEP | `rg -o 'print\(parsed.get\("total", 0\)\)' ../b24` | `print(parsed.get("total", 0))` | При отсутствии поля `total` клиент по-прежнему печатает 0. Проверить равенство `--count` и `--raw` для указанного фильтра без авторизованного запроса к CRM нельзя. |
+| dcfg-oqf8 | KEEP | `ls /etc/systemd/system/pm2-root.service` | `/etc/systemd/system/pm2-root.service` | Найден юнит самого PM2. Переход управляемых процессов на отдельные systemd-юниты по этому свидетельству проверить нельзя. |
+| dcfg-oulrh | KEEP | `rg -o 'if \(!process.env.PM2_API_PASS\)\|Generated credentials' "$P/pm2-panel/pm2-api.js"` | `if (!process.env.PM2_API_PASS)`<br>`Generated credentials` | Ветка отсутствующего `PM2_API_PASS` сообщает о выдаче учётных данных. Требуемое завершение сервиса при отсутствии пароля не подтверждено. |
+| dcfg-p7w5k | KEEP | `rg -o 'code-channel' /root/.codex/skills/csb/SKILL.md`<br>`cat ../bin/code-channel \| tail -1` | `code-channel`<br>`exit 64` | Инструкция Codex CSB всё ещё указывает снятый с эксплуатации канал. Успешный маршрут правки и согласование порога 3A проверить нельзя. |
+| dcfg-qouo7 | CLOSE | `git -C .. branch --show-current`<br>`git --no-optional-locks -C .. status --porcelain --untracked-files=all -- ecosystem.config.js scripts/schedulers \| wc -l`<br>`git -C .. log -1 --format='%h %cs' -- scripts/schedulers` | `main`<br>`0`<br>`d81d434 2026-11-24` | Репозиторий tools находится на `main`. У `ecosystem.config.js` и `scripts/schedulers` нет локальных изменений или новых неотслеживаемых файлов, а планировщики присутствуют в истории Git. |
+| dcfg-qp81l.5 | KEEP | `rg 'xhttp_enable\|204' "$P"/specs/048-*/tasks.md \| grep -oF '[ ] T011'` | `[ ] T011` | Этап 2 в плане не отмечен. По этой записи проверить действующую матрицу ответов 204 и устранение обрыва нельзя. |
+| dcfg-rzqfs | KEEP | `ls ../bin/atom-run`<br>`grep -F -c atom-run ../TOOLS-REGISTRY.md` | `../bin/atom-run`<br>`0` | Установленная команда `atom-run` отсутствует в реестре. Критерий покрытия всех команд `tools/bin` не выполнен. |
+| dcfg-rzqfs.2 | KEEP | `ls ../bin/atom-run`<br>`grep -F -c atom-run ../TOOLS-REGISTRY.md` | `../bin/atom-run`<br>`0` | Есть конкретное расхождение между `tools/bin` и таблицей — `atom-run`. Критерий «0 расхождений» не выполнен. |
+| dcfg-rzqfs.4 | KEEP | `grep -oF '[ ] T008' "$P"/specs/033-*/tasks.md` | `[ ] T008` | Суточный замер не отмечен в плане. Проверить по этой записи ноль запрещённых форм и минимум 298 вызовов за одно окно нельзя. |
+| dcfg-scn74 | KEEP | `rg 'F4 ' "$P"/specs/051-*/audit.md \| grep -o 'за окно 0 попыток'` | `за окно 0 попыток` | В окне аудита для узла 7′ с `grpc_pass` не было попыток. Подтвердить клиентский результат V2Box и матрицу режимов по этому окну нельзя. |
+| dcfg-vn9qv | KEEP | `rg -o 'meta\["duration_s"\] = _probe_duration\(args.src\)\|media.probe\(src\)\|return media.probe\(path\)' ../transcribe/cli.py` | `media.probe(src)`<br>`return media.probe(path)`<br>`meta["duration_s"] = _probe_duration(args.src)` | Локальный файл проходит `media.probe` при получении длительности и повторно в `_transcribe`. Замечание сохраняется. |
+| dcfg-wd3d | KEEP | `rg -o 'Verified public[^"]+' "$P/.gitleaks.toml"` | `Verified public Promptfoo Git revision in immutable spec102` | Найдено узкое исключение для одной ревизии. Путь исходного `replies/<MASK>.md` скрыт, поэтому проверить результат гейта на том же документе нельзя. |
+| dcfg-wq79 | KEEP | `stat -c '%a %n' /root/.mc/config.json` | `600 /root/.mc/config.json` | Конфигурация существует. По метаданным проверить число алиасов, совпадения хранилищ и решение владельца о чистке нельзя. |
+| dcfg-yozh1 | KEEP | `grep -oF '[ ] T028' "$P"/specs/054-*/tasks.md` | `[ ] T028` | Приёмка T028 первого уровня в плане не отмечена. Закрытие spec:054 и выполнение полного сканирования второго уровня проверить нельзя. |
+| dcfg-yx08i | KEEP | `docker logs --since 2026-09-23T03:00:00Z --until 2026-09-24T00:00:00Z rss-tg-ins-feedback-1 2>&1 \| awk 'END{print NR}'`<br>`echo "docker_rc=${PIPESTATUS[0]}"` | `0`<br>`docker_rc=0` | Docker вернул ноль строк за интервал. Без записей о доставке проверить результат окон 07/14/20 и отсутствие алертов при обработке нельзя. |
+| dcfg-zvseh | KEEP | `jq -r '.hooks.PreToolUse[].hooks[].command' /root/.codex/hooks.json \| cut -d' ' -f1` | `/root/.local/bin/repowise-rewrite` | В текущем `PreToolUse` указан другой обработчик. По его имени проверить, проходит ли неинтерактивный `codex exec` весь набор гейтов и выполняет ли правку, нельзя. |
 
-ИТОГО CLOSE=0 KEEP=25
+ИТОГО CLOSE=2 KEEP=23
