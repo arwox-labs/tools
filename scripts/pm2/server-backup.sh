@@ -511,13 +511,13 @@ fi
 
 # A5: удаление и перепаковка только на суточном проходе (после drill в том же проходе).
 forget_rc=skip
-if [ "$run_hour" = 03 ]; then
+if [ "$run_hour" = 03 ] && [ "$(date +%u)" = 7 ]; then
   forget_args=(--prune --max-repack-size 512M)
-  run_step forget "${NICE_PREFIX[@]}" "$RESTIC" forget --tag server --group-by host,tags --keep-within 24h --keep-daily 3 --keep-weekly 2 "${forget_args[@]}" --retry-lock 30m
+  run_step forget "${NICE_PREFIX[@]}" "$RESTIC" forget --tag server --group-by host,tags --keep-within 24h --keep-daily 2 --keep-weekly 1 "${forget_args[@]}" --retry-lock 30m
   forget_rc=$?
   case "$forget_rc" in 0|3) ;; *) fail forget "$forget_rc" ;; esac
 else
-  log "forget=skip (не 03:30)"
+  log "forget=skip (не вс)"
 fi
 
 check_rc=skip
