@@ -35,6 +35,21 @@ const kintDemoEnv = loadEnvFile('/root/workspaces/secrets/projects/kint-b24/demo
 module.exports = {
   apps: [
     {
+      name: 's3-traffic-counter',
+      time: true,
+      merge_logs: true,
+      script: '/root/workspaces/tools/bin/s3-traffic-counter',
+      args: 'sample',
+      cwd: '/root',
+      interpreter: 'bash',
+      exec_mode: 'fork_mode',
+      instances: 1,
+      autorestart: false,
+      cron_restart: '*/5 * * * *',
+      error_file: '/root/.pm2/logs/s3-traffic-counter-error.log',
+      out_file: '/root/.pm2/logs/s3-traffic-counter-out.log'
+    },
+    {
       name: 'yc-sku-verify',
       time: true,
       merge_logs: true,

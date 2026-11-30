@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+OUT=/root/workspaces/tools/state/s3-traffic/counter.jsonl
+MODE=${1:-sample}
+
+case "$MODE" in
+  sample)
+    command -v jq >/dev/null || { echo 'jq is required' >&2; exit 1; }
+    tx=$(cat /sys/class/net/eth0/statistics/tx_bytes)
+    mapfile -t ips < <(getent ahostsv4 storage.yandexcloud.net | awk '{print $1}' | sort -u)
+    (( ${#ips[@]} > 0 )) || { echo 'DNS returned no IPv4 addresses for storage.yandexcloud.net' >&2; exit 1; }
+    mkdir -p "$(dirname "$OUT")"
+    ip_args=$(printf '%s\n' "${ips[@]}")
+    socket_rows=$(ss -tinp4 | awk -v ips="$ip_args" '
+      BEGIN { n=split(ips, a, "\n"); for (i=1;i<=n;i++) allowed[a[i]]=1 }
+      /^[A-Z][A-Z-]*[[:space:]]/ {
+        emit()
+        state=$1; local=$4; peer=$5; pid=""; proc=""; ack=0
+        if (state != "ESTAB" && state != "CLOSE-WAIT") { active=0; next }
+        sub(/:[0-9]+$/, "", peer)
+        if (!allowed[peer]) { active=0; next }
+        sub(/^.*:/, "", local); lport=local
+        active=1
+        if (match($0, /pid=[0-9]+/)) { pid=substr($0,RSTART+4,RLENGTH-4) }
+        if (match($0, /users:\(\("[^"]+/)) { proc=substr($0,RSTART+9,RLENGTH-9) }
+      }
+      active && /bytes_acked:[0-9]+/ { s=substr($0, RSTART, RLENGTH); sub(/.*:/,"",s); ack=s }
+      function emit() {
+        if (active && pid!="") printf "%s\t%s\t%s\t%s\n",pid,lport,proc,ack
+      }
+      END { emit() }
+    ')
+    ts=$(TZ=Europe/Moscow date '+%Y-%m-%dT%H:%M:%S%:z')
+    s3_conns=0; s3_bytes=0; by_pid='{}'; sockets='[]'
+    while IFS=$'\t' read -r pid port proc ack; do
+      [[ -n "${pid:-}" ]] || continue
+      ((s3_conns+=1))
+      ((s3_bytes+=ack))
+      by_pid=$(jq -cn --argjson old "$by_pid" --arg pid "$pid" --arg proc "$proc" --argjson b "$ack" '$old + {($pid): {process:$proc, bytes: (($old[$pid].bytes // 0) + $b)}}')
+      sockets=$(jq -cn --argjson old "$sockets" --arg pid "$pid" --arg port "$port" --arg proc "$proc" --argjson b "$ack" '$old + [{pid:$pid,local_port:$port,process:$proc,bytes_acked:$b}]')
+    done <<< "$socket_rows"
+    jq -cn --arg ts "$ts" --argjson tx "$tx" --argjson n "$s3_conns" --argjson bytes "$s3_bytes" --argjson pids "$by_pid" --argjson sockets "$sockets" '{ts:$ts,tx_bytes:$tx,s3_conns:$n,s3_bytes:$bytes,by_pid:$pids,sockets:$sockets}' >> "$OUT"
+    tail -n 1 "$OUT"
+    ;;
+  report)
+    if [[ ! -s "$OUT" ]]; then echo 'No samples yet'; exit 0; fi
+    today=$(TZ=Europe/Moscow date +%F)
+    jq -s -r --arg today "$today" '
+      [.[] | select(.ts[0:10] == $today)] as $day |
+      (reduce $day[] as $r ({prev:{}, total:0, pids:{}};
+        reduce ($r.sockets[]?) as $s (.;
+          (($s.pid + ":" + $s.local_port)) as $key |
+          (.prev[$key] // 0) as $old |
+          (($s.bytes_acked - $old) | if . < 0 then $s.bytes_acked else . end) as $delta |
+          .prev[$key] = $s.bytes_acked |
+          .total += $delta |
+          .pids[$s.pid] = ((.pids[$s.pid] // {process:$s.process,bytes:0}) | .bytes += $delta)
+        )
+      )) as $calc |
+      ($day[0].tx_bytes // 0) as $first | ($day[-1].tx_bytes // 0) as $last |
+      (if ($last - $first) < 0 then $last else $last - $first end) as $tx |
+      "Daily report for \($today)",
+      "samples=\($day|length)",
+      "tx_bytes_delta=\($tx) bytes (\(($tx/1000000000*1000|round)/1000) GB)",
+      "s3_bytes_delta=\($calc.total) bytes (\(($calc.total/1000000000*1000|round)/1000) GB)",
+      "top 5 pid by S3 delta:",
+      (($calc.pids|to_entries|sort_by(-.value.bytes)|.[0:5][]? | "pid=\(.key) process=\(.value.process) delta=\(.value.bytes) bytes (\((.value.bytes/1000000000*1000|round)/1000) GB)"))
+    ' "$OUT"
+    ;;
+  *) echo "Usage: $0 {sample|report}" >&2; exit 2 ;;
+esac
