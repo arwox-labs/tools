@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+api='http://127.0.0.1:81/api'
+env_file='/root/workspaces/secrets/system/services/npm.env'
+twcrc='/root/.twcrc'
+
+usage() {
+  printf 'Usage: %s <certificate-id|domain> [--dry-run]\n' "${0##*/}" >&2
+  exit 2
+}
+
+fail() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+[[ $# -ge 1 && $# -le 2 ]] || usage
+target=$1
+dry_run=false
+if [[ $# -eq 2 ]]; then
+  [[ $2 == '--dry-run' ]] || usage
+  dry_run=true
+fi
+
+command -v curl >/dev/null 2>&1 || fail 'curl is required'
+command -v jq >/dev/null 2>&1 || fail 'jq is required'
+[[ -r $env_file ]] || fail "Cannot read NPM credentials: $env_file"
+# shellcheck disable=SC1090
+source "$env_file"
+npm_secret=${NPM_PASSWORD:-${NPM_PASS:-}}
+[[ -n ${NPM_EMAIL:-} && -n $npm_secret ]] || fail 'NPM_EMAIL and NPM_PASSWORD (or NPM_PASS) must be set'
+
+request() {
+  local method=$1 url=$2 data=${3-} response status body
+  local auth_header=()
+  if [[ -n ${npm_token:-} ]]; then
+    auth_header=(-H "Authorization: Bearer $npm_token")
+  fi
+  if [[ $method == GET ]]; then
+    response=$(curl -sS -w $'\n%{http_code}' "${auth_header[@]}" "$url") || fail 'NPM API request failed'
+  else
+    response=$(printf '%s' "$data" | curl -sS -w $'\n%{http_code}' -X "$method" "${auth_header[@]}" -H 'Content-Type: application/json' --data-binary @- "$url") || fail 'NPM API request failed'
+  fi
+  status=${response##*$'\n'}
+  body=${response%$'\n'*}
+  if [[ ! $status =~ ^2[0-9][0-9]$ ]]; then
+    local message
+    message=$(jq -r '.error.message // empty' <<<"$body" 2>/dev/null || true)
+    [[ -n $message ]] || message="NPM API returned HTTP $status"
+    fail "$message"
+  fi
+  printf '%s' "$body"
+}
+
+auth_body=$(jq -cn --arg identity "$NPM_EMAIL" --arg secret "$npm_secret" '{identity:$identity,secret:$secret}')
+auth=$(request POST "$api/tokens" "$auth_body")
+npm_token=$(jq -er '.token' <<<"$auth") || fail 'NPM token response did not contain a token'
+unset auth_body auth npm_secret
+
+if [[ $target =~ ^[0-9]+$ ]]; then
+  old_cert=$(request GET "$api/nginx/certificates/$target")
+else
+  certificates=$(request GET "$api/nginx/certificates")
+  old_cert=$(jq -c --arg domain "$target" '[.[] | select((.domain_names // []) | index($domain))] | .[0] // empty' <<<"$certificates")
+  [[ -n $old_cert ]] || fail "No certificate found for domain: $target"
+fi
+old_id=$(jq -er '.id' <<<"$old_cert") || fail 'Certificate response did not contain an id'
+domains=$(jq -ce '.domain_names | select(type == "array" and length > 0)' <<<"$old_cert") || fail 'Certificate response has no domain_names'
+first_domain=$(jq -r '.[0]' <<<"$domains")
+
+hosts=$(request GET "$api/nginx/proxy-hosts")
+selected_hosts=$(jq -c --argjson old "$old_id" '[.[] | select(.certificate_id == $old)]' <<<"$hosts")
+host_ids=$(jq -r '[.[].id] | join(",")' <<<"$selected_hosts")
+
+if $dry_run; then
+  printf 'plan old=%s domains=%s hosts=%s action=create-dns01-certificate-and-rebind\n' "$old_id" "$(jq -c . <<<"$domains")" "${host_ids:-none}"
+  exit 0
+fi
+
+[[ -r $twcrc ]] || fail "Cannot read TimeWeb config: $twcrc"
+dns_key=$(awk '/^[[:space:]]*token[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$twcrc")
+[[ -n $dns_key ]] || fail 'TimeWeb token was not found in /root/.twcrc'
+
+create_body=$(jq -cn --argjson domains "$domains" --arg credentials "dns_timeweb_api_key = $dns_key" \
+  '{domain_names:$domains,provider:"letsencrypt",meta:{dns_challenge:true,dns_provider:"timeweb",dns_provider_credentials:$credentials,propagation_seconds:60}}')
+new_cert=$(request POST "$api/nginx/certificates" "$create_body")
+new_id=$(jq -er '.id' <<<"$new_cert") || fail 'Certificate creation response did not contain an id'
+unset create_body dns_key
+
+while IFS= read -r host; do
+  [[ -n $host ]] || continue
+  host_id=$(jq -r '.id' <<<"$host")
+  update_body=$(jq -c --argjson new "$new_id" 'del(.id,.created_on,.modified_on,.owner_user_id,.meta.nginx_err) | .certificate_id=$new' <<<"$host")
+  request PUT "$api/nginx/proxy-hosts/$host_id" "$update_body" >/dev/null
+done < <(jq -c '.[]' <<<"$selected_hosts")
+
+expires=$(jq -r '.expires_on // .expires // "unknown"' <<<"$new_cert")
+printf 'old=%s new=%s expires=%s hosts=%s\n' "$old_id" "$new_id" "$expires" "${host_ids:-none}"
+curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' "https://$first_domain/"
