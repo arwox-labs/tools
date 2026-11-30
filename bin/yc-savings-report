@@ -9,6 +9,8 @@ PROFILE="${YC_PROFILE:-default}"
 NOTIFY_ENV="${YC_SAVINGS_NOTIFY_ENV:-/root/workspaces/secrets/services/pm2-notify.env}"
 BASELINE_PER_DAY="${YC_SAVINGS_BASELINE:-26.22}"
 BUDGET_PER_DAY="${YC_SAVINGS_BUDGET:-6.6}"
+BUDGET="${YC_SAVINGS_BUDGET:-200}"
+BUDGET_STATE="${YC_BUDGET_STATE:-/root/workspaces/tools/state/yc-budget-alert.json}"
 SKU_EGRESS='storage.api.network.inet.egress'
 SKU_COLD='storage.bucket.used_space.cold'
 OBJ_PREFIXES=('storage.api' 'storage.bucket' 'storage.transactions')
@@ -76,6 +78,41 @@ summary=$(printf '%s' "$data" | jq -rc --arg egress "$SKU_EGRESS" --arg cold "$S
      top: ($top | map({id, name, total: (.value | r2), per_day: ((.value / 7) | r2)}))}
 ' 2>/dev/null) || { printf 'yc-savings-report: no data (aggregation failed)\n' >&2; exit 2; }
 
+budget_alert_needed() {
+  local month sent_month forecast threshold
+  month=$(tz_msk +%Y-%m)
+  forecast=$(printf '%s' "$summary" | jq -r '.forecast_month')
+  threshold="$BUDGET"
+  awk -v f="$forecast" -v t="$threshold" 'BEGIN { exit !(f > t) }' || return 1
+  if [[ -f "$BUDGET_STATE" ]]; then
+    sent_month=$(jq -r '.month // empty' "$BUDGET_STATE" 2>/dev/null || true)
+    if [[ "$sent_month" == "$month" ]]; then
+      printf 'yc-savings-report: budget-alert=skip (уже отправлен в этом месяце)\n' >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
+render_budget_alert() {
+  printf '%s' "$summary" | jq -r --arg budget "$BUDGET" '
+    def ru2:
+      ((.*100|round)/100|tostring) as $s
+      | if ($s|contains(".")) then
+          ($s|split(".")) as $p | $p[0] + "," + (($p[1] + "00")[:2])
+        else $s + ",00" end;
+    "⚠️ Бюджет " + (($budget|tonumber)|ru2) + " ₽/мес: прогноз " + (.forecast_month|ru2) +
+    " ₽/мес (факт " + (.avg_per_day|ru2) + " ₽/день, лимит " + (((($budget|tonumber)/30))|ru2) + " ₽/день)" +
+    (if (.top|length) > 0 then "\n" + (.top[:3] | map("• " + .name + ": " + (.total|tostring) + " ₽") | join("\n")) else "" end)
+  '
+}
+
+send_telegram() {
+  local text="$1"
+  curl -s --max-time 10 "https://api.telegram.org/bot${token}/sendMessage" \
+    -d "chat_id=${chat}" --data-urlencode "text=$text" >/dev/null 2>&1
+}
+
 msg=$(printf '%s' "$summary" | jq -r '
   def fmt: tostring;
   "*💸 Yandex Cloud: неделя*\n" +
@@ -95,11 +132,20 @@ msg=$(printf '%s' "$summary" | jq -r '
 
 if (( json )); then
   printf '%s\n' "$summary"
+  if (( dry )); then exit 0; fi
 else
-  printf '%s\n' "$msg"
+  today=$(tz_msk +%u)
+  if [[ "$today" != 1 ]] && budget_alert_needed; then
+    msg=$(render_budget_alert)
+    printf '%s\n' "$msg"
+    if (( dry )); then exit 0; fi
+    alert=1
+  else
+    printf '%s\n' "$msg"
+    if (( dry )); then exit 0; fi
+    alert=0
+  fi
 fi
-
-if (( dry )); then exit 0; fi
 
 token=""; chat=""
 if [[ -f "$NOTIFY_ENV" ]]; then
@@ -110,9 +156,14 @@ if [[ -z "$token" || -z "$chat" ]]; then
   printf 'yc-savings-report: no telegram token/chat (%s)\n' "$NOTIFY_ENV" >&2
   exit 3
 fi
-if ! curl -s --max-time 10 "https://api.telegram.org/bot${token}/sendMessage" \
-    -d "chat_id=${chat}" --data-urlencode "text=$msg" >/dev/null 2>&1; then
+if ! send_telegram "$msg"; then
   printf 'yc-savings-report: send failed\n' >&2
   exit 3
+fi
+if [[ "${alert:-0}" == 1 ]]; then
+  month=$(tz_msk +%Y-%m)
+  sent_at=$(date -u +%FT%TZ)
+  mkdir -p "$(dirname "$BUDGET_STATE")"
+  printf '{"month":"%s","sent_at":"%s"}\n' "$month" "$sent_at" > "$BUDGET_STATE"
 fi
 exit 0
