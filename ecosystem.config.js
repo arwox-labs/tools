@@ -308,7 +308,7 @@ module.exports = {
       out_file: '/root/.pm2/logs/service-dashboard-out.log'
     },
     {
-      // owner 24.11: declared so the backup survives reboot (was running undeclared)
+      // owner 24.11: declared so the backup survives reboot (was running undeclared); owner 30.11: 1×/сутки, дампы готовы до 03:30 server-backup
       name: 'docker-backup',
       time: true,
       merge_logs: true,
@@ -321,7 +321,7 @@ module.exports = {
       min_uptime: 1000,
       max_restarts: 10,
       exp_backoff_restart_delay: 1000,
-      cron_restart: '0 */6 * * *',
+      cron_restart: '45 1 * * *',
       error_file: '/root/.pm2/logs/docker-backup-error.log',
       out_file: '/root/.pm2/logs/docker-backup-out.log'
     },
