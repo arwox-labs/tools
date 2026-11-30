@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+api='http://127.0.0.1:81/api'
+env_file='/root/workspaces/secrets/system/services/npm.env'
+twcrc='/root/.twcrc'
+
+usage() {
+  printf 'Usage: %s <domain>[,<domain2>...] [--host <proxy-host-id>] [--dry-run]\n' "${0##*/}" >&2
+  exit 2
+}
+
+fail() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+[[ $# -ge 1 ]] || usage
+domains_arg=$1
+shift
+host_id=''
+dry_run=false
+while (($#)); do
+  case $1 in
+    --host)
+      (($# >= 2)) || usage
+      [[ -z $host_id && $2 =~ ^[0-9]+$ ]] || usage
+      host_id=$2
+      shift 2
+      ;;
+    --dry-run)
+      [[ $dry_run == false ]] || usage
+      dry_run=true
+      shift
+      ;;
+    *) usage ;;
+  esac
+done
+
+[[ $domains_arg =~ ^[a-z0-9.-]+(,[a-z0-9.-]+)*$ ]] || {
+  printf 'Invalid domain list: use only lowercase letters, digits, dots, and hyphens\n' >&2
+  exit 2
+}
+domains=$(jq -cn --arg list "$domains_arg" '$list | split(",")') || fail 'Could not parse domain list'
+first_domain=${domains_arg%%,*}
+shown_host=${host_id:-none}
+
+command -v curl >/dev/null 2>&1 || fail 'curl is required'
+command -v jq >/dev/null 2>&1 || fail 'jq is required'
+if $dry_run; then
+  printf 'domain=%s host=%s\n' "$domains_arg" "$shown_host"
+  exit 0
+fi
+
+[[ -r $env_file ]] || fail "Cannot read NPM credentials: $env_file"
+# shellcheck disable=SC1090
+source "$env_file"
+npm_secret=${NPM_PASSWORD:-${NPM_PASS:-}}
+[[ -n ${NPM_EMAIL:-} && -n $npm_secret ]] || fail 'NPM_EMAIL and NPM_PASSWORD (or NPM_PASS) must be set'
+[[ -r $twcrc ]] || fail "Cannot read TimeWeb config: $twcrc"
+dns_key=$(awk '/^[[:space:]]*token[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$twcrc")
+[[ -n $dns_key ]] || fail 'TimeWeb token was not found in /root/.twcrc'
+
+request() {
+  local method=$1 url=$2 data=${3-} expected=${4-} response status body message
+  if [[ $method == GET ]]; then
+    response=$(curl -sS -m 90 -w $'\n%{http_code}' -H "Authorization: Bearer $npm_token" "$url") || fail 'NPM API request failed'
+  else
+    response=$(printf '%s' "$data" | curl -sS -m 90 -w $'\n%{http_code}' -X "$method" \
+      -H "Authorization: Bearer $npm_token" -H 'Content-Type: application/json' --data-binary @- "$url") || fail 'NPM API request failed'
+  fi
+  status=${response##*$'\n'}
+  body=${response%$'\n'*}
+  if [[ ( -n $expected && $status != "$expected" ) || ( -z $expected && ! $status =~ ^2[0-9][0-9]$ ) ]]; then
+    message=$(jq -r '.error.message // empty' <<<"$body" 2>/dev/null || true)
+    [[ -n $message ]] || message="NPM API returned HTTP $status"
+    fail "$message"
+  fi
+  printf '%s' "$body"
+}
+
+auth_body=$(jq -cn --arg identity "$NPM_EMAIL" --arg secret "$npm_secret" '{identity:$identity,secret:$secret}')
+auth=$(printf '%s' "$auth_body" | curl -sS -m 15 -w $'\n%{http_code}' -X POST "$api/tokens" \
+  -H 'Content-Type: application/json' --data-binary @-) || fail 'NPM token request failed'
+auth_status=${auth##*$'\n'}
+auth=${auth%$'\n'*}
+if [[ ! $auth_status =~ ^2[0-9][0-9]$ ]]; then
+  message=$(jq -r '.error.message // empty' <<<"$auth" 2>/dev/null || true)
+  [[ -n $message ]] || message="NPM API returned HTTP $auth_status"
+  fail "$message"
+fi
+npm_token=$(jq -er '.token' <<<"$auth") || fail 'NPM token response did not contain a token'
+unset auth auth_body npm_secret
+
+update_body=''
+if [[ -n $host_id ]]; then
+  current_host=$(request GET "$api/nginx/proxy-hosts/$host_id")
+  update_body=$(jq -c 'del(.id,.created_on,.modified_on,.owner_user_id,.meta.nginx_err) | .certificate_id=0 | .ssl_forced=true | .http2_support=false' <<<"$current_host") || fail 'Could not prepare proxy host update'
+fi
+
+create_body=$(jq -cn --argjson domains "$domains" --arg credentials "dns_timeweb_api_key = $dns_key" \
+  '{domain_names:$domains,provider:"letsencrypt",meta:{dns_challenge:true,dns_provider:"timeweb",dns_provider_credentials:$credentials,propagation_seconds:60}}')
+unset dns_key
+new_cert=$(request POST "$api/nginx/certificates" "$create_body" 201)
+new_id=$(jq -er '.id' <<<"$new_cert") || fail 'Certificate creation response did not contain an id'
+unset create_body
+
+if [[ -n $host_id ]]; then
+  update_body=$(jq -c --argjson cert "$new_id" '.certificate_id=$cert' <<<"$update_body")
+  request PUT "$api/nginx/proxy-hosts/$host_id" "$update_body" >/dev/null
+fi
+
+expires=$(jq -r '.expires_on // .expires // "unknown"' <<<"$new_cert")
+printf 'new=%s expires=%s host=%s\n' "$new_id" "$expires" "$shown_host"
+curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' "https://$first_domain/"
