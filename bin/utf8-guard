@@ -33,7 +33,7 @@ for file in "${files[@]}"; do
   if [[ -L "$file" ]]; then
     continue
   fi
-  case "$ext" in png|jpg|jpeg|gif|pdf|zip|docx|xlsx|woff*|ico) continue ;; esac
+  case "$ext" in png|jpg|jpeg|gif|pdf|zip|docx|xlsx|woff*|ico|zst|zstd|gz|tgz|bz2|xz|tar|7z|rar|bin|so|pyc|wasm|mp4|mp3|webp|ttf|otf|sqlite|db) continue ;; esac
   if [[ ! -f "$file" ]]; then
     printf 'FAIL %s: cannot read file\n' "$file" >&2
     fails=1
