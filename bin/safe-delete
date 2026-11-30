@@ -13,8 +13,10 @@ sandbox=${SAFE_DELETE_SANDBOX:-/root/workspaces/sandbox}
 force_copy=
 ok_repowise=
 declare -A nolink=() gblob=() grepo=() gmode=()
+declare -A client_override_blob=()
 allow_client_wt=
 allow_client_tracked=
+allow_client_tracked_top=
 client_pins=()
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/safe-delete.XXXXXX") || exit 1
 trap 'rm -rf -- "$tmpd"' EXIT
@@ -96,12 +98,13 @@ check_path(){
 client_tracked_ok(){
   local p=$1 top rel gd gc
   top=$(git -C "$(dirname -- "$p")" rev-parse --show-toplevel 2>/dev/null) || return 1
-  [[ $top != */clients/* ]] || return 1
+  [[ $top != */clients/* || ( -n $allow_client_tracked_top && $top == "$allow_client_tracked_top" ) ]] || return 1
   rel=${p#"$top"/}; [[ -n $rel && $rel != "$p" ]] || return 1
   gd=$(cd "$top" && realpath -e -- "$(git rev-parse --git-dir)") || return 1
   gc=$(cd "$top" && realpath -e -- "$(git rev-parse --git-common-dir)") || return 1
-  [[ $gd != "$gc" ]] || return 1
   git -C "$top" diff --quiet HEAD -- "$rel" || return 1
+  [[ -n $allow_client_tracked_top && $top == "$allow_client_tracked_top" ]] && return 0
+  [[ $gd != "$gc" ]] || return 1
   [[ -z $(git -C "$top" ls-files --others -- "$rel") && -z $(git -C "$top" ls-files --others --exclude-standard -- "$rel") ]] || return 1
   [[ -n $(git -C "$top" ls-tree -r --name-only HEAD -- "$rel") ]] || return 1
   [[ -n $(git -C "$top" branch -r --contains HEAD 2>/dev/null) ]] || return 1
@@ -297,7 +300,7 @@ batch_delete(){
   done
   for repo in "${!upd[@]}"; do printf %s "${upd[$repo]}" | git -C "$repo" update-ref --stdin || return 1; done
   if ((${#pins[@]})); then
-    for p in "${pins[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" git "$p" "${gblob[$p]}" "${grepo[$p]}" "${gref[$p]}" "${gmode[$p]}" -; bl+=("$rec"); done
+    for p in "${pins[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" git "$p" "${gblob[$p]}" "${grepo[$p]}" "${gref[$p]}" "${gmode[$p]}" - "${client_override_blob[$p]:+override=client-tracked-top:$allow_client_tracked_top}"; bl+=("$rec"); done
     log_batch "${bl[@]}" || return 1; gstart=$log_n; bl=()
   fi
   if ((${#cps[@]})); then
@@ -327,6 +330,12 @@ batch_delete(){
     for k in "${!ss[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" file "${ss[k]}" - - "${ds[k]}" "${bs[k]}" backup-ok; bl+=("$rec"); done
     log_batch "${bl[@]}" || return 1; bl=()
   fi
+  for p in "$@"; do
+    if [[ -n ${client_override_blob[$p]:-} ]]; then
+      repo=$allow_client_tracked_top; rel=${p#"$repo"/}
+      git -C "$repo" diff --quiet HEAD -- "$rel" || refuse "файл изменился между проверкой и удалением: $p"
+    fi
+  done
   printf '%s\0' "$@" | xargs -0 -r rm -f -- || return 1
   if ((${#ss[@]})); then
     for k in "${!ss[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" file "${ss[k]}" - - "${ds[k]}" "${bs[k]}" deleted; bl+=("$rec"); done
@@ -486,13 +495,34 @@ case "$cmd" in
     ;;
   file)
     [[ $# -ge 1 ]] || refuse 'usage'
+    file_args=()
+    for a in "$@"; do
+      if [[ $a == --allow-client-tracked-top=* ]]; then
+        [[ -z $allow_client_tracked_top ]] || refuse 'повторный --allow-client-tracked-top'
+        v=${a#*=}
+        [[ -d $v ]] || refuse "не каталог: $v"
+        [[ $(git -C "$v" rev-parse --show-toplevel 2>/dev/null) == "$v" ]] || refuse "не корень git-репозитория: $v"
+        allow_client_tracked_top=$v
+      else file_args+=("$a"); fi
+    done
+    set -- "${file_args[@]}"
+    [[ $# -ge 1 ]] || refuse 'usage'
     allow_client_wt=1
+    [[ -z $allow_client_tracked_top ]] || allow_client_tracked=1
     resolve_all "$@"
     declare -A seen=(); paths=(); i=0
     for raw in "$@"; do
       p=${rs[i]}; i=$((i+1))
       check_resolved "$p"
-      [[ $p == */clients/* && -n $(git -C "${p%/*}" ls-files -- "$p" 2>/dev/null) ]] && refuse "клиентский файл под git: $p"
+      if [[ $p == */clients/* && -n $(git -C "${p%/*}" ls-files -- "$p" 2>/dev/null) ]]; then
+        top=$(git -C "$(dirname -- "$p")" rev-parse --show-toplevel 2>/dev/null) || top=
+        rel=${p#"$top"/}
+        if [[ -n $allow_client_tracked_top && $top == "$allow_client_tracked_top" && ! -L $p && ! -L $raw ]] &&
+          [[ -n $(git -C "$top" ls-tree -r --name-only HEAD -- "$rel") ]] &&
+          git -C "$top" diff --quiet HEAD -- "$rel"; then
+          client_override_blob[$p]=$(git -C "$top" rev-parse "HEAD:$rel") || refuse "не удалось определить blob: $p"
+        else refuse "клиентский файл под git: $p"; fi
+      fi
       [[ -f $p ]] || refuse "не обычный файл: $p"
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p"); [[ -L $raw ]] && nolink[$p]=1
@@ -669,8 +699,12 @@ $f"; done
       blob=$(cut -f4 <<< "$line"); repo=$(cut -f5 <<< "$line"); ref=$(cut -f6 <<< "$line"); mode=$(cut -f7 <<< "$line")
       [[ -e $obj || -L $obj ]] && refuse "исходный путь уже существует: $obj"
       mkdir -p "$(dirname -- "$obj")" || exit 1
-      git -C "$repo" cat-file blob "$blob" >"$obj" || exit 1
-      [[ $mode == 100755 ]] && chmod +x "$obj"
+      mkt || exit 1; restore_tmp=$tf
+      git -C "$repo" cat-file blob "$blob" >"$restore_tmp" || exit 1
+      actual_blob=$(git -C "$repo" hash-object --no-filters "$restore_tmp") || exit 1
+      [[ $actual_blob == "$blob" ]] || refuse "blob не совпал: $obj"
+      if [[ $mode == 100755 ]]; then chmod 755 "$restore_tmp"; else chmod 644 "$restore_tmp"; fi
+      ln -- "$restore_tmp" "$obj" || refuse "исходный путь уже существует: $obj"
       log git "$obj" "$blob" "$repo" "$ref" - restored
     elif [[ $typ == link ]]; then
       t=$(cut -f6 <<< "$line")
