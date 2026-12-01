@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -u
+
+DB=/root/.local/share/opencode/opencode.db
+json=0
+self_test=0
+
+usage() {
+    printf 'usage: alibaba-cost-check [--self-test] [--json]\n' >&2
+    exit 3
+}
+
+input_status() {
+    local u=$1
+    if (( u >= 4800000 )); then printf FAIL
+    elif (( u >= 3000000 )); then printf WARN
+    else printf PASS
+    fi
+}
+
+cache_status() {
+    local h=$1
+    awk -v h="$h" 'BEGIN { if (h < 97.0) print "FAIL"; else if (h < 97.5) print "WARN"; else print "PASS" }'
+}
+
+hit_rate() {
+    local u=$1 r=$2
+    if (( u + r == 0 )); then printf NO_DATA
+    else awk -v u="$u" -v r="$r" 'BEGIN { printf "%.1f", r*100/(u+r) }'
+    fi
+}
+
+cache_status_for() {
+    [[ $1 == NO_DATA ]] && { printf NO_DATA; return; }
+    cache_status "$1"
+}
+
+worst_status() {
+    local a=$1 b=$2
+    [[ $a == FAIL || $b == FAIL ]] && { printf FAIL; return; }
+    [[ $a == WARN || $b == WARN ]] && { printf WARN; return; }
+    printf PASS
+}
+
+status_code() {
+    case $1 in PASS) return 0 ;; WARN) return 1 ;; FAIL) return 2 ;; *) return 3 ;; esac
+}
+
+run_self_test() {
+    local n=0 failed=0 got
+    check() {
+        n=$((n + 1))
+        if [[ $1 == "$2" ]]; then printf 'PASS %d\n' "$n"
+        else printf 'FAIL %d: expected %s got %s\n' "$n" "$2" "$1"; failed=1
+        fi
+    }
+    check "$(input_status 2999999)" PASS
+    check "$(input_status 3000000)" WARN
+    check "$(input_status 4799999)" WARN
+    check "$(input_status 4800000)" FAIL
+    check "$(worst_status PASS PASS)" PASS
+    check "$(worst_status WARN PASS)" WARN
+    check "$(worst_status PASS FAIL)" FAIL
+    check "$(status_code ERROR >/dev/null 2>&1; printf '%s' "$?")" 3
+    check "$(cache_status 97.6)" PASS
+    check "$(cache_status 97.5)" PASS
+    check "$(cache_status 97.499)" WARN
+    check "$(cache_status 97.0)" WARN
+    check "$(cache_status 96.999)" FAIL
+    check "$(hit_rate 0 0)" NO_DATA
+    check "$(cache_status_for NO_DATA)" NO_DATA
+    (( failed == 0 ))
+}
+
+for arg in "$@"; do
+    case $arg in
+        --json) json=1 ;;
+        --self-test) self_test=1 ;;
+        *) usage ;;
+    esac
+done
+
+if (( self_test )); then run_self_test; exit $?; fi
+
+error() { printf 'alibaba-cost-check: %s\n' "$1" >&2; exit 3; }
+command -v sqlite3 >/dev/null 2>&1 || error 'sqlite3 is unavailable'
+[[ -r $DB ]] || error "database is missing or unreadable: $DB"
+
+day=$(TZ=Europe/Moscow date +%F) || error 'cannot determine local day'
+start=$(TZ=Europe/Moscow date -d "$day 00:00:00" +%s) || error 'cannot determine day start'
+now=$(date +%s) || error 'cannot determine current time'
+start_ms=$((start * 1000))
+now_ms=$((now * 1000))
+sql="SELECT COALESCE(SUM(json_extract(m.data,'$.tokens.input')),0), COALESCE(SUM(json_extract(m.data,'$.tokens.cache.read')),0) FROM session_message m JOIN session_v2 s ON s.id=m.session_id WHERE json_extract(s.model,'$.providerID')='alibaba-token-plan' AND m.type='assistant' AND m.time_created >= $start_ms AND m.time_created <= $now_ms;"
+if ! values=$(sqlite3 -readonly -noheader -separator ' ' "$DB" "$sql"); then
+    error 'SQLite read failed'
+fi
+read -r input cache_read <<<"$values"
+[[ $input =~ ^[0-9]+$ && $cache_read =~ ^[0-9]+$ ]] || error 'unexpected SQLite result'
+
+hit=$(hit_rate "$input" "$cache_read")
+cs=$(cache_status_for "$hit")
+is=$(input_status "$input")
+if [[ $cs == NO_DATA ]]; then verdict=$is; else verdict=$(worst_status "$is" "$cs"); fi
+
+if (( json )); then
+    printf '{"day":"%s","input":%s,"cache_read":%s,"hit":"%s","verdict":"%s","input_status":"%s","cache_status":"%s"}\n' \
+        "$day" "$input" "$cache_read" "$hit" "$verdict" "$is" "$cs"
+else
+    printf 'COST day=%s input=%s cache_read=%s hit=%s verdict=%s input_status=%s cache_status=%s\n' \
+        "$day" "$input" "$cache_read" "$hit" "$verdict" "$is" "$cs"
+fi
+status_code "$verdict"

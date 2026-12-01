@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -u
+exec /root/workspaces/tools/bin/alibaba-cost-check --self-test
