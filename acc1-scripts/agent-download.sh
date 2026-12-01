@@ -65,7 +65,7 @@ if [[ -n "$OUTPUT_PATH" && -n "$OUTPUT_DIR" ]]; then
 fi
 
 is_gdrive() {
-    [[ "$1" =~ drive\.google\.com|docs\.google\.com|sheets\.google\.com|slides\.google\.com|googleapis\.com ]]
+    [[ "$1" =~ ^https?://((drive|docs|sheets|slides)\.google\.com|([[:alnum:]-]+\.)*googleapis\.com)([/:?#]|$) ]]
 }
 
 is_raw_gdrive_id() {
@@ -81,24 +81,65 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     exit 0
 fi
 
+if [[ "$INPUT" =~ ^https?://io\.b244\.ru/ && ! "$INPUT" =~ ^https?://io\.b244\.ru/files/ ]]; then
+    echo "agent-download: io.b244.ru serves files only under /files/; pass the b244.ru/<code> link instead" >&2
+    exit 2
+fi
+
 resolve_url() {
     local url="$1"
     AGENT_DOWNLOAD_INTERNAL=1 curl -sI -o /dev/null -w '%{url_effective}' -L --max-time 10 "$url" 2>/dev/null || true
 }
 
 run_gdrive() {
+    local output line tmp_dir="" paths=()
     if [[ -n "$OUTPUT_PATH" ]]; then
-        local tmp_dir
         tmp_dir="$(mktemp -d /tmp/agent-download-gdrive-XXXXXX)"
-        mapfile -t paths < <(bash "$GDRIVE" --output-dir "$tmp_dir" "$INPUT")
-        [[ "${#paths[@]}" -gt 0 ]] || { echo "ERROR: Google Drive download produced no path" >&2; exit 1; }
+        output=$(bash "$GDRIVE" --output-dir "$tmp_dir" "$INPUT") || {
+            echo "ERROR: Google Drive download failed" >&2
+            rm -rf "$tmp_dir"
+            exit 1
+        }
+        while IFS= read -r line; do
+            if [[ -f "$line" ]]; then
+                paths+=("$line")
+            else
+                echo "$line" >&2
+            fi
+        done <<< "$output"
+        if [[ "${#paths[@]}" -ne 1 ]]; then
+            echo "ERROR: --output requires exactly one downloaded file" >&2
+            rm -rf "$tmp_dir"
+            exit 1
+        fi
         mkdir -p "$(dirname "$OUTPUT_PATH")"
         cp "${paths[0]}" "$OUTPUT_PATH"
+        rm -rf "$tmp_dir"
         printf '%s\n' "$OUTPUT_PATH"
     elif [[ -n "$OUTPUT_DIR" ]]; then
-        bash "$GDRIVE" --output-dir "$OUTPUT_DIR" "$INPUT"
+        output=$(bash "$GDRIVE" --output-dir "$OUTPUT_DIR" "$INPUT") || {
+            echo "ERROR: Google Drive download failed" >&2
+            exit 1
+        }
+        while IFS= read -r line; do
+            if [[ -f "$line" ]]; then
+                printf '%s\n' "$line"
+            else
+                echo "$line" >&2
+            fi
+        done <<< "$output"
     else
-        bash "$GDRIVE" "$INPUT"
+        output=$(bash "$GDRIVE" "$INPUT") || {
+            echo "ERROR: Google Drive download failed" >&2
+            exit 1
+        }
+        while IFS= read -r line; do
+            if [[ -f "$line" ]]; then
+                printf '%s\n' "$line"
+            else
+                echo "$line" >&2
+            fi
+        done <<< "$output"
     fi
 }
 
