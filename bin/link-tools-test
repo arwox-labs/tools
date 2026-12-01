@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -u
+
+stage=$(mktemp -d /tmp/link-tools-test-XXXXXX) || exit 1
+trap 'rm -rf "$stage"' EXIT
+failures=0
+
+printf '012345678901234567890123456789' >"$stage/src.txt"
+link=$(share "$stage/src.txt" 2>/dev/null)
+if [[ ! "$link" =~ ^https://b244\.ru/ ]]; then
+    printf 'FAIL 1: share did not return an https://b244.ru/ link\n'
+    printf 'FAIL 2: unavailable because CHECK 1 setup failed\n'
+    printf 'FAIL 3: unavailable because link setup failed\n'
+    printf 'FAIL 4: unavailable because link setup failed\n'
+    exit 1
+fi
+
+mkdir -p "$stage/c1"
+bash /root/workspaces/tools/acc1-scripts/b244-fetch.sh "$link" --output-dir "$stage/c1" >"$stage/o1" 2>"$stage/e1"
+rc=$?
+downloaded=
+while IFS= read -r candidate; do
+    downloaded=$candidate
+done < <(find "$stage/c1" -type f -print)
+if [[ $rc -eq 0 ]] && ! grep -q BLOCKED "$stage/e1" && [[ -n "$downloaded" ]] && cmp -s "$stage/src.txt" "$downloaded"; then
+    printf 'PASS 1\n'
+else
+    failures=$((failures + 1))
+    blocked=no
+    match=no
+    grep -q BLOCKED "$stage/e1" && blocked=yes
+    [[ -n "$downloaded" ]] && cmp -s "$stage/src.txt" "$downloaded" && match=yes
+    printf 'FAIL 1: fetch rc=%s, stderr BLOCKED=%s, downloaded bytes match=%s\n' \
+        "$rc" "$blocked" "$match"
+fi
+
+bash /root/workspaces/tools/acc1-scripts/b244-fetch.sh "$link" >"$stage/o2" 2>/dev/null
+rc=$?
+last=$(tail -1 "$stage/o2")
+if [[ $rc -eq 0 ]] && ! grep -qP '\x00' "$stage/o2" && [[ $(wc -c <"$stage/o2") -lt 4096 ]] && [[ -f "$last" ]]; then
+    printf 'PASS 2\n'
+else
+    failures=$((failures + 1))
+    exists=no
+    [[ -f "$last" ]] && exists=yes
+    printf 'FAIL 2: rc=%s, stdout bytes=%s, final line is existing file=%s\n' \
+        "$rc" "$(wc -c <"$stage/o2")" "$exists"
+fi
+
+redirect=$(/usr/bin/curl -sI -o /dev/null -w '%{redirect_url}' "$link")
+basename=${redirect##*/}
+input="https://io.b244.ru/files/$basename"
+mkdir -p "$stage/c3"
+bash /root/workspaces/tools/acc1-scripts/agent-download.sh --output-dir "$stage/c3" "$input" >"$stage/o3" 2>"$stage/e3"
+rc=$?
+lines=$(wc -l <"$stage/o3")
+path=$(tail -1 "$stage/o3")
+if [[ $rc -eq 0 ]] && [[ $lines -eq 1 ]] && [[ -f "$path" ]]; then
+    printf 'PASS 3\n'
+else
+    failures=$((failures + 1))
+    exists=no
+    [[ -f "$path" ]] && exists=yes
+    printf 'FAIL 3: rc=%s, stdout lines=%s, stdout names existing file=%s\n' \
+        "$rc" "$lines" "$exists"
+fi
+
+input="b244://$basename"
+mkdir -p "$stage/c4"
+bash /root/workspaces/tools/acc1-scripts/agent-download.sh --output-dir "$stage/c4" "$input" >"$stage/o4" 2>"$stage/e4"
+rc=$?
+lines=$(wc -l <"$stage/o4")
+path=$(tail -1 "$stage/o4")
+if [[ $rc -eq 0 ]] && [[ $lines -eq 1 ]] && [[ -f "$path" ]]; then
+    printf 'PASS 4\n'
+else
+    failures=$((failures + 1))
+    exists=no
+    [[ -f "$path" ]] && exists=yes
+    printf 'FAIL 4: rc=%s, stdout lines=%s, stdout names existing file=%s\n' \
+        "$rc" "$lines" "$exists"
+fi
+
+[[ $failures -eq 0 ]]
+

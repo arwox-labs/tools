@@ -8,12 +8,13 @@ candidate=$(realpath -m -- "$file")
 [[ $file =~ /secrets/|/\.env|\.env$|\.env\.|\.secrets|id_rsa|id_ed25519|\.pem$|\.key$|/\.ssh/|auth\.json$|credentials|/\.codex/|/\.claude/ || $candidate =~ /secrets/|/\.env|\.env$|\.env\.|\.secrets|id_rsa|id_ed25519|\.pem$|\.key$|/\.ssh/|auth\.json$|credentials|/\.codex/|/\.claude/ ]] && { echo 'share: секреты не публикуются' >&2; exit 5; }
 [[ -f $file && -r $file ]] || { echo "share: нет файла: $file" >&2; exit 2; }
 file=$(realpath "$file")
-name="$(date +%Y%m%d-%H%M%S)-$(basename "$file")"
-public="https://io.b244.ru/files/$name"
+name="$(date +%Y%m%d-%H%M%S%N)-$(basename "$file" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/-/g')"
+enc=$(printf '%s' "$name" | jq -sRr @uri)
+public="https://io.b244.ru/files/$enc"
 command -v docker >/dev/null 2>&1 || { echo 'share: docker unavailable' >&2; exit 4; }
 case $file in
   *.html) ct='text/html' ;; *.md|*.txt|*.log|*.csv) ct='text/plain' ;;
-  *.json) ct=application/json ;; *) ct=$(file --mime-type -b "$file") ;;
+  *.json) ct=application/json ;; *) ct=$(file --mime-type -b -- "$file" 2>/dev/null) || ct=application/octet-stream ;;
 esac
 # mc pipe splits --attr on ';': the attribute value must carry no parameters.
 ct=${ct%%;*}
@@ -36,11 +37,12 @@ keyfile=${SHARE_KUTT_KEY_FILE:-/root/workspaces/system/services/short-links/secr
 if [[ ! -s $keyfile ]]; then
   echo "share: kutt key file missing: $keyfile" >&2; echo "fallback: $public" >&2; exit 3
 fi
-printf 'X-API-Key: %s\n' "$(cat "$keyfile")" >"$hdr"
+key=$(cat "$keyfile") || key=
+[[ -n $key ]] || { echo 'share: cannot read kutt key' >&2; echo "fallback: $public" >&2; exit 3; }
+printf 'X-API-Key: %s\n' "$key" >"$hdr"
 alphabet=abcdefghkmnpqrstuvwxyzABCDEFGHKLMNPQRSTUVWXYZ23456789
 reserved='|login|signup|logout|settings|stats|report|banned|terms|privacy|api|url-password|url-info|confirm-email|subscriptions|reset-password|verify-email|'
-len=$(cat /root/workspaces/tools/.kutt-link-counter 2>/dev/null || echo 3)
-[[ $len =~ ^[0-9]+$ && $len -ge 3 ]] || len=3
+len=3
 last='request failed'
 for ((try=1; try<=100; try++)); do
   slug=; for ((n=0; n<len; n++)); do slug+=${alphabet:RANDOM%${#alphabet}:1}; done
@@ -48,9 +50,12 @@ for ((try=1; try<=100; try++)); do
   jq -n --arg target "$public" --arg customurl "$slug" --arg expire_in "${SHARE_EXPIRE:-30 days}" \
     '{target:$target,domain:"b244.ru",customurl:$customurl,expire_in:$expire_in}' >"$payload"
   if response=$(curl -s -m 20 -w '\n%{http_code}' -X POST http://localhost:3000/api/v2/links -H @"$hdr" -H 'Content-Type: application/json' -d @"$payload"); then
-    last=${response##*$'\n'}; link=$(jq -r '.link // empty' <<<"${response%$'\n'*}")
-    [[ $last =~ ^2[0-9][0-9]$ && -n $link ]] && { printf '%s\n' "$link"; exit 0; }
+    last=${response##*$'\n'}
+    if [[ $last =~ ^2[0-9][0-9]$ ]]; then
+      link=$(jq -r '.link // empty' <<<"${response%$'\n'*}")
+      [[ -n $link ]] && { printf '%s\n' "$link"; exit 0; }
+    fi
   fi
-  if (( try % 50 == 0 )); then len=$((len+1)); printf '%s\n' "$len" >/root/workspaces/tools/.kutt-link-counter; fi
+  if (( try % 50 == 0 )); then len=$((len+1)); fi
 done
 echo "share: kutt $last" >&2; echo "fallback: $public" >&2; exit 3

@@ -3,7 +3,8 @@ set -u
 
 PATH="$(cd -- "$(dirname -- "$0")" && pwd):$PATH"
 f="/tmp/share-test-$$.html"; e="/tmp/share-test-$$.err"; all="/tmp/share-test-$$.all"
-trap 'rm -f "$f" "$e" "$all"' EXIT
+f4="/tmp/share-test-$$ with space.txt"; f5="/tmp/share-test-$$ Скриншот 13.20.01.png"
+trap 'rm -f "$f" "$e" "$all" "$f4" "$f5"' EXIT
 printf '<h1>share-test</h1>\n' >"$f"
 ok=0
 
@@ -28,4 +29,27 @@ if [[ $rc == 2 && -z $out ]]; then echo 'PASS 2'; ((ok++)); else echo "FAIL 2: e
 out=$(SHARE_KUTT_KEY_FILE=/nonexistent share "$f" 2>"$e"); rc=$?; cat "$e" >>"$all"
 if [[ $rc == 3 && -z $out && $(<"$e") == *'fallback: https://io.b244.ru/files/'* ]]; then echo 'PASS 3'; ((ok++)); else echo "FAIL 3: exit $rc"; fi
 
-[[ $ok == 3 ]]
+check_space_file() {
+  local n=$1 file=$2 out rc h code url download_code download_size key sk leak
+  out=$(share "$file" 2>"$e"); rc=$?; cat "$e" >>"$all"; printf '%s' "$out" >>"$all"
+  if [[ $rc != 0 ]]; then echo "FAIL $n: exit $rc"; return; fi
+  if [[ ! $out =~ ^https://b244\.ru/[A-Za-z0-9]+$ || $(wc -l <<<"$out") != 1 ]]; then echo "FAIL $n: stdout"; return; fi
+  h=$(/usr/bin/curl -sI -o /dev/null -w '%{http_code} %{redirect_url}' "$out")
+  code=${h%% *}; url=${h#* }
+  h=$(/usr/bin/curl -s -o /dev/null -w "%{http_code} %{size_download}" "$url")
+  download_code=${h%% *}; download_size=${h#* }
+  key=$(cat "${SHARE_KUTT_KEY_FILE:-/root/workspaces/system/services/short-links/secret}" 2>/dev/null || true)
+  sk=$(docker exec minio sh -c 'printf %s "${MINIO_ROOT_PASSWORD:-}"' 2>/dev/null || true)
+  leak=0; [[ -n $key ]] && grep -Fq -- "$key" "$all" && leak=1
+  [[ -n $sk ]] && grep -Fq -- "$sk" "$all" && leak=1
+  if [[ $code =~ ^30[1278]$ && $url == https://io.b244.ru/files/* && $download_code == 200 && $download_size == $(stat -c %s "$file") && $leak == 0 ]]; then
+    echo "PASS $n"; ((ok++))
+  else echo "FAIL $n: link check"; fi
+}
+
+printf '12345678901234567890' >"$f4"
+check_space_file 4 "$f4"
+printf '12345678901234567890' >"$f5"
+check_space_file 5 "$f5"
+
+[[ $ok == 5 ]]

@@ -47,26 +47,19 @@ if [[ "$INPUT" == b244://* ]]; then
 elif [[ "$INPUT" == https://io.b244.ru/files/* ]]; then
     # Direct io.b244.ru URL
     FILENAME="${INPUT#https://io.b244.ru/files/}"
+    FILENAME=$(printf '%s' "$FILENAME" | sed -e 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g' | xargs -0 printf '%b')
     FETCH_VIA="mc"
 
 elif [[ "$INPUT" == https://b244.ru/* ]] || [[ "$INPUT" == http://b244.ru/* ]]; then
     # Short URL — follow redirect to get the real filename
-    REDIRECT_URL=$(curl -sL --max-time 10 -o /dev/null -w "%{url_effective}" "$INPUT" 2>/dev/null || true)
+    REDIRECT_URL=$(AGENT_DOWNLOAD_INTERNAL=1 curl -gfsSIL --max-time 10 -o /dev/null -w '%{url_effective}' -- "$INPUT" 2>/dev/null) || REDIRECT_URL=""
     if [[ "$REDIRECT_URL" == https://io.b244.ru/files/* ]]; then
         FILENAME="${REDIRECT_URL#https://io.b244.ru/files/}"
+        FILENAME=$(printf '%s' "$FILENAME" | sed -e 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g' | xargs -0 printf '%b')
         FETCH_VIA="mc"
     else
-        # Non-MinIO short-link target (e.g. Google Drive) — delegate to
-        # agent-download.sh instead of refusing. # ponytail: whole-URL delegation;
-        # agent-download.sh splits b244/gdrive internally.
-        echo "BLOCKED: protected download source detected. Use: bash /root/workspaces/tools/acc1-scripts/agent-download.sh --output-dir <dir> '<url-or-id>'" >&2
-        if [[ -n "$OUTPUT_PATH" ]]; then
-            exec bash /root/workspaces/tools/acc1-scripts/agent-download.sh --output "$OUTPUT_PATH" "$INPUT"
-        elif [[ -n "$OUTPUT_DIR" ]]; then
-            exec bash /root/workspaces/tools/acc1-scripts/agent-download.sh --output-dir "$OUTPUT_DIR" "$INPUT"
-        else
-            exec bash /root/workspaces/tools/acc1-scripts/agent-download.sh "$INPUT"
-        fi
+        echo "b244-fetch: short link does not point to b244 storage; use agent-download.sh <url>" >&2
+        exit 1
     fi
 
 else
@@ -189,17 +182,23 @@ else
 fi
 
 # --- Output ---
-echo "╔══════════════════════════════════════════════════════════════╗"
-echo "║  b244-fetch summary"
-echo "╠══════════════════════════════════════════════════════════════╣"
-echo "  Source  : ${INPUT}"
-if [[ -n "${FILENAME:-}" ]]; then
-    echo "  File    : ${FILENAME}"
-    echo "  URL     : ${PUBLIC_URL_BASE}/${FILENAME}"
+SUMMARY_FD=1
+if [[ -n "$OUTPUT_PATH" || -n "$OUTPUT_DIR" || ( "$MIME_TYPE" != text/* && "$MIME_TYPE" != application/json && "$EXT" != json && "$EXT" != html && "$EXT" != htm ) ]]; then
+    SUMMARY_FD=2
 fi
-echo "${SUMMARY_LINES}"
-echo "╚══════════════════════════════════════════════════════════════╝"
-echo ""
+{
+    echo "╔══════════════════════════════════════════════════════════════╗"
+    echo "║  b244-fetch summary"
+    echo "╠══════════════════════════════════════════════════════════════╣"
+    echo "  Source  : ${INPUT}"
+    if [[ -n "${FILENAME:-}" ]]; then
+        echo "  File    : ${FILENAME}"
+        echo "  URL     : ${PUBLIC_URL_BASE}/${FILENAME}"
+    fi
+    echo "${SUMMARY_LINES}"
+    echo "╚══════════════════════════════════════════════════════════════╝"
+    echo ""
+} >&$SUMMARY_FD
 if [[ -n "$OUTPUT_PATH" ]]; then
     mkdir -p "$(dirname "$OUTPUT_PATH")"
     cp "$TMPFILE" "$OUTPUT_PATH"
@@ -213,6 +212,21 @@ elif [[ -n "$OUTPUT_DIR" ]]; then
     exit 0
 fi
 
+if [[ "$MIME_TYPE" != text/* && "$MIME_TYPE" != application/json && "$EXT" != json && "$EXT" != html && "$EXT" != htm ]]; then
+    OUTPUT_DIR="${CLAUDE_DOWNLOAD_DIR:-/tmp/claude-gdrive}"
+    mkdir -p "$OUTPUT_DIR"
+    DEST="$OUTPUT_DIR/${FILENAME:-$(basename "$INPUT")}" 
+    cp "$TMPFILE" "$DEST"
+    echo "$DEST"
+    exit 0
+fi
+
 echo "─── CONTENT ────────────────────────────────────────────────────"
 echo ""
 cat "$RAW_TEXT_FILE"
+echo ""
+OUTPUT_DIR="${CLAUDE_DOWNLOAD_DIR:-/tmp/claude-gdrive}"
+mkdir -p "$OUTPUT_DIR"
+DEST="$OUTPUT_DIR/${FILENAME:-$(basename "$INPUT")}" 
+cp "$TMPFILE" "$DEST"
+echo "$DEST"
