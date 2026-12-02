@@ -12,6 +12,10 @@ import subprocess
 import sys
 import urllib.request
 
+if "-h" in sys.argv or "--help" in sys.argv:
+    print("usage: npm-cert-restore [<certificate-id>]")
+    raise SystemExit(0)
+
 DB = "/root/workspaces/system/services/proxy-manager/data/database.sqlite"
 BASE = "http://172.17.0.1:81"
 ENV = "/root/workspaces/secrets/system/services/npm.env"

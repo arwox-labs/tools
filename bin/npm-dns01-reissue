@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "${1-}" in -h|--help) echo "usage: npm-dns01-reissue <certificate-id|domain> [--dry-run]"; exit 0;; esac
 
 api='http://127.0.0.1:81/api'
 env_file='/root/workspaces/secrets/system/services/npm.env'

@@ -4,6 +4,8 @@
 # Повторные запуски безопасны: если сертификат уже есть, работа не повторяется.
 set -uo pipefail
 
+case "${1-}" in -h|--help) echo "usage: npm-panel-cert-retry (DEPRECATED 2026-12-02: npm.b244.ru уже имеет сертификат Let's Encrypt, задача выпуска закрыта)"; exit 0;; esac
+
 NPM_ENV_FILE=${NPM_ENV_FILE:-/root/workspaces/secrets/system/services/npm.env}
 API=http://127.0.0.1:81/api
 HOST_ID=${HOST_ID:-45}

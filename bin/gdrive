@@ -90,6 +90,9 @@ def call(tool: str, args: dict, sid: str) -> dict:
 
 
 def main() -> None:
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print("usage: gdrive {list [N] | search <query> [N] | meta <fileId> | download <fileId> [dir] | trash <fileId> | call <tool> '<json>'}")
+        raise SystemExit(0)
     if len(sys.argv) < 2:
         print(__doc__)
         return

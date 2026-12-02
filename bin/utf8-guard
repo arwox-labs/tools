@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -u
+case "${1-}" in -h|--help) echo "usage: utf8-guard [--staged] [--fix] <file...>"; exit 0;; esac
 
 usage() { printf 'Usage: utf8-guard [--staged] [--fix] <file...>\n'; }
 staged=0

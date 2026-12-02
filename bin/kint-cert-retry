@@ -3,6 +3,7 @@
 # Порядок: снять Force SSL (проверка LE идёт по http) -> выпуск через NPM -> привязать сертификат -> вернуть Force SSL.
 # Значения секретов не печатаются. Запускается по расписанию.
 set -uo pipefail
+case "${1-}" in -h|--help) echo "usage: kint-cert-retry (DEPRECATED 2026-12-02: HTTP-01 не работает; выпуск — npm-issue-cert или npm-dns01-reissue)"; exit 0;; esac
 
 API=/root/workspaces/tools/bin/npm-api
 HOST_ID=41

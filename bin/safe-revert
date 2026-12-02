@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -u
 set -o pipefail
+case "${1-}" in -h|--help) echo "usage: safe-revert <repo-path> <merge-sha>"; exit 0;; esac
 
 refuse() { printf 'safe-revert: отказ: %s\n' "$1" >&2; exit 2; }
 [[ $# == 2 ]] || refuse 'ожидаются <repo-path> <merge-sha>'

@@ -3,6 +3,7 @@
 # Credentials are read from the secrets file at runtime; values are NEVER printed.
 # Usage: npm-api keys | token-probe | certs | issue-le <domain> | attach-cert <host_id> <cert_id>
 set -uo pipefail
+case "${1-}" in -h|--help) echo "usage: npm-api {keys | token-probe | certs | issue-le <domain> | attach-cert <host_id> <cert_id> | ssl-force <host_id> <0|1> | hsts-off <host_id> | detach-cert <host_id>}"; exit 0;; esac
 
 ENV_FILE=${NPM_ENV_FILE:-/root/workspaces/secrets/system/services/npm.env}
 BASE=${NPM_BASE:-http://172.17.0.1:81}

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -u
 
+case "${1-}" in -h|--help) echo "usage: alibaba-cost-check [--self-test] [--json]"; exit 0;; esac
+
 DB=/root/.local/share/opencode/opencode.db
 json=0
 self_test=0

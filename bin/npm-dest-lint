@@ -3,6 +3,7 @@
 # (forward_host and the proxy_pass/grpc_pass/set $server hosts of advanced_config).
 # Read-only: opens the sqlite database with -readonly.
 set -uo pipefail
+case "${1-}" in -h|--help) echo "usage: npm-dest-lint [--quiet]"; exit 0;; esac
 
 NPM_DB="${NPM_DB:-/root/workspaces/system/services/proxy-manager/data/database.sqlite}"
 quiet=0

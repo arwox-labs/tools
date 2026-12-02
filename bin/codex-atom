@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+case "${1-}" in -h|--help) echo "usage: codex-atom <atom-file> [--project DIR] [--model M] [--read-only] [--dry-run]"; exit 0;; esac
+
 usage() {
     printf '%s\n' \
         'usage: codex-atom <atom-file> [--project DIR] [--model M] [--read-only] [--dry-run]' \

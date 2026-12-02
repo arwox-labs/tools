@@ -3,6 +3,7 @@
 # Запускает tcpdump, делает РОВНО ОДИН запрос сертификата и показывает,
 # приходили ли входящие SYN на 80 с чужих адресов. Больше одной попытки не делает.
 set -uo pipefail
+case "${1-}" in -h|--help) echo "usage: le-connectivity-probe (DEPRECATED 2026-12-02: диагноз закрыт, повторная диагностика запрещена законом о сертификатах)"; exit 0;; esac
 
 LOG=/root/workspaces/tools/state/le-probe.log
 CAP=/root/workspaces/tools/state/le-probe.pcap
