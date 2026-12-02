@@ -1,0 +1,1 @@
+Атом выполнен: в конец [.gitignore](/root/workspaces/projects/.gitignore) добавлен точный блок. Все три проверки прошли: нужный runtime-файл игнорируется, `git status --porcelain` показывает только ` M .gitignore`.
