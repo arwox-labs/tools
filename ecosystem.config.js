@@ -1303,7 +1303,7 @@ module.exports = {
       // kint-b24-demo — демо КИНТ↔Б24 (список заявок, карточка, PDF счёта), basic-auth fail-closed.
       // Владелец 24.11.2026: перенести голый php -S (pid 3455198) под pm2, чтобы воскресал после ребута.
       // Секреты не в коде: DEMO_AUTH_* загружаются из secrets/projects/kint-b24/demo.env (CONFIGURATION.md:14).
-      // Роутер demo/router.php ставит Basic-Auth-гейт на весь docroot, включая статику
+      // Docroot и роутер берутся из releases/current/demo; роутер ставит Basic-Auth-гейт на весь docroot
       // (план: kint-b24/docs/reviews/2026-11-25-kint-b244-domain-architecture.md).
       name: 'kint-b24-demo',
       time: true,
@@ -1311,7 +1311,7 @@ module.exports = {
       script: '/usr/bin/php',
       // Слушаем только docker0 (172.17.0.1): NPM-мост kint-upstream ходит сюда через
       // host.docker.internal, а внешний интерфейс порт 8080 больше не принимает.
-      args: ['-S', '172.17.0.1:8080', '-t', '/root/workspaces/projects/clients/sanatory-avto/kint-b24/demo', '/root/workspaces/projects/clients/sanatory-avto/kint-b24/demo/router.php'],
+      args: ['-S', '172.17.0.1:8080', '-t', '/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/releases/current/demo', '/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/releases/current/demo/router.php'],
       cwd: '/root/workspaces/projects/clients/sanatory-avto/kint-b24',
       interpreter: 'none',
       exec_mode: 'fork_mode',
@@ -1327,6 +1327,32 @@ module.exports = {
       env: { ...kintDemoEnv, PHP_CLI_SERVER_WORKERS: '2', SYNC_FROM_DATE: '2026-11-26' },
       error_file: '/root/.pm2/logs/kint-b24-demo-error.log',
       out_file: '/root/.pm2/logs/kint-b24-demo-out.log'
+    },
+    {
+      name: 'kint-b24-dev',
+      time: true,
+      merge_logs: true,
+      script: '/usr/bin/php',
+      args: ['-S', '172.17.0.1:8090', '-t', '/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/dev/demo', '/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/dev/demo/router.php'],
+      cwd: '/root/workspaces/projects/clients/sanatory-avto/kint-b24',
+      interpreter: 'none',
+      exec_mode: 'fork_mode',
+      instances: 1,
+      autorestart: true,
+      error_file: '/root/.pm2/logs/kint-b24-dev-error.log',
+      out_file: '/root/.pm2/logs/kint-b24-dev-out.log'
+    },
+    {
+      name: 'kint-b24-dev-sync',
+      time: true,
+      merge_logs: true,
+      script: '/root/workspaces/projects/clients/sanatory-avto/kint-b24/bin/promote-dev.sh',
+      cron_restart: '*/2 * * * *',
+      autorestart: false,
+      interpreter: 'bash',
+      cwd: '/root/workspaces/projects/clients/sanatory-avto/kint-b24',
+      error_file: '/root/.pm2/logs/kint-b24-dev-sync-error.log',
+      out_file: '/root/.pm2/logs/kint-b24-dev-sync-out.log'
     },
     {
       // kint-b24-sync — фоновый цикл синхронизации КИНТ→Б24 с активными часами.

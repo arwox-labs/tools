@@ -8,6 +8,7 @@ export ECO
 node <<'NODE'
 const cp = require('child_process');
 const path = require('path');
+const fs = require('fs');
 
 const ecoPath = process.env.ECO || '/root/workspaces/tools/ecosystem.config.js';
 let declared = [];
@@ -40,6 +41,8 @@ for (const p of live) {
   const pid = Number(p && p.pid || 0);
 
   if (!byName.has(name)) { console.log(`UNDECLARED ${name}`); issues++; }
+  if (!fs.existsSync(liveExecPath)) { console.log(`NO-SCRIPT ${name}`); issues++; }
+  if (!fs.existsSync(liveCwd)) { console.log(`NO-CWD ${name}`); issues++; }
   if (status === 'online' && (!pid || pid <= 0)) { console.log(`PHANTOM ${name}`); issues++; }
 
   const decl = byName.get(name);
