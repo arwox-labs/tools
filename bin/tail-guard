@@ -7,7 +7,7 @@ const detectorUrl = new URL("../opencode-plugins/no-tails/detect.js", import.met
 const { classify } = await import(pathToFileURL(detectorUrl.pathname))
 
 function usage() {
-  process.stderr.write("Usage: tail-guard <file|-> | tail-guard --corpus <dir>\n")
+  process.stdout.write("usage: tail-guard <file|-> | tail-guard --corpus <dir>\n")
 }
 
 function readInput(file) {
@@ -15,6 +15,10 @@ function readInput(file) {
 }
 
 const args = process.argv.slice(2)
+if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+  usage()
+  process.exit(0)
+}
 if (args.length === 2 && args[0] === "--corpus") {
   try {
     const directory = args[1]
