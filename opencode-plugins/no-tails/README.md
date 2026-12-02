@@ -7,7 +7,8 @@ Canonical, versioned source of the tail detector used by the OpenCode plugin and
   a list under a checkpoint, headings «не доделано / что осталось / next steps», and direct phrases
   («не успел», «не доделал», «оставлено на следующий ход», «Остаток:», «не буду делать», «продолжу позже»).
   Everything else suspicious is `note` (printed, does not block).
-- `index.js` — the OpenCode plugin body (context law injection + `session.idle` correction).
+- `index.js` — the OpenCode plugin body (context law injection + correction on `session.execution.succeeded`
+  and `session.execution.failed`; the V1 event `session.idle` is no longer published by OpenCode 2.4.x).
 - `detect.test.js` — `node --test` suite, includes the real-session corpus as regression (BLOCK set is exactly
   the two sessions with genuine tails; no false positives).
 
