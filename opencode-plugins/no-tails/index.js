@@ -48,7 +48,7 @@ async function dirtReason(dir) {
 }
 
 function eventSession(ev) {
-  return ev.sessionID ?? ev.properties?.sessionID
+  return ev.data?.sessionID ?? ev.sessionID ?? ev.properties?.sessionID
 }
 
 export async function setup(ctx) {
@@ -58,27 +58,29 @@ export async function setup(ctx) {
 
   const controller = new AbortController()
   void (async () => {
-    for await (const ev of ctx.event.subscribe({ types: ["session.idle"], signal: controller.signal })) {
-      const sessionID = eventSession(ev)
-      if (!sessionID) continue
+    for await (const ev of ctx.event.subscribe({ types: ["session.execution.succeeded", "session.execution.failed"], signal: controller.signal })) {
+      try {
+        const sessionID = eventSession(ev)
+        if (!sessionID) continue
 
-      const messages = await ctx.session.context({ sessionID })
-      const message = messages.filter((item) => item.info?.role === "assistant").at(-1)
-      const text = message?.parts?.filter((part) => part.type === "text").map((part) => part.text).join("") ?? ""
-      const tails = detectTails(text)
-      const atoms = await openAtoms(ctx, sessionID)
-      const dirt = await dirtReason(sessionDir(messages))
-      if (!tails.length && !atoms.length && !dirt) {
-        ctx.storage.set("tail-corrected/" + sessionID, 0)
-        continue
-      }
+        const messages = await ctx.session.context({ sessionID })
+        const message = messages.filter((item) => item.info?.role === "assistant").at(-1)
+        const text = message?.parts?.filter((part) => part.type === "text").map((part) => part.text).join("") ?? ""
+        const tails = detectTails(text)
+        const atoms = await openAtoms(ctx, sessionID)
+        const dirt = await dirtReason(sessionDir(messages))
+        if (!tails.length && !atoms.length && !dirt) {
+          await ctx.storage.set("tail-corrected/" + sessionID, 0)
+          continue
+        }
 
-      const key = "tail-corrected/" + sessionID
-      const count = Number(ctx.storage.get(key)) || 0
-      if (count >= MAX_CORRECTIONS) continue
-      ctx.storage.set(key, count + 1)
-      const head = tails.length ? `TAIL-LINES: ${tails.slice(0, 3).join(" | ")}. ` : ""
-      await ctx.session.prompt({ sessionID, text: dirt ? `${CORRECTION} ${head}${dirt}` : `${CORRECTION} ${head}` })
+        const key = "tail-corrected/" + sessionID
+        const count = Number(await ctx.storage.get(key)) || 0
+        if (count >= MAX_CORRECTIONS) continue
+        await ctx.storage.set(key, count + 1)
+        const head = tails.length ? `TAIL-LINES: ${tails.slice(0, 3).join(" | ")}. ` : ""
+        await ctx.session.prompt({ sessionID, text: dirt ? `${CORRECTION} ${head}${dirt}` : `${CORRECTION} ${head}` })
+      } catch {}
     }
   })()
 
