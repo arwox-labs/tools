@@ -1,0 +1,44 @@
+# Environment and secrets
+.env*
+secrets/
+
+# Python
+.venv*/
+venv/
+__pycache__/
+*.pyc
+
+# JavaScript and build output
+node_modules/
+dist/
+build/
+.next/
+coverage/
+
+# Logs, data, and database files
+*.log
+docker-data/
+*.ib_logfile*
+*.db
+*.db.bak*
+*.sql.gz
+*.sqlite*
+
+# Compiled libraries and archives
+*.so
+*.dylib
+*.zip
+*.tar.gz
+
+# Generated media
+output/*.mp4
+output/**/*.mp4
+output/*.mkv
+output/**/*.mkv
+output/*.png
+output/**/*.png
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/

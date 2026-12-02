@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+HELPER="$SCRIPT_DIR/git-init-safe"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+repo="$tmp/repo"
+mkdir "$repo"
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+"$HELPER" "$repo"
+[[ "$(git -C "$repo" branch --show-current)" == main ]] || fail 'branch is not main'
+"$HELPER" --check "$repo" >/dev/null || fail 'fresh baseline did not check'
+printf 'keep-before\n\n' > "$repo/.gitignore"
+"$HELPER" "$repo"
+grep -Fxq 'keep-before' "$repo/.gitignore" || fail 'outside content was lost'
+"$HELPER" "$repo"
+[[ "$(grep -Fxc '# >>> ARWOX baseline (managed by tools/bin/git-init-safe; do not edit inside)' "$repo/.gitignore")" == 1 ]] || fail 'start marker count wrong'
+"$HELPER" --check "$repo" >/dev/null || fail 'baseline check failed'
+
+printf '%s\n' '# >>> ARWOX baseline (managed by tools/bin/git-init-safe; do not edit inside)' > "$repo/.gitignore"
+set +e
+"$HELPER" "$repo" >/dev/null 2>&1
+status=$?
+set -e
+[[ $status == 3 ]] || fail "malformed marker exit was $status, expected 3"
+
+mkdir "$tmp/child"
+git -C "$tmp" init -b main >/dev/null
+set +e
+"$HELPER" "$tmp/child" >/dev/null 2>&1
+status=$?
+set -e
+[[ $status == 2 ]] || fail "nested target exit was $status, expected 2"
+
+clean_parent=$(mktemp -d)
+trap 'rm -rf -- "$tmp" "$clean_parent"' EXIT
+clean_repo="$clean_parent/clean-repo"
+mkdir "$clean_repo"
+git -C "$clean_repo" init -b main >/dev/null
+mkdir -p "$clean_repo/.git/info"
+printf '/.gitignore\n' >> "$clean_repo/.git/info/exclude"
+"$HELPER" "$clean_repo"
+"$HELPER" "$clean_repo"
+[[ -z "$(git -C "$clean_repo" status --porcelain)" ]] || fail 'status is not empty after repeated initialization'
+
+printf 'ALL TESTS PASSED\n'
