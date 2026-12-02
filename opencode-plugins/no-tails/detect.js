@@ -1,0 +1,61 @@
+const PARTIAL_RESULT = /(?:\d+\s+из\s+\d+\s+(?:пройдено|провалено)(?![\p{L}\p{N}_])|\bчастично\b|\bpartially\b)/iu
+const CHECKPOINT = /^\s*(?:#{1,6}\s*)?(?:\*\*)?Контрольная точка\s*:/iu
+const OWNER = /владел(?:ец|ьц\p{L}*)|\bowner\b/iu
+const CHECKPOINT_LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])/u
+const BLOCK_HEADING = /^\s*##\s+(?:Не доделано|Не сделано|Что осталось|Не закрыто|Next steps|TODO)(?![\p{L}\p{N}_])/iu
+const DIRECT_REMAINING = /не\s+успел(?![\p{L}\p{N}_])|не\s+доделал(?![\p{L}\p{N}_])|оставлено\s+на\s+следующий\s+ход|оставлю\s+на\s+следующий\s+ход|остаток\s*:|не\s+буду\s+делать|продолжу\s+позже/iu
+const DIRECT_EXTERNAL_CONTEXT = /в\s+этом\s+случае|лимит|блокировк|до\s+вашего\s+решения|чтобы\s+не\s+продлевать/iu
+const SUSPICIOUS = /остаток|осталось|оста[её]тся|позже|отложен\w*|в\s+работе|буду\s+делать|открытое\s+ограничение|не\s+закрыт\w*|не\s+доделан\w*|не\s+заверш[её]н\w*|продолжаю|запущено\s+в\s+фоне|next\s+steps|todo|частично|partially|контрольная\s+точка/iu
+
+function withoutCode(text) {
+  return text.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "")
+}
+
+function withoutQuoted(text) {
+  return text.replace(/«[^»]*»/g, "")
+}
+
+function nextNonblank(lines, index) {
+  for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+    if (lines[cursor].trim()) return lines[cursor]
+  }
+  return ""
+}
+
+export function classify(text) {
+  const lines = withoutCode(String(text)).split(/\r?\n/)
+  const block = []
+  const note = []
+  const blockedLines = new Set()
+  const notedLines = new Set()
+  const addBlock = (prefix, line) => {
+    const reason = `${prefix}: ${line.trim()}`
+    if (!block.includes(reason)) block.push(reason)
+    blockedLines.add(line)
+  }
+
+  for (const [index, line] of lines.entries()) {
+    if (/^\s*⚪/u.test(line) && /остаток|осталось|позже|проверяет\s+агент/iu.test(line)) addBlock("ACCEPT-RESIDUAL", line)
+    if (PARTIAL_RESULT.test(line)) addBlock("PARTIAL-RESULT", line)
+    if (BLOCK_HEADING.test(line)) addBlock("REMAINING-HEADING", line)
+    if (DIRECT_REMAINING.test(line) && !DIRECT_EXTERNAL_CONTEXT.test(line)) addBlock("DIRECT-REMAINING", line)
+    if (CHECKPOINT.test(line)) {
+      if (!OWNER.test(line)) addBlock("CHECKPOINT-OWNER", line)
+      if (CHECKPOINT_LIST_ITEM.test(nextNonblank(lines, index))) addBlock("CHECKPOINT-LIST", line)
+    }
+  }
+
+  for (const line of lines) {
+    const noteText = withoutQuoted(line)
+    if (!blockedLines.has(line) && SUSPICIOUS.test(noteText) && !(CHECKPOINT.test(noteText) && OWNER.test(noteText))) {
+      const reason = `NOTE: SUSPICIOUS: ${line.trim()}`
+      if (!notedLines.has(reason)) note.push(reason)
+      notedLines.add(reason)
+    }
+  }
+  return { block, note }
+}
+
+export function detectTails(text) {
+  return classify(text).block
+}

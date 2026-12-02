@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+import { readdirSync, readFileSync, statSync } from "node:fs"
+import { basename, join } from "node:path"
+import { pathToFileURL } from "node:url"
+
+const detectorUrl = new URL("../opencode-plugins/no-tails/detect.js", import.meta.url)
+const { classify } = await import(pathToFileURL(detectorUrl.pathname))
+
+function usage() {
+  process.stderr.write("Usage: tail-guard <file|-> | tail-guard --corpus <dir>\n")
+}
+
+function readInput(file) {
+  return file === "-" ? readFileSync(0, "utf8") : readFileSync(file, "utf8")
+}
+
+const args = process.argv.slice(2)
+if (args.length === 2 && args[0] === "--corpus") {
+  try {
+    const directory = args[1]
+    const files = readdirSync(directory).sort().filter((name) => statSync(join(directory, name)).isFile())
+    const flagged = []
+    let noteCount = 0
+    for (const name of files) {
+      const result = classify(readFileSync(join(directory, name), "utf8"))
+      noteCount += result.note.length
+      if (result.block.length) flagged.push({ name, reasons: result.block })
+    }
+    process.stdout.write(`flagged=${flagged.length}/${files.length}\n`)
+    process.stdout.write(`notes=${noteCount}\n`)
+    for (const item of flagged) {
+      process.stdout.write(`${item.name}\n`)
+      for (const reason of item.reasons) process.stdout.write(`  ${reason}\n`)
+    }
+  } catch (error) {
+    process.stderr.write(`tail-guard: ${error.message}\nflagged=0/0\n`)
+  }
+  process.exit(0)
+}
+
+if (args.length !== 1) {
+  usage()
+  process.exit(2)
+}
+
+try {
+  const { block: reasons, note } = classify(readInput(args[0]))
+  for (const reason of note) process.stdout.write(`${reason}\n`)
+  if (!reasons.length) process.exit(0)
+  for (const reason of reasons) process.stdout.write(`${reason}\n`)
+  process.exit(1)
+} catch (error) {
+  process.stderr.write(`tail-guard: ${basename(args[0])}: ${error.message}\n`)
+  process.exit(2)
+}
