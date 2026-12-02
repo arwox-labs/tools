@@ -18,6 +18,10 @@ def usage():
 
 
 def main(argv):
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print("usage: session-reader {list|show} [--limit N] [--json]")
+        raise SystemExit(0)
+
     if len(argv) < 2:
         return usage()
 

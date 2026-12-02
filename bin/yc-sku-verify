@@ -3,6 +3,7 @@
 # Daily: reads Moscow-date SKU report, computes 7-day average, projects a month.
 # If projection <= 200 -> closes dcfg-sctw with verbatim numbers; else appends a note. Idempotent.
 set -u
+case "${1-}" in -h|--help) echo "usage: yc-sku-verify [--date YYYY-MM-DD] [--json]"; exit 0;; esac
 
 ACC=${ACC:-dn2s45ih4vaq9nodg0sf}
 PROJ=${PROJ:-/root/workspaces/projects}

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+case "${1-}" in -h|--help) echo "usage: atom-run <atom-file> --project <dir>"; exit 0;; esac
+
 todo='?'
 file_count=0
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+case "${1-}" in -h|--help) echo "usage: observe {ps | health <container> | logs <container> [--tail N] | pm2 | journal <unit> [-n N] | ports | http <local-http-url>}"; exit 0;; esac
+
 OBSERVE_DOCKER=${OBSERVE_DOCKER:-tcp://127.0.0.1:2375}
 
 usage_error() {

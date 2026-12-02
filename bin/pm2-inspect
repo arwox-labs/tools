@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "${1-}" in -h|--help) echo "usage: pm2-inspect {ls | json | describe <name>}"; exit 0;; esac
 
 usage() {
   printf 'Usage: pm2-inspect ls|json|describe <name>\n' >&2

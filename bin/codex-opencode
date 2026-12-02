@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "${1-}" in -h|--help) echo "usage: codex-opencode <atom-file> --project DIR"; exit 0;; esac
 
 usage() {
     printf 'usage: codex-opencode <atom-file> --project <dir> [--readonly]\n' >&2

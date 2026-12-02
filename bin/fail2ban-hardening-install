@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "${1-}" in -h|--help) echo "usage: fail2ban-hardening-install [--rollback <backup-dir>]"; exit 0;; esac
 
 JAIL_FILE=${JAIL_FILE:-/etc/fail2ban/jail.local}
 ROTATE_FILE=${ROTATE_FILE:-/etc/logrotate.d/fail2ban}

@@ -4,6 +4,7 @@
 # Watchdog loop = shell process matching "seq 1 <n>" + sleep, older than LOOP_MIN minutes.
 # Never touches top-level sessions. Idempotent. --dry-run prints only.
 set -u
+case "${1-}" in -h|--help) echo "usage: session-janitor [--dry-run]"; exit 0;; esac
 
 DRY=0
 [ "${1:-}" = --dry-run ] && DRY=1

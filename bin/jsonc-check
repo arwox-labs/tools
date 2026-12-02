@@ -46,6 +46,9 @@ def strip_comments(text: str) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print("usage: jsonc-check <file.jsonc> [...]")
+        raise SystemExit(0)
     if len(argv) < 2:
         print("usage: jsonc-check <file.jsonc> [...]", file=sys.stderr)
         return 2

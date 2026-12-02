@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+case "${1-}" in -h|--help) echo "usage: fail2ban-guard [--test]"; exit 0;; esac
 
 LOG_FILE=${FAKE_LOG:-/var/log/fail2ban.log}
 STATE_DIR=${FAKE_STATE:-/root/workspaces/tools/state/fail2ban-guard}

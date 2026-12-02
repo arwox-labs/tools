@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "${1-}" in -h|--help) echo "usage: s3-traffic-counter [sample|report]"; exit 0;; esac
 
 OUT=/root/workspaces/tools/state/s3-traffic/counter.jsonl
 MODE=${1:-sample}
