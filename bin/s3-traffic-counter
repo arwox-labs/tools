@@ -28,7 +28,7 @@ case "$MODE" in
       }
       active && /bytes_acked:[0-9]+/ { s=substr($0, RSTART, RLENGTH); sub(/.*:/,"",s); ack=s }
       function emit() {
-        if (active && pid!="") printf "%s\t%s\t%s\t%s\n",pid,lport,proc,ack
+        if (active && pid!="") printf "%s\t%s\t%s\t%d\n",pid,lport,proc,(ack+0)
       }
       END { emit() }
     ')
@@ -36,6 +36,7 @@ case "$MODE" in
     s3_conns=0; s3_bytes=0; by_pid='{}'; sockets='[]'
     while IFS=$'\t' read -r pid port proc ack; do
       [[ -n "${pid:-}" ]] || continue
+      ack=${ack:-0}
       ((s3_conns+=1))
       ((s3_bytes+=ack))
       by_pid=$(jq -cn --argjson old "$by_pid" --arg pid "$pid" --arg proc "$proc" --argjson b "$ack" '$old + {($pid): {process:$proc, bytes: (($old[$pid].bytes // 0) + $b)}}')
