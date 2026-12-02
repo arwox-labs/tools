@@ -1,0 +1,131 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import plugin, { CORRECTION, LAW, MAX_CORRECTIONS, setup } from "./index.js"
+
+function todoPart(todos) {
+  return { type: "tool", name: "todowrite", state: { status: "completed", input: { todos } } }
+}
+
+function messages(todos, text) {
+  return [{ info: { role: "assistant" }, parts: [todoPart(todos), { type: "text", text }] }]
+}
+
+function createContext({ events, messages: list }) {
+  let contextHook
+  const prompts = []
+  const storage = new Map()
+  let finishEvents
+  const eventsDone = new Promise((resolve) => { finishEvents = resolve })
+  const ctx = {
+    session: {
+      async hook(name, callback) {
+        assert.equal(name, "context")
+        contextHook = callback
+      },
+      async context() { return list },
+      async prompt(prompt) { prompts.push(prompt) },
+    },
+    storage: {
+      get(key) { return storage.get(key) },
+      set(key, value) { storage.set(key, value) },
+    },
+    event: {
+      async *subscribe({ types }) {
+        for (const event of events) yield event
+        finishEvents()
+      },
+    },
+  }
+  return { ctx, prompts, storage, eventsDone, getContextHook: () => contextHook }
+}
+
+test("exports the V2 plugin and injects LAW in the context hook", async () => {
+  assert.equal(plugin.id, "todo-gate")
+  const fixture = createContext({ events: [], messages: [] })
+  const cleanup = await setup(fixture.ctx)
+  const event = { system: [] }
+  await fixture.getContextHook()(event)
+  assert.deepEqual(event.system, [{ type: "text", text: LAW }])
+  cleanup()
+})
+
+test("AC3: gate fires when open todos meet a completion claim", async () => {
+  const fixture = createContext({
+    events: [{ sessionID: "abcd-session" }],
+    messages: messages([
+      { content: "write index.js", status: "in_progress" },
+      { content: "run tests", status: "pending" },
+      { content: "done thing", status: "completed" },
+    ], "Готово"),
+  })
+  const cleanup = await setup(fixture.ctx)
+  await fixture.eventsDone
+  cleanup()
+  assert.equal(fixture.prompts.length, 1)
+  assert.equal(fixture.prompts[0].sessionID, "abcd-session")
+  assert.ok(fixture.prompts[0].text.includes("write index.js"), fixture.prompts[0].text)
+  assert.ok(fixture.prompts[0].text.includes("run tests"), fixture.prompts[0].text)
+  assert.ok(!fixture.prompts[0].text.includes("done thing"), fixture.prompts[0].text)
+})
+
+test("AC4: gate stays silent when every todo is completed", async () => {
+  const fixture = createContext({
+    events: [{ sessionID: "abcd-session" }],
+    messages: messages([{ content: "write index.js", status: "completed" }], "Готово"),
+  })
+  const cleanup = await setup(fixture.ctx)
+  await fixture.eventsDone
+  cleanup()
+  assert.deepEqual(fixture.prompts, [])
+})
+
+test("gate stays silent when open todos exist but the reply claims nothing", async () => {
+  const fixture = createContext({
+    events: [{ sessionID: "abcd-session" }],
+    messages: messages([{ content: "write index.js", status: "pending" }], "Контрольная точка: владелец вводит пароль"),
+  })
+  const cleanup = await setup(fixture.ctx)
+  await fixture.eventsDone
+  cleanup()
+  assert.deepEqual(fixture.prompts, [])
+})
+
+test("caps corrections at five within one user turn", async () => {
+  const fixture = createContext({
+    events: Array.from({ length: 7 }, () => ({ sessionID: "abcd-session" })),
+    messages: messages([{ content: "open", status: "pending" }], "Готово"),
+  })
+  const cleanup = await setup(fixture.ctx)
+  await fixture.eventsDone
+  cleanup()
+  assert.equal(MAX_CORRECTIONS, 5)
+  assert.equal(fixture.prompts.length, 5)
+  assert.equal(fixture.storage.get("todo-gate/abcd-session"), 5)
+})
+
+test("a new user message resets the per-turn counter", async () => {
+  const fixture = createContext({
+    events: [
+      ...Array.from({ length: 7 }, () => ({ sessionID: "abcd-session" })),
+      { type: "session.message", sessionID: "abcd-session", properties: { info: { role: "user" } } },
+      { sessionID: "abcd-session" },
+    ],
+    messages: messages([{ content: "open", status: "pending" }], "Готово"),
+  })
+  const cleanup = await setup(fixture.ctx)
+  await fixture.eventsDone
+  cleanup()
+  assert.equal(fixture.prompts.length, 6)
+  assert.equal(fixture.storage.get("todo-gate/abcd-session"), 1)
+})
+
+test("the correction names the open items through the CORRECTION template", async () => {
+  const fixture = createContext({
+    events: [{ sessionID: "abcd-session" }],
+    messages: messages([{ content: "install plugin", status: "pending" }], "PASS"),
+  })
+  const cleanup = await setup(fixture.ctx)
+  await fixture.eventsDone
+  cleanup()
+  assert.equal(fixture.prompts[0].text, CORRECTION.replace("<list>", "install plugin"))
+})
