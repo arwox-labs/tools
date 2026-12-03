@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# dns-guard — сторож делегирования и адресов наших доменов.
+# Проверяет, что зона не переехала и адреса не подменены; при расхождении пишет
+# в лог и шлёт одно сообщение в Telegram (повтор только при новом наборе проблем).
+# Запуск: cron каждые 10 минут. Всегда rc=0, чтобы cron не сыпал ошибками.
+set -uo pipefail
+
+STATE_DIR=/root/workspaces/tools/state
+LOG=$STATE_DIR/dns-guard.log
+LAST=$STATE_DIR/dns-guard.last
+mkdir -p "$STATE_DIR"
+
+RESOLVER=1.1.1.1
+OUR_IP=45.139.76.176
+
+problems=()
+
+check_a() { # name expected
+    local name=$1 want=$2 got
+    got=$(dig +short +time=4 +tries=1 A "$name" @$RESOLVER | sort -u | tr '\n' ' ' | sed 's/ $//')
+    [[ "$got" == "$want" ]] || problems+=("A $name: ожидали [$want], получили [$got]")
+}
+
+check_ns() { # name expected-values (all must be present)
+    local name=$1 want=$2 got missing="" v
+    got=$(dig +short +time=4 +tries=1 NS "$name" @$RESOLVER | sed 's/\.$//')
+    for v in $want; do grep -qx -- "$v" <<<"$got" || missing+="$v "; done
+    [[ -z "$missing" ]] || problems+=("NS $name: пропали серверы [$missing]")
+}
+
+check_txt() { # name substr
+    local name=$1 needle=$2
+    dig +short +time=4 +tries=1 TXT "$name" @$RESOLVER | tr -d '"' | grep -q -- "$needle" \
+        || problems+=("TXT $name: нет записи, содержащей [$needle]")
+}
+
+check_ns  b244.ru    "ns1.timeweb.ru ns2.timeweb.ru ns3.timeweb.org ns4.timeweb.org"
+check_ns  bx24dev.ru "ns1.timeweb.ru ns2.timeweb.ru ns3.timeweb.org ns4.timeweb.org"
+check_ns  arwox.ru   "ns1.beget.pro ns2.beget.pro"
+check_a   b244.ru    "$OUR_IP"
+check_a   io.b244.ru "$OUR_IP"
+check_a   kint.b244.ru "$OUR_IP"
+check_a   git.b244.ru "$OUR_IP"
+check_a   www.b244.ru "$OUR_IP"
+check_txt _dmarc.b244.ru "v=DMARC1"
+check_txt _dmarc.bx24dev.ru "v=DMARC1"
+
+stamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+
+if (( ${#problems[@]} == 0 )); then
+    printf '%s OK (%s)\n' "$stamp" "$(dig +short NS b244.ru @$RESOLVER | tr '\n' ' ')" >> "$LOG"
+    printf 'OK\n' > "$LAST"
+    exit 0
+fi
+
+report=$stamp$'\n'$(printf '%s\n' "${problems[@]}")
+current=$(printf '%s\n' "${problems[@]}" | sha256sum | cut -d' ' -f1)
+
+printf '%s ALERT %s\n' "$stamp" "$current" >> "$LOG"
+printf '%s\n' "$report" >> "$LOG"
+
+if [[ -f $LAST ]] && [[ "$(cat "$LAST")" == "ALERT $current" ]]; then
+    exit 0
+fi
+printf 'ALERT %s\n' "$current" > "$LAST"
+
+if [[ -r /root/workspaces/secrets/services/pm2-notify.env ]]; then
+    # shellcheck disable=SC1091
+    source /root/workspaces/secrets/services/pm2-notify.env
+    if [[ -n ${TG_BOT_TOKEN:-} && -n ${TG_CHAT_ID:-} ]]; then
+        message="DNS-СТОРОЖ: изменение в наших доменах"$'\n'"$report"
+        { printf 'url = "https://api.telegram.org/bot%s/sendMessage"\ndata = "chat_id=%s"\n' "$TG_BOT_TOKEN" "$TG_CHAT_ID"
+          printf 'data-urlencode = "text=%s"\n' "$message"; } \
+          | curl -s --max-time 10 -K - >/dev/null 2>&1 || true
+    fi
+fi
+exit 0
