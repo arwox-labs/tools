@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Export OpenCode sessions or Codex rollout JSONL to Markdown archives."""
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+DB_URI = "file:/root/.local/share/opencode/opencode.db?mode=ro"
+DEFAULT_MAX_BYTES = 3_145_728
+
+
+class MissingSession(Exception):
+    pass
+
+
+def iso_time(value):
+    if value is None:
+        return ""
+    try:
+        n = float(value)
+        if abs(n) > 10**12:
+            n /= 1000
+        return dt.datetime.fromtimestamp(n, dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    except (ValueError, TypeError, OverflowError, OSError):
+        return str(value)
+
+
+def epoch_seconds(value):
+    if value is None or value == "":
+        return 0.0
+    try:
+        n = float(value)
+        return n / 1000 if abs(n) > 10**12 else n
+    except (ValueError, TypeError):
+        try:
+            parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            return parsed.timestamp()
+        except ValueError:
+            return 0.0
+
+
+def yaml_value(value):
+    return json.dumps("" if value is None else str(value), ensure_ascii=False)
+
+
+def safe_slug(value):
+    value = str(value or "session").lower()
+    value = re.sub(r"[^\w-]+", "-", value, flags=re.UNICODE).strip("-_")
+    return value[:64] or "session"
+
+
+def json_or_empty(value):
+    if isinstance(value, dict):
+        return value
+    try:
+        return json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+
+
+def get_session(conn, sid):
+    for table in ("session_v2", "session"):
+        try:
+            cur = conn.execute(f'SELECT * FROM "{table}" WHERE id=?', (sid,))
+            row = cur.fetchone()
+        except sqlite3.Error:
+            continue
+        if row:
+            return table, dict(zip((d[0] for d in cur.description), row))
+    raise MissingSession(sid)
+
+
+def children(conn, table, sid):
+    found = []
+    for candidate in ("session_v2", "session"):
+        try:
+            found.extend((r[0], r[1]) for r in conn.execute(f'SELECT id,time_created FROM "{candidate}" WHERE parent_id=?', (sid,)))
+        except sqlite3.Error:
+            pass
+    found.sort(key=lambda item: (item[1] or 0, item[0]))
+    return [sid for sid, _ in found]
+
+
+def session_messages(conn, table, sid):
+    if table == "session_v2":
+        rows = conn.execute("SELECT id,type,seq,time_created,data FROM session_message WHERE session_id=? ORDER BY seq,time_created,id", (sid,)).fetchall()
+        result = []
+        for mid, role, seq, created, raw in rows:
+            data = json_or_empty(raw)
+            parts = conn.execute("SELECT type,call_id,data FROM session_part WHERE session_id=? AND message_id=? ORDER BY ordinal", (sid, mid)).fetchall()
+            result.append({"role": role or data.get("role", "unknown"), "seq": seq, "created": created, "data": data,
+                           "parts": [(typ, call_id, json_or_empty(part)) for typ, call_id, part in parts]})
+        return result
+    rows = conn.execute("SELECT id,time_created,data FROM message WHERE session_id=? ORDER BY time_created,id", (sid,)).fetchall()
+    result = []
+    for mid, created, raw in rows:
+        data = json_or_empty(raw)
+        parts = conn.execute("SELECT data FROM part WHERE session_id=? AND message_id=? ORDER BY time_created,id", (sid, mid)).fetchall()
+        result.append({"role": data.get("role", "unknown"), "seq": None, "created": created, "data": data,
+                       "parts": [(json_or_empty(p[0]).get("type", "text"), None, json_or_empty(p[0])) for p in parts]})
+    return result
+
+
+def part_markdown(kind, call_id, data):
+    if kind in ("text", "text_delta"):
+        text = data.get("text", data.get("content", ""))
+        return str(text)
+    if kind in ("reasoning", "reasoning_delta"):
+        return "### reasoning\n\n" + str(data.get("text", data.get("content", "")))
+    if kind in ("tool", "tool-invocation", "tool_call") or any(k in data for k in ("tool", "toolName", "tool_name")):
+        name = data.get("name") or data.get("toolName") or data.get("tool_name") or data.get("tool") or "unknown"
+        state = data.get("state") if isinstance(data.get("state"), dict) else {}
+        status = state.get("status") or data.get("status") or data.get("state") or "unknown"
+        inp = data.get("input", data.get("args", state.get("input", {})))
+        out = data.get("output", state.get("output", ""))
+        payload = "input:\n" + json.dumps(inp, ensure_ascii=False, indent=2, sort_keys=True)
+        payload += "\noutput:\n" + json.dumps(out, ensure_ascii=False, indent=2, sort_keys=True)
+        return f"### tool {name} ({status})\n\n```json\n{payload}\n```"
+    return "```json\n" + json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n```"
+
+
+def render_message(message, index):
+    data = message["data"]
+    body = []
+    for kind, call_id, part in message["parts"]:
+        rendered = part_markdown(kind, call_id, part)
+        if rendered:
+            body.append(rendered)
+    if not body:
+        # Some V1 and Codex-compatible records keep message text inline.
+        text = data.get("text") or data.get("content")
+        if isinstance(text, list):
+            text = "\n".join(str(x.get("text", x)) if isinstance(x, dict) else str(x) for x in text)
+        if text:
+            body.append(str(text))
+    iso = iso_time(message.get("created"))
+    return f"## [{index}] {message.get('role') or 'unknown'} {iso}\n\n" + "\n\n".join(body) + "\n\n"
+
+
+def frontmatter(meta, sid, parent, created, updated, archived, source, tokens):
+    fields = [
+        "---", f"session: {yaml_value(sid)}", f"parent: {yaml_value(parent)}",
+        f"title: {yaml_value(meta.get('title'))}", f"agent: {yaml_value(meta.get('agent') or 'unknown')}",
+        f"model: {yaml_value(meta.get('model'))}", f"directory: {yaml_value(meta.get('directory'))}",
+        f"created: {yaml_value(iso_time(created))}", f"updated: {yaml_value(iso_time(updated))}",
+        "tokens:", f"  input: {int(tokens.get('input') or 0)}", f"  cache_read: {int(tokens.get('cache_read') or 0)}",
+        f"  output: {int(tokens.get('output') or 0)}", f"archived: {yaml_value(archived)}", f"source: {yaml_value(source)}", "---", "", "",
+    ]
+    return "\n".join(fields)
+
+
+def split_limited(content, max_bytes):
+    raw = content.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return [raw]
+    # Split near message boundaries and mark the number of bytes continuing
+    # in the following part. The marker itself is included in the size limit.
+    chunks, pos = [], 0
+    while pos < len(raw):
+        remaining = len(raw) - pos
+        marker = b""
+        budget = max_bytes
+        if remaining > max_bytes:
+            marker = f"\n\n<!-- truncated {remaining - max_bytes} bytes -->\n".encode()
+            budget = max_bytes - len(marker)
+        end = min(pos + budget, len(raw))
+        if end < len(raw):
+            candidate = raw.rfind(b"\n## [", pos, end)
+            if candidate > pos + budget // 2 and candidate + len(marker) <= pos + max_bytes:
+                end = candidate
+            while end > pos:
+                try:
+                    raw[pos:end].decode("utf-8")
+                    break
+                except UnicodeDecodeError:
+                    end -= 1
+        piece = raw[pos:end]
+        pos = end
+        if pos < len(raw):
+            piece += f"\n\n<!-- truncated {len(raw) - pos} bytes -->\n".encode()
+        chunks.append(piece)
+    return chunks
+
+
+def archive_one(repo, sid, parent, meta, messages, source, max_bytes, dry_run, created=None, updated=None, tokens=None, base_created=None):
+    created = created if created is not None else meta.get("time_created")
+    updated = updated if updated is not None else meta.get("time_updated")
+    tokens = tokens or {"input": meta.get("tokens_input", 0), "cache_read": meta.get("tokens_cache_read", 0), "output": meta.get("tokens_output", 0)}
+    date = dt.datetime.fromtimestamp(epoch_seconds(created), dt.timezone.utc).date().isoformat()
+    stamp = dt.datetime.fromtimestamp(epoch_seconds(base_created or created), dt.timezone.utc).strftime("%H%M%S")
+    agent = safe_slug(meta.get("agent") or "unknown")
+    slug = safe_slug(meta.get("slug") or meta.get("title") or sid)
+    stem = f"{stamp}-{agent}-{sid[:8]}-{slug}"
+    archived = dt.datetime.now(dt.timezone.utc).date().isoformat()
+    text = frontmatter(meta, sid, parent, created, updated, archived, source, tokens)
+    text += "".join(render_message(m, i) for i, m in enumerate(messages, 1))
+    pieces = split_limited(text, max_bytes)
+    rels = [Path(date) / (stem + (f".part{i:02d}.md" if len(pieces) > 1 else ".md")) for i in range(1, len(pieces)+1)]
+    entries = []
+    for rel, piece in zip(rels, pieces):
+        entries.append({"session": sid, "agent": meta.get("agent") or "unknown", "file": rel.as_posix(),
+                        "sha256": hashlib.sha256(piece).hexdigest(), "bytes": len(piece), "messages": len(messages)})
+        if not dry_run:
+            target = repo / "docs" / "agent-runs" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_bytes(piece)
+            os.replace(tmp, target)
+    return date, entries
+
+
+def export_session(repo, sid, max_bytes, dry_run):
+    try:
+        conn = sqlite3.connect(DB_URI, uri=True)
+    except sqlite3.Error as exc:
+        raise OSError(str(exc)) from exc
+    try:
+        exported, visited = {}, set()
+        def walk(current, parent=None, root_created=None):
+            if current in visited:
+                return
+            visited.add(current)
+            table, meta = get_session(conn, current)
+            messages = session_messages(conn, table, current)
+            date, entries = archive_one(repo, current, parent if parent is not None else meta.get("parent_id"), meta, messages,
+                                        "opencode-v2" if table == "session_v2" else "opencode-v1", max_bytes, dry_run, base_created=root_created or meta.get("time_created"))
+            exported.setdefault(date, []).extend(entries)
+            for child in children(conn, table, current):
+                walk(child, current, None)
+        walk(sid)
+        return exported
+    finally:
+        conn.close()
+
+
+def rollout_data(path):
+    meta = {"title": Path(path).stem, "slug": Path(path).stem, "agent": "codex", "model": "", "directory": ""}
+    messages = []
+    tokens = {"input": 0, "cache_read": 0, "output": 0}
+    created = updated = None
+    session_id = Path(path).stem
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            typ = obj.get("type")
+            payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
+            if typ in ("session_meta", "session_start"):
+                session_id = payload.get("id") or payload.get("session_id") or session_id
+                meta["title"] = payload.get("title") or meta["title"]
+                meta["directory"] = payload.get("cwd") or payload.get("directory") or ""
+                meta["model"] = payload.get("model") or ""
+                created = obj.get("timestamp") or payload.get("timestamp") or created
+            elif typ == "response_item":
+                item_type = payload.get("type")
+                if item_type in ("message", "assistant_message", "user_message"):
+                    role = payload.get("role") or ("assistant" if "assistant" in item_type else "user")
+                    content = payload.get("content", payload.get("text", ""))
+                    parts = []
+                    if isinstance(content, str): parts.append(("text", None, {"text": content}))
+                    elif isinstance(content, list):
+                        for item in content:
+                            if isinstance(item, dict):
+                                kind = item.get("type", "text")
+                                parts.append(("reasoning" if "reason" in kind else "text", None, item))
+                            else: parts.append(("text", None, {"text": str(item)}))
+                    messages.append({"role": role, "created": obj.get("timestamp"), "data": payload, "parts": parts})
+                elif item_type in ("function_call", "tool_call"):
+                    tool = {"name": payload.get("name", "unknown"), "input": payload.get("arguments", payload.get("input", {})), "output": payload.get("output", ""), "status": payload.get("status", "completed")}
+                    messages.append({"role": "assistant", "created": obj.get("timestamp"), "data": {}, "parts": [("tool", None, tool)]})
+            elif typ in ("event_msg", "message"):
+                kind = payload.get("type")
+                if kind in ("user_message", "agent_message", "assistant_message"):
+                    role = "user" if kind == "user_message" else "assistant"
+                    messages.append({"role": role, "created": obj.get("timestamp"), "data": payload, "parts": [("text", None, {"text": payload.get("message", payload.get("text", ""))})]})
+                elif kind in ("token_count", "tokens"):
+                    info = payload.get("info", payload.get("tokens", {}))
+                    tokens["input"] = info.get("input_tokens", info.get("input", tokens["input"]))
+                    tokens["output"] = info.get("output_tokens", info.get("output", tokens["output"]))
+                    tokens["cache_read"] = info.get("cached_input_tokens", info.get("cache_read", tokens["cache_read"]))
+            if obj.get("timestamp"):
+                updated = obj["timestamp"]
+    return session_id, meta, messages, created or updated, updated or created, tokens
+
+
+def write_manifests(repo, manifests, dry_run):
+    for date, new_entries in manifests.items():
+        base = repo / "docs" / "agent-runs" / date
+        manifest_path = base / "manifest.json"
+        existing = []
+        if manifest_path.exists():
+            try: existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError): existing = []
+        by_file = {x.get("file"): x for x in existing if isinstance(x, dict) and x.get("file")}
+        by_file.update({x["file"]: x for x in new_entries})
+        data = json.dumps(sorted(by_file.values(), key=lambda x: x["file"]), ensure_ascii=False, indent=2) + "\n"
+        if not dry_run:
+            base.mkdir(parents=True, exist_ok=True)
+            tmp = manifest_path.with_name("manifest.json.tmp")
+            tmp.write_text(data, encoding="utf-8")
+            os.replace(tmp, manifest_path)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="session-archive", description="Export a session transcript to Markdown.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--session", metavar="SES_ID")
+    mode.add_argument("--codex", metavar="ROLLOUT_JSONL")
+    parser.add_argument("--repo", required=True, metavar="PATH")
+    parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, metavar="N")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if args.max_bytes < 256:
+        parser.error("--max-bytes must be at least 256")
+    repo = Path(args.repo).resolve()
+    try:
+        if args.session:
+            manifests = export_session(repo, args.session, args.max_bytes, args.dry_run)
+        else:
+            sid, meta, messages, created, updated, tokens = rollout_data(args.codex)
+            meta["time_created"] = created
+            day, entries = archive_one(repo, sid, None, meta, messages, "codex-rollout", args.max_bytes, args.dry_run,
+                                       created=created, updated=updated, tokens=tokens)
+            manifests = {day: entries}
+        write_manifests(repo, manifests, args.dry_run)
+        for date, entries in manifests.items():
+            for item in entries: print(repo / "docs" / "agent-runs" / item["file"])
+        return 0
+    except MissingSession:
+        print(f"session not found: {args.session}", file=sys.stderr)
+        return 3
+    except (OSError, sqlite3.Error) as exc:
+        print(f"archive error: {exc}", file=sys.stderr)
+        return 4 if args.session else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

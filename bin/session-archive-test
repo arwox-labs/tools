@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -u
+
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 1
+cd -- "$repo" || exit 1
+
+session=ses_dc4f6d2aaffeYjeJsg0yWtnBXv
+passed=0
+total=0
+
+check() {
+  local name=$1 reason rc
+  shift
+  total=$((total + 1))
+  reason=
+  "$@"
+  rc=$?
+  if ((rc == 0)); then
+    passed=$((passed + 1))
+    printf 'PASS: %s\n' "$name"
+  else
+    printf 'FAIL: %s — %s\n' "$name" "$reason"
+  fi
+}
+
+check_help() {
+  local archive_rc save_rc
+  bin/session-archive --help >/dev/null 2>&1
+  archive_rc=$?
+  bin/agent-runs-save --help >/dev/null 2>&1
+  save_rc=$?
+  reason="session-archive --help rc=$archive_rc, agent-runs-save --help rc=$save_rc"
+  ((archive_rc == 0 && save_rc == 0))
+}
+
+export_session() {
+  bin/agent-runs-save --no-commit --session "$session" --repo "$repo"
+}
+
+check_export() {
+  local output rc line path= bytes
+  output=$(export_session 2>/dev/null)
+  rc=$?
+  reason="agent-runs-save rc=$rc"
+  ((rc == 0)) || return 1
+
+  while IFS= read -r line; do
+    if [[ $line =~ ^RUNS\ session=$session\ repo=.*\ file=(docs/agent-runs/[0-9]{4}-[0-9]{2}-[0-9]{2}/[^/]+)\ commit=none$ ]]; then
+      path=${BASH_REMATCH[1]}
+      break
+    fi
+  done <<< "$output"
+  reason='export output has no archive path in a RUNS line'
+  [[ -n $path ]] || return 1
+  reason='exported archive is missing'
+  [[ -f $path ]] || return 1
+  reason='cannot measure archive size'
+  bytes=$(stat -c '%s' -- "$path" 2>/dev/null) || return 1
+  reason="archive is $bytes bytes, expected at least 10000"
+  ((bytes >= 10000)) || return 1
+  gitleaks dir --redact=100 --no-banner --log-level error --timeout 15 -- "$path" >/dev/null 2>&1
+  rc=$?
+  reason="archive secret scan rc=$rc"
+  ((rc == 0)) || return 1
+  reason='archive marker ## [1] is missing or unreadable'
+  grep -F -- '## [1]' "$path" >/dev/null 2>&1
+}
+
+hash_codex_export() {
+  local output path
+  local -a archives
+  output=$(bin/session-archive --codex "$1" --repo "$2") || return 1
+  [[ -n $output ]] || return 1
+  mapfile -t archives <<< "$output"
+  for path in "${archives[@]}"; do
+    [[ $path == "$2/docs/agent-runs/"*.md ]] || return 1
+  done
+  sha256sum -- "${archives[@]}"
+}
+
+check_idempotent() {
+  local transcript before after
+  reason='no nonempty *.transcript.jsonl in docs/codex-audit/20261203/'
+  transcript=$(first_codex_transcript) || return 1
+  # The exporter writes its Markdown and manifest beneath --repo.
+  test_tmp="$repo/docs/agent-runs/.test-tmp"
+  reason='cannot create docs/agent-runs/.test-tmp'
+  mkdir -- "$test_tmp" || return 1
+  trap 'rm -rf -- "$test_tmp" || exit 1' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  reason='cannot export and hash Codex Markdown on first run'
+  before=$(hash_codex_export "$transcript" "$test_tmp") || return 1
+  reason='cannot export and hash Codex Markdown on second run'
+  after=$(hash_codex_export "$transcript" "$test_tmp") || return 1
+  reason='Codex Markdown SHA-256 changed after second export'
+  [[ $before == "$after" ]]
+}
+
+check_plugin_syntax() {
+  local rc
+  node --check opencode-plugins/agent-runs/index.js >/dev/null 2>&1
+  rc=$?
+  reason="node --check rc=$rc"
+  ((rc == 0))
+}
+
+check_roles() {
+  local output rc
+  output=$(bin/codex-role --list 2>/dev/null)
+  rc=$?
+  reason="codex-role --list rc=$rc"
+  ((rc == 0)) || return 1
+  reason='builder with gpt-6.2-sol is missing'
+  grep -E '^builder[[:space:]]+gpt-6\.2-sol([[:space:]]|$)' <<< "$output" >/dev/null || return 1
+  reason='log-auditor is missing'
+  grep -E '^log-auditor([[:space:]]|$)' <<< "$output" >/dev/null
+}
+
+check_syntax() {
+  local bash_rc python_rc
+  bash -n bin/agent-runs-save >/dev/null 2>&1
+  bash_rc=$?
+  # py_compile ignores PYTHONDONTWRITEBYTECODE for its explicit output.
+  # Run its CLI entry point with only the final bytecode write disabled.
+  PYTHONDONTWRITEBYTECODE=1 python3 - bin/session-archive >/dev/null 2>&1 <<'PY'
+import importlib._bootstrap_external
+import runpy
+
+importlib._bootstrap_external._write_atomic = lambda path, data, mode: None
+runpy.run_module("py_compile", run_name="__main__", alter_sys=True)
+PY
+  python_rc=$?
+  reason="bash -n agent-runs-save rc=$bash_rc, py_compile session-archive rc=$python_rc"
+  ((bash_rc == 0 && python_rc == 0))
+}
+
+first_codex_transcript() {
+  local LC_ALL=C path
+  for path in docs/codex-audit/20261203/*.transcript.jsonl; do
+    if [[ -f $path && -s $path ]]; then
+      printf '%s\n' "$path"
+      return 0
+    fi
+  done
+  return 1
+}
+
+check_codex_transcript() {
+  reason='no nonempty *.transcript.jsonl in docs/codex-audit/20261203/'
+  first_codex_transcript >/dev/null
+}
+
+check help check_help
+check export check_export
+check idempotent check_idempotent
+check plugin-syntax check_plugin_syntax
+check roles check_roles
+check syntax check_syntax
+check codex-transcript check_codex_transcript
+
+printf 'RESULT: %d/%d passed\n' "$passed" "$total"
+((passed == 7 && total == 7))

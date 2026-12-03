@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -u
+
+usage() {
+  cat <<'EOF'
+Usage: agent-runs-save [--session SES_ID] [--repo PATH] [--no-commit]
+       agent-runs-save --help
+
+Export a session transcript to docs/agent-runs and commit it unless --no-commit is set.
+EOF
+}
+
+die() {
+  local code=$1
+  shift
+  printf '%s\n' "$*" >&2
+  exit "$code"
+}
+
+session=${OPENCODE_SESSION_ID:-}
+repo_arg=
+repo_set=0
+no_commit=0
+
+while (($#)); do
+  case $1 in
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    --session)
+      (($# >= 2)) || die 2 'usage: --session requires an id'
+      session=$2
+      shift 2
+      ;;
+    --repo)
+      (($# >= 2)) || die 2 'usage: --repo requires a path'
+      repo_arg=$2
+      repo_set=1
+      shift 2
+      ;;
+    --no-commit)
+      no_commit=1
+      shift
+      ;;
+    *)
+      die 2 "usage: unknown option: $1"
+      ;;
+  esac
+done
+
+[[ -n $session ]] || die 3 'session not found: empty session id'
+archive="$(cd -- "$(dirname -- "$0")" && pwd -P)/session-archive"
+[[ -x $archive ]] || die 5 'session-archive missing'
+
+# Read the session directory from OpenCode's SQLite database without writes.
+session_dir=$(python3 - "$session" <<'PY'
+import sqlite3
+import sys
+
+sid = sys.argv[1]
+uri = "file:/root/.local/share/opencode/opencode.db?mode=ro"
+try:
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        for table in ("session_v2", "session"):
+            try:
+                row = conn.execute(f'SELECT directory FROM "{table}" WHERE id=?', (sid,)).fetchone()
+            except sqlite3.Error:
+                continue
+            if row:
+                print(row[0] or "")
+                sys.exit(0)
+    finally:
+        conn.close()
+except sqlite3.Error:
+    pass
+sys.exit(3)
+PY
+)
+db_rc=$?
+if ((db_rc != 0)); then
+  die 3 "session not found: $session"
+fi
+
+if ((repo_set)); then
+  repo=$repo_arg
+elif [[ -n $session_dir ]]; then
+  repo=$session_dir
+else
+  repo=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null) || die 4 'repo is not a git repository'
+fi
+
+repo=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die 4 'repo is not a git repository'
+
+tree_hash() {
+  python3 - "$1" <<'PY'
+import hashlib
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+h = hashlib.sha256()
+if root.exists():
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        h.update(path.relative_to(root).as_posix().encode())
+        h.update(b"\0")
+        h.update(path.read_bytes())
+        h.update(b"\0")
+print(h.hexdigest())
+PY
+}
+
+before_hash=$(tree_hash "$repo/docs/agent-runs") || die 4 'cannot inspect archive directory'
+
+archive_output=$("$archive" --session "$session" --repo "$repo" 2>&1)
+archive_rc=$?
+if ((archive_rc != 0)); then
+  printf '%s\n' "$archive_output" >&2
+  exit "$archive_rc"
+fi
+archive_file=$(printf '%s\n' "$archive_output" | sed -n '1p')
+[[ -n $archive_file ]] || die 4 'session-archive returned no file'
+case $archive_file in
+  "$repo"/*) relpath=${archive_file#"$repo"/} ;;
+  *) die 4 'session-archive returned a file outside repo' ;;
+esac
+after_hash=$(tree_hash "$repo/docs/agent-runs") || die 4 'cannot inspect archive directory'
+if [[ $before_hash == "$after_hash" ]]; then
+  printf '%s\n' 'no change' >&2
+fi
+
+commit=none
+if ((!no_commit)); then
+  git -C "$repo" add -- docs/agent-runs || die 4 'git add failed'
+  if git -C "$repo" diff --cached --quiet -- docs/agent-runs; then
+    :
+  else
+    ses8=${session:0:8}
+    date=${relpath#docs/agent-runs/}
+    date=${date%%/*}
+    git -C "$repo" commit --only -m "chore(runs): archive $ses8 $date" \
+      --trailer "Session: $session" -- docs/agent-runs >/dev/null || die 4 'git commit failed'
+    commit=$(git -C "$repo" rev-parse --short HEAD) || die 4 'cannot read commit sha'
+  fi
+fi
+
+printf 'RUNS session=%s repo=%s file=%s commit=%s\n' "$session" "$repo" "$relpath" "$commit"

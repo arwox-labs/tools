@@ -10,13 +10,14 @@ OUT_ROOT=/root/workspaces/tools/docs/codex-audit/$(date +%Y%m%d)
 usage() {
     cat <<'TXT'
 usage: codex-role --list
-       codex-role <role> <atom-file> [--project DIR] [--out DIR]
+       codex-role <role> <atom-file> [--project DIR] [--out DIR] [--repo DIR]
+       --repo DIR archives the Codex session in that repository
 
-Роли (12): plan critic designer explorer analyst builder tester verifier
-           reviewer integrator reporter guard
+Роли (13): plan critic designer explorer analyst builder tester verifier
+           reviewer integrator reporter guard log-auditor
 
 Артефакт: <out>/NN-<role>.md, на stdout — машинный отчёт строкой:
-  RUNNER role=… model=… sandbox=… rc=… bytes=… atom_sha=… out=…
+  RUNNER role=… model=… sandbox=… rc=… bytes=… atom_sha=… out=… transcript=…
 TXT
 }
 
@@ -27,20 +28,21 @@ role_spec() {
         designer)   echo "gpt-6.2-astra high read-only 4" ;;
         explorer)   echo "gpt-6-luna low read-only 5" ;;
         analyst)    echo "gpt-6.2-astra high read-only 6" ;;
-        builder)    echo "gpt-6-luna medium workspace-write 7" ;;
-        tester)     echo "gpt-6-luna medium workspace-write 8" ;;
+        builder)    echo "gpt-6.2-sol medium workspace-write 7" ;;
+        tester)     echo "gpt-6.2-sol medium workspace-write 8" ;;
         verifier)   echo "gpt-6.2-astra medium read-only 9" ;;
         reviewer)   echo "gpt-6.2-astra high read-only 10" ;;
-        integrator) echo "gpt-6-luna medium workspace-write 11" ;;
+        integrator) echo "gpt-6.2-sol medium workspace-write 11" ;;
         reporter)   echo "gpt-6-luna low read-only 12" ;;
         guard)      echo "gpt-6.2-astra high read-only 13" ;;
+        log-auditor) echo "gpt-6-luna low read-only 14" ;;
         *) return 1 ;;
     esac
 }
 
 list_roles() {
     printf '%-11s %-14s %-7s %-16s %s\n' ROLE MODEL EFFORT SANDBOX ORDER
-    for r in plan critic designer explorer analyst builder tester verifier reviewer integrator reporter guard; do
+    for r in plan critic designer explorer analyst builder tester verifier reviewer integrator reporter guard log-auditor; do
         read -r m e s o <<<"$(role_spec "$r")"
         printf '%-11s %-14s %-7s %-16s %s\n' "$r" "$m" "$e" "$s" "$o"
     done
@@ -60,10 +62,12 @@ atom=$1; shift
 
 project=$PWD
 out=$OUT_ROOT
+repo=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --project) project=${2:?}; shift 2 ;;
         --out)     out=${2:?}; shift 2 ;;
+        --repo)    repo=${2:?}; shift 2 ;;
         *) echo "codex-role: лишний аргумент '$1'" >&2; exit 2 ;;
     esac
 done
@@ -114,7 +118,9 @@ fi
 if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     snapshot=$(mktemp "$out/.runner-$runner_sha.XXXXXX.sh") || exit 2
     cp -f "$0" "$snapshot" && chmod +x "$snapshot" || { rm -f "$snapshot"; exit 2; }
-    CODEX_ROLE_SNAPSHOT=$runner_sha bash "$snapshot" "$role" "$atom" --project "$project" --out "$out"
+    snapshot_args=("$role" "$atom" --project "$project" --out "$out")
+    [[ -n "$repo" ]] && snapshot_args+=(--repo "$repo")
+    CODEX_ROLE_SNAPSHOT=$runner_sha bash "$snapshot" "${snapshot_args[@]}"
     exit $?
 fi
 snapshot=$0
@@ -143,12 +149,24 @@ if [[ "$sandbox" == "workspace-write" ]]; then
     trap release_codex_role_lock EXIT
 fi
 before=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | awk '{print $1}')
+start_ts=$(date +%s)
 setsid timeout "$timeout_s" codex exec -m "$model" -c model_reasoning_effort="$effort" \
     "${codex_sandbox_config[@]}" \
     -s "$effective_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
     </dev/null >"$artifact" 2>"$artifact.err" &
 pgid=$!
 wait $pgid; rc=$?
+transcript=none
+session_jsonl=$(find /root/.codex/sessions -name '*.jsonl' -newermt "@$start_ts" -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+if [[ -n "$session_jsonl" && -s "$session_jsonl" ]]; then
+    transcript=$(realpath -m -- "$out/$(printf '%02d' "$order")-$role-$(basename "${atom%.md}").transcript.jsonl")
+    cp -f "$session_jsonl" "$transcript" || transcript=none
+    if [[ -n "$repo" ]]; then
+        if ! /root/workspaces/tools/bin/session-archive --codex "$session_jsonl" --repo "$repo" >/dev/null 2>&1; then
+            printf 'codex-role: session-archive failed for %s\n' "$session_jsonl" >&2
+        fi
+    fi
+fi
 after=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | awk '{print $1}')
 if [[ $rc -eq 124 ]]; then
     kill -TERM -$pgid 2>/dev/null || true
@@ -168,31 +186,31 @@ if [[ ! -s "$artifact" && -s "$artifact.err" ]] &&
 fi
 bytes=$(wc -c <"$artifact" 2>/dev/null || echo 0)
 if [[ $rc -eq 124 ]]; then
-    printf 'RUNNER role=%s model=%s sandbox=%s rc=124 partial=%s atom_sha=%s runner_sha=%s out=%s\n' \
-        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=124 partial=%s atom_sha=%s runner_sha=%s out=%s transcript=%s\n' \
+        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$transcript"
     head -3 "$artifact.err" >&2
     exit 124
 fi
 if [[ $rc -ne 0 ]]; then
-    printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=%s atom_sha=%s runner_sha=%s out=%s err=%s%s\n' \
-        "$role" "$model" "$effective_sandbox" "$rc" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$artifact.err" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')"
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=%s atom_sha=%s runner_sha=%s out=%s err=%s%s transcript=%s\n' \
+        "$role" "$model" "$effective_sandbox" "$rc" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$artifact.err" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')" "$transcript"
     head -3 "$artifact.err" >&2
     exit "$rc"
 fi
 if [[ $rc -eq 0 && $sandbox == workspace-write && $before == $after ]]; then
-    printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s nochange=1\n' \
-        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s nochange=1 transcript=%s\n' \
+        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$transcript"
     exit 1
 fi
 if [[ ! -s "$artifact" ]]; then
-    printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=0 atom_sha=%s runner_sha=%s out=%s empty=1\n' \
-        "$role" "$model" "$effective_sandbox" 1 "$atom_sha" "$runner_sha" "$artifact"
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=0 atom_sha=%s runner_sha=%s out=%s empty=1 transcript=%s\n' \
+        "$role" "$model" "$effective_sandbox" 1 "$atom_sha" "$runner_sha" "$artifact" "$transcript"
     exit 1
 fi
 if [[ $sandbox == read-only ]] && grep -qiE '^[[:space:]]*(Не могу|Не выполнено|Остановился|Отказ)|доступ к файловой системе только для чтения|read-only file system' "$artifact"; then
-    printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s refusal=1\n' \
-        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact"
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s refusal=1 transcript=%s\n' \
+        "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$transcript"
     exit 1
 fi
-printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s runner_sha=%s out=%s%s\n' \
-    "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')"
+printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s runner_sha=%s out=%s%s transcript=%s\n' \
+    "$role" "$model" "$effective_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')" "$transcript"
