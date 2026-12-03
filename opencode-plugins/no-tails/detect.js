@@ -22,6 +22,17 @@ function nextNonblank(lines, index) {
   return ""
 }
 
+function hasNearbyEvidence(lines, index) {
+  let remaining = 2
+  for (let cursor = index + 1; cursor < lines.length && remaining > 0; cursor += 1) {
+    const line = lines[cursor]
+    if (!line.trim()) continue
+    if (line.includes("Доказательство:")) return true
+    remaining -= 1
+  }
+  return false
+}
+
 export function classify(text) {
   const lines = withoutCode(String(text)).split(/\r?\n/)
   const block = []
@@ -35,7 +46,8 @@ export function classify(text) {
   }
 
   for (const [index, line] of lines.entries()) {
-    if (/^\s*⚪/u.test(line) && /остаток|осталось|позже|проверяет\s+агент/iu.test(line)) addBlock("ACCEPT-RESIDUAL", line)
+    if (/^\s*⚪/u.test(line)) addBlock("ACCEPT-RESIDUAL", line)
+    if (/^\s*(?:✅|\[Готово\])/u.test(line) && !hasNearbyEvidence(lines, index)) addBlock("GREEN-CHECK-NO-EVIDENCE", line)
     if (PARTIAL_RESULT.test(line)) addBlock("PARTIAL-RESULT", line)
     if (BLOCK_HEADING.test(line)) addBlock("REMAINING-HEADING", line)
     if (DIRECT_REMAINING.test(line) && !DIRECT_EXTERNAL_CONTEXT.test(line)) addBlock("DIRECT-REMAINING", line)
