@@ -11,10 +11,14 @@ total=0
 check() {
   local name=$1 reason rc
   shift
-  total=$((total + 1))
   reason=
   "$@"
   rc=$?
+  if ((rc == 77)); then
+    printf 'SKIP: %s — %s\n' "$name" "$reason"
+    return
+  fi
+  total=$((total + 1))
   if ((rc == 0)); then
     passed=$((passed + 1))
     printf 'PASS: %s\n' "$name"
@@ -152,6 +156,29 @@ check_codex_transcript() {
   first_codex_transcript >/dev/null
 }
 
+check_protected_branch() {
+  local branch output rc staged_count
+  branch=$(git symbolic-ref --short HEAD 2>/dev/null) || branch='detached HEAD'
+  if [[ $branch != main ]]; then
+    reason="requires main, current HEAD is $branch"
+    return 77
+  fi
+
+  output=$(bin/agent-runs-save --session "$session" --repo "$repo")
+  rc=$?
+  reason="agent-runs-save rc=$rc"
+  ((rc == 0)) || return 1
+  reason='expected commit=deferred in agent-runs-save output'
+  [[ $output == *commit=deferred* ]] || return 1
+  reason='cannot count staged files in docs/agent-runs'
+  staged_count=$(
+    set -o pipefail
+    git -C "$repo" diff --cached --name-only -- docs/agent-runs | wc -l
+  ) || return 1
+  reason='staged files after run'
+  ((staged_count == 0))
+}
+
 check help check_help
 check export check_export
 check idempotent check_idempotent
@@ -159,6 +186,7 @@ check plugin-syntax check_plugin_syntax
 check roles check_roles
 check syntax check_syntax
 check codex-transcript check_codex_transcript
+check protected-branch check_protected_branch
 
 printf 'RESULT: %d/%d passed\n' "$passed" "$total"
-((passed == 7 && total == 7))
+((passed == total))
