@@ -6,7 +6,7 @@ usage() {
 Usage: agent-runs-save [--session SES_ID] [--repo PATH] [--no-commit]
        agent-runs-save --help
 
-Export a session transcript to docs/agent-runs and commit it unless --no-commit is set.
+Export a session transcript to docs/agent-runs and commit it on an unprotected branch unless --no-commit is set.
 EOF
 }
 
@@ -131,18 +131,32 @@ if [[ $before_hash == "$after_hash" ]]; then
 fi
 
 commit=none
+exit_code=0
 if ((!no_commit)); then
-  git -C "$repo" add -- docs/agent-runs || die 4 'git add failed'
-  if git -C "$repo" diff --cached --quiet -- docs/agent-runs; then
-    :
-  else
-    ses8=${session:0:8}
-    date=${relpath#docs/agent-runs/}
-    date=${date%%/*}
-    git -C "$repo" commit --only -m "chore(runs): archive $ses8 $date" \
-      --trailer "Session: $session" -- docs/agent-runs >/dev/null || die 4 'git commit failed'
-    commit=$(git -C "$repo" rev-parse --short HEAD) || die 4 'cannot read commit sha'
-  fi
+  branch=$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null) || branch=
+  case $branch in
+    main|master|production|prod|'')
+      git -C "$repo" reset -q -- docs/agent-runs || die 4 'cannot unstage archive files'
+      commit="deferred(branch=${branch:-detached})"
+      ;;
+    *)
+      git -C "$repo" add -- docs/agent-runs || die 4 'git add failed'
+      if ! git -C "$repo" diff --cached --quiet -- docs/agent-runs; then
+        ses8=${session:0:8}
+        date=${relpath#docs/agent-runs/}
+        date=${date%%/*}
+        if git -C "$repo" commit --only -m "chore(runs): archive $ses8 $date" \
+          --trailer "Session: $session" -- docs/agent-runs >/dev/null; then
+          commit=$(git -C "$repo" rev-parse --short HEAD) || die 4 'cannot read commit sha'
+        else
+          git -C "$repo" reset -q -- docs/agent-runs
+          commit="failed(branch=$branch)"
+          exit_code=6
+        fi
+      fi
+      ;;
+  esac
 fi
 
 printf 'RUNS session=%s repo=%s file=%s commit=%s\n' "$session" "$repo" "$relpath" "$commit"
+exit "$exit_code"
