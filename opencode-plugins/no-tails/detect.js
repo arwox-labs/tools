@@ -24,6 +24,7 @@ function nextNonblank(lines, index) {
 }
 
 function hasNearbyEvidence(lines, index) {
+  if (lines[index].includes("Доказательство:")) return true
   let remaining = 2
   for (let cursor = index + 1; cursor < lines.length && remaining > 0; cursor += 1) {
     const line = lines[cursor]
@@ -47,13 +48,13 @@ export function classify(text) {
     blockedLines.add(line)
   }
 
-  const claimsDone = /^\s*(?:✅|\[Готово\])/u.test(cleaned) || /\[Готово\]/u.test(cleaned)
+  const claimsDone = /^\s*(?:✅|\[Готово\]|Готово(?![\p{L}\p{N}_]))/u.test(cleaned) || /\[Готово\]/u.test(cleaned)
   const hasRunner = lines.some(line => /^RUNNER[ \t]+role=(?:analyst|plan|critic|designer|reviewer|verifier|builder|tester|integrator)[ \t]+model=\S+[ \t]+sandbox=(?:read-only|workspace-write|danger-full-access)[ \t]+rc=0(?:[ \t]+\S+=.*)?[ \t]*$/u.test(line))
   if (claimsDone && !hasRunner) addBlock("NO-CODEX-EVIDENCE", "report claims completion without a RUNNER line")
 
   for (const [index, line] of lines.entries()) {
     if (/^\s*⚪/u.test(line)) addBlock("ACCEPT-RESIDUAL", line)
-    if (/^\s*(?:✅|\[Готово\])/u.test(line) && !hasNearbyEvidence(lines, index)) addBlock("GREEN-CHECK-NO-EVIDENCE", line)
+    if (/^\s*(?:✅|\[Готово\]|Готово(?![\p{L}\p{N}_]))/u.test(line) && !hasNearbyEvidence(lines, index)) addBlock("GREEN-CHECK-NO-EVIDENCE", line)
     if (PARTIAL_RESULT.test(line)) addBlock("PARTIAL-RESULT", line)
     if (BLOCK_HEADING.test(line)) addBlock("REMAINING-HEADING", line)
     if (DIRECT_REMAINING.test(line) && !DIRECT_EXTERNAL_CONTEXT.test(line)) addBlock("DIRECT-REMAINING", line)
