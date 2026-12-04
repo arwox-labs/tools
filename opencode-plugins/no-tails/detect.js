@@ -48,7 +48,7 @@ export function classify(text) {
   }
 
   const claimsDone = /^\s*(?:✅|\[Готово\])/u.test(cleaned) || /\[Готово\]/u.test(cleaned)
-  const hasRunner = lines.some(line => /^RUNNER[ \t]+role=(?:analyst|plan|critic|designer|reviewer|verifier|builder|tester|integrator)[ \t]+model=\S+[ \t]+sandbox=(?:read-only|workspace-write|danger-full-access)[ \t]+rc=0[ \t]*$/u.test(line))
+  const hasRunner = lines.some(line => /^RUNNER[ \t]+role=(?:analyst|plan|critic|designer|reviewer|verifier|builder|tester|integrator)[ \t]+model=\S+[ \t]+sandbox=(?:read-only|workspace-write|danger-full-access)[ \t]+rc=0(?:[ \t]+\S+=.*)?[ \t]*$/u.test(line))
   if (claimsDone && !hasRunner) addBlock("NO-CODEX-EVIDENCE", "report claims completion without a RUNNER line")
 
   for (const [index, line] of lines.entries()) {
