@@ -6,6 +6,7 @@ const BLOCK_HEADING = /^\s*##\s+(?:Не доделано|Не сделано|Ч�
 const DIRECT_REMAINING = /не\s+успел(?![\p{L}\p{N}_])|не\s+доделал(?![\p{L}\p{N}_])|оставлено\s+на\s+следующий\s+ход|оставлю\s+на\s+следующий\s+ход|остаток\s*:|не\s+буду\s+делать|продолжу\s+позже/iu
 const DIRECT_EXTERNAL_CONTEXT = /в\s+этом\s+случае|лимит|блокировк|до\s+вашего\s+решения|чтобы\s+не\s+продлевать/iu
 const SUSPICIOUS = /остаток|осталось|оста[её]тся|позже|отложен\w*|в\s+работе|буду\s+делать|открытое\s+ограничение|не\s+закрыт\w*|не\s+доделан\w*|не\s+заверш[её]н\w*|продолжаю|запущено\s+в\s+фоне|next\s+steps|todo|частично|partially|контрольная\s+точка/iu
+const HARD_TAIL = /не\s+удалось\s+(?:удалить|закоммитить|записать)|а\s+не\s+недоделка|штатное\s+поведение,?\s+а\s+не|без\s+прикрас|это\s+не\s+недоделка/iu
 
 function withoutCode(text) {
   return text.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "")
@@ -51,6 +52,7 @@ export function classify(text) {
     if (PARTIAL_RESULT.test(line)) addBlock("PARTIAL-RESULT", line)
     if (BLOCK_HEADING.test(line)) addBlock("REMAINING-HEADING", line)
     if (DIRECT_REMAINING.test(line) && !DIRECT_EXTERNAL_CONTEXT.test(line)) addBlock("DIRECT-REMAINING", line)
+    if (HARD_TAIL.test(line)) addBlock("TAIL-EXCUSE", line)
     if (CHECKPOINT.test(line)) {
       if (!OWNER.test(line)) addBlock("CHECKPOINT-OWNER", line)
       if (CHECKPOINT_LIST_ITEM.test(nextNonblank(lines, index))) addBlock("CHECKPOINT-LIST", line)
