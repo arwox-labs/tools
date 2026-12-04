@@ -35,7 +35,8 @@ function hasNearbyEvidence(lines, index) {
 }
 
 export function classify(text) {
-  const lines = withoutCode(String(text)).split(/\r?\n/)
+  const cleaned = withoutCode(String(text))
+  const lines = cleaned.split(/\r?\n/)
   const block = []
   const note = []
   const blockedLines = new Set()
@@ -45,6 +46,10 @@ export function classify(text) {
     if (!block.includes(reason)) block.push(reason)
     blockedLines.add(line)
   }
+
+  const claimsDone = /^\s*(?:✅|\[Готово\])/u.test(cleaned) || /\[Готово\]/u.test(cleaned)
+  const hasRunner = /RUNNER\s+role=\S+\s+model=\S+/u.test(cleaned)
+  if (claimsDone && !hasRunner) addBlock("NO-CODEX-EVIDENCE", "report claims completion without a RUNNER line")
 
   for (const [index, line] of lines.entries()) {
     if (/^\s*⚪/u.test(line)) addBlock("ACCEPT-RESIDUAL", line)
