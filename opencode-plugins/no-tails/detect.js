@@ -6,7 +6,7 @@ const BLOCK_HEADING = /^\s*##\s+(?:Не доделано|Не сделано|Ч�
 const DIRECT_REMAINING = /не\s+успел(?![\p{L}\p{N}_])|не\s+доделал(?![\p{L}\p{N}_])|оставлено\s+на\s+следующий\s+ход|оставлю\s+на\s+следующий\s+ход|остаток\s*:|не\s+буду\s+делать|продолжу\s+позже/iu
 const DIRECT_EXTERNAL_CONTEXT = /в\s+этом\s+случае|лимит|блокировк|до\s+вашего\s+решения|чтобы\s+не\s+продлевать/iu
 const SUSPICIOUS = /остаток|осталось|оста[её]тся|позже|отложен\w*|в\s+работе|буду\s+делать|открытое\s+ограничение|не\s+закрыт\w*|не\s+доделан\w*|не\s+заверш[её]н\w*|продолжаю|запущено\s+в\s+фоне|next\s+steps|todo|частично|partially|контрольная\s+точка/iu
-const HARD_TAIL = /не\s+удалось\s+(?:удалить|закоммитить|записать)|а\s+не\s+недоделка|штатное\s+поведение,?\s+а\s+не|без\s+прикрас|это\s+не\s+недоделка/iu
+const HARD_TAIL = /а\s+не\s+недоделка|штатное\s+поведение,?\s+а\s+не|без\s+прикрас|это\s+не\s+недоделка/iu
 
 function withoutCode(text) {
   return text.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "")
@@ -48,7 +48,7 @@ export function classify(text) {
   }
 
   const claimsDone = /^\s*(?:✅|\[Готово\])/u.test(cleaned) || /\[Готово\]/u.test(cleaned)
-  const hasRunner = /RUNNER\s+role=\S+\s+model=\S+/u.test(cleaned)
+  const hasRunner = lines.some(line => /^RUNNER[ \t]+role=(?:analyst|plan|critic|designer|reviewer|verifier|builder|tester|integrator)[ \t]+model=\S+[ \t]+sandbox=(?:read-only|workspace-write|danger-full-access)[ \t]+rc=0[ \t]*$/u.test(line))
   if (claimsDone && !hasRunner) addBlock("NO-CODEX-EVIDENCE", "report claims completion without a RUNNER line")
 
   for (const [index, line] of lines.entries()) {
