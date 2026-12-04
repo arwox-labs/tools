@@ -77,7 +77,7 @@ case "$out" in
     /tmp/*) echo "codex-role: отказ по правилу владельца — артефакты не в /tmp, а в tools/docs" >&2; exit 2 ;;
 esac
 
-command -v codex >/dev/null || { echo "codex-role: codex не найден в PATH" >&2; exit 29; }
+command -v codex >/dev/null || { echo "codex-role: codex не найден в PATH" >&2; exit 127; }
 mkdir -p "$out" || exit 2
 [[ -d "$project" ]] || { echo "codex-role: нет каталога проекта '$project'" >&2; exit 2; }
 
@@ -149,7 +149,23 @@ if [[ "$sandbox" == "workspace-write" ]]; then
     trap release_codex_role_lock EXIT
 fi
 before=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | awk '{print $1}')
-start_ts=$(date +%s)
+transcript_path=${artifact%.md}.transcript.jsonl
+for previous in "$artifact" "$artifact.err" "$transcript_path"; do
+    if [[ -e "$previous" || -L "$previous" ]]; then
+        mv -fT -- "$previous" "$previous.prev" 2>/dev/null ||
+            printf 'codex-role: prev-rename skipped\n' >&2
+    fi
+done
+list_codex_sessions() {
+    local sessions=/root/.codex/sessions
+    [[ -d "$sessions" ]] || return 0
+    find "$sessions" -type f -name '*.jsonl' -printf '%p\n' 2>/dev/null | LC_ALL=C sort
+}
+session_snapshot=$snapshot.sessions
+session_snapshot_ok=0
+if list_codex_sessions >"$session_snapshot"; then
+    session_snapshot_ok=1
+fi
 setsid timeout "$timeout_s" codex exec -m "$model" -c model_reasoning_effort="$effort" \
     "${codex_sandbox_config[@]}" \
     -s "$effective_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
@@ -157,9 +173,12 @@ setsid timeout "$timeout_s" codex exec -m "$model" -c model_reasoning_effort="$e
 pgid=$!
 wait $pgid; rc=$?
 transcript=none
-session_jsonl=$(find /root/.codex/sessions -name '*.jsonl' -newermt "@$start_ts" -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
-if [[ -n "$session_jsonl" && -s "$session_jsonl" ]]; then
-    transcript=$(realpath -m -- "$out/$(printf '%02d' "$order")-$role-$(basename "${atom%.md}").transcript.jsonl")
+if [[ $session_snapshot_ok -eq 0 ]] ||
+    ! session_jsonl=$(list_codex_sessions | LC_ALL=C comm -13 "$session_snapshot" -) ||
+    [[ "$session_jsonl" == *$'\n'* ]]; then
+    transcript=ambiguous
+elif [[ -n "$session_jsonl" ]]; then
+    transcript=$(realpath -m -- "$transcript_path")
     cp -f "$session_jsonl" "$transcript" || transcript=none
     if [[ -n "$repo" ]]; then
         if ! /root/workspaces/tools/bin/session-archive --codex "$session_jsonl" --repo "$repo" >/dev/null 2>&1; then
@@ -173,7 +192,7 @@ if [[ $rc -eq 124 ]]; then
     sleep 5
     kill -KILL -$pgid 2>/dev/null || true
 fi
-rm -f "$snapshot"
+rm -f "$snapshot" "$session_snapshot"
 # 28.11 ba-sanatory: `-o/--output-last-message` убран — он падает с
 # `Error: Failed to write last message file ... output path was replaced` и теряет готовый ответ.
 # Guard пустого ответа — проверка непустого "$artifact" ниже.
