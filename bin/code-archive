@@ -52,12 +52,13 @@ CA_STATE_DIR="${CA_STATE_DIR:-/home/gitmirror/state}"
 CA_NOTIFY_ENV="${CA_NOTIFY_ENV:-/root/workspaces/secrets/services/pm2-notify.env}"
 mask(){ sed -E 's#(ghp_|gho_|github_pat_|glpat-|oauth2:)[^@ ]*#***#g'; }
 reason(){
-  local text="$1" line
-  line="$(printf '%s\n' "$text" | mask | LC_ALL=C tr -cd '[:print:]\n' | sed -n '1p')"
+  local text="$1" line LC_ALL=C.UTF-8
+  line="$(printf '%s\n' "$text" | mask | sed -n '1{s/[^[:print:]]//g;p;}')"
   printf '%s' "${line:0:200}"
 }
 err_layer(){
   local class="$1" why="$2"
+  if [[ "$class" == secret ]]; then printf pre-push; return; fi
   case "$why" in
     *'Could not resolve host'*|*'timed out'*|*'Connection refused'*|*'Connection reset'*) printf network; return;;
   esac
@@ -65,7 +66,7 @@ err_layer(){
     usage|no-key) printf config;;
     fetch|not-found|list-fetch|list-shrunk)
       case "$why" in *'Permission denied'*|*'Authentication failed'*|*'HTTP 403'*|*'HTTP 401'*|*'Repository not found'*) printf auth;; *) printf github;; esac;;
-    gitlab|secret|visibility|incomplete)
+    gitlab|visibility|incomplete)
       case "$why" in *'HTTP 403'*|*'HTTP 401'*|*'http=403'*|*'http=401'*) printf auth;; *) printf gitlab;; esac;;
     init|add|ref|no-space) printf disk;;
     *) printf config;;
@@ -75,7 +76,16 @@ state_write(){
   local file="$1" value="$2" tmp="$1.tmp.$$"
   printf '%s\n' "$value" > "$tmp" && mv -f "$tmp" "$file"
 }
-cleanup_state_tmp(){ rm -f "$CA_STATE_DIR"/*.tmp.$$ "${list_tmp:-}"; }
+cleanup_push_tmp(){
+  if [[ -n "${push_tmp:-}" ]]; then
+    rm -rf -- "$push_tmp"
+    push_tmp=
+  fi
+}
+cleanup_state_tmp(){
+  cleanup_push_tmp
+  rm -f "$CA_STATE_DIR"/*.tmp.$$ "${list_tmp:-}"
+}
 trap cleanup_state_tmp EXIT
 # Source base of one owner: the CA_GITHUB_SRC template with %s replaced by the
 # owner (default git@github.com:<owner>). CA_GITHUB_BASE is the by-name source
@@ -378,7 +388,13 @@ mirror_name(){
   fi
   # U8a: push all heads+tags without force; on a "not fast-forward" rejection
   # archive the rejected ref under rewritten/<ts>/<dest-name> and keep going.
-  gl_push "$dst" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' || return 1
+  local push_status=0
+  push_tmp="$(mktemp -d -- "$CA_STATE_DIR/push.XXXXXXXX")" || {
+    result=err:gitlab; error_reason='cannot create push capture directory'; return 1
+  }
+  gl_push "$dst" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' || push_status=$?
+  cleanup_push_tmp
+  (( push_status == 0 )) || return 1
   if ! gl_refs="$(timeout 60 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$dst" ls-remote --refs --heads --tags "$gl_dest" 2>&1)"; then
     result=err:gitlab; error_reason="$gl_refs"; return 1
   fi
@@ -427,25 +443,65 @@ dest_conflict(){
   done < <(timeout 60 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$repo" ls-remote --refs "$gl_dest" "refs/$category/*" 2>/dev/null | awk '{print $2}')
   return 1
 }
+push_log_failure(){
+  (
+    umask 077
+    {
+      flock -x 9 || exit 1
+      {
+        printf '%s repo=%s attempt=%s rc=%s\n' "$(date +%F_%T)" "$name" "$push_attempt" "$push_rc"
+        printf 'stdout:\n'
+        cat -- "$push_tmp/stdout"
+        printf '\nstderr:\n'
+        cat -- "$push_tmp/stderr"
+        printf '\n--- end push ---\n'
+      } | mask >&9
+    } 9>> "${CA_LOG}.push"
+  )
+}
+# Prefer actionable stderr, then porcelain stdout. Git's final summary is a
+# fallback when neither stream contains a more specific diagnostic.
+push_failure_reason(){
+  local line
+  line="$(sed -n -E '/^[[:space:]]*$/d; /^error: failed to push some refs to /d; /^To /d; /^Done$/d; p; q' \
+    "$push_tmp/stderr" "$push_tmp/stdout")"
+  if [[ -z "$line" ]]; then
+    line="$(grep -m1 '^error: failed to push some refs to ' "$push_tmp/stderr" || true)"
+  fi
+  printf '%s' "${line:-push exited with rc=$push_rc}"
+}
+run_gl_push(){
+  local repo="$1" blocked; shift
+  push_attempt=$((push_attempt+1))
+  push_rc=0
+  timeout 1800 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$repo" push --porcelain "$gl_dest" "$@" \
+    > "$push_tmp/stdout" 2> "$push_tmp/stderr" || push_rc=$?
+  (( push_rc != 0 )) || return 0
+  push_log_failure || printf '%s: cannot append failed push to %s\n' "$name" "${CA_LOG}.push" >&2
+  blocked="$(grep -hm1 -E 'BLOCKED: (gitleaks|secret-gate)' "$push_tmp/stderr" "$push_tmp/stdout" | sed -n '1p')" || true
+  if [[ -n "$blocked" ]]; then
+    result=err:secret; error_reason="$blocked"; return 1
+  fi
+}
 gl_push(){
   local repo="$1"; shift
-  local line refspec ref_src ref_dest ref_category dest_name ts rewritten_ref retry_out retry_rc obj
-  local rr rs retry_refs found gobj gref
+  local line refspec ref_src ref_dest ref_category dest_name ts rewritten_ref obj
+  local rr rs retry_refs found gobj gref initial_reason=
+  local push_attempt=0 push_rc
   local -a rewritten_refs=()
-  push_out=$(timeout 1800 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$repo" push --porcelain "$gl_dest" "$@" 2>&1); push_rc=$?
+  run_gl_push "$repo" "$@" || return 1
   # U7f: a source ref vanished between composing the ref list and the push
   # ("error: src refspec <ref> does not match any"), e.g. ship deletes a merged
   # branch while pushing. Not a failure: re-push once against an explicit
   # list of the refs that still exist, so the vanished one is simply skipped.
-  if [[ "$push_rc" != 0 && "$push_out" == *"does not match any"* ]]; then
+  if (( push_rc != 0 )) && grep -Fq 'does not match any' "$push_tmp/stderr" "$push_tmp/stdout"; then
     retry_refs=()
     for rs in "$@"; do
       while read -r rr; do retry_refs+=("$rr"); done < <(expand_refspec "$repo" "$rs")
     done
-    push_out=$(timeout 1800 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$repo" push --porcelain "$gl_dest" "${retry_refs[@]}" 2>&1); push_rc=$?
+    run_gl_push "$repo" "${retry_refs[@]}" || return 1
   fi
-  # U7b: a rejected push whose barrier reports a leaked secret fails as err:secret.
-  if [[ "$push_out" == *"BLOCKED: secret-gate"* ]]; then result="err:secret"; error_reason="$push_out"; return 1; fi
+  if (( push_rc != 0 )); then initial_reason="$(push_failure_reason)"; fi
   while read -r line; do
     [[ "$line" == "!"* ]] || continue
     refspec=$(printf '%s\n' "$line" | awk '{print $2}')
@@ -461,7 +517,7 @@ gl_push(){
     dest_name="${dest_rest#*/}"      # main | server/main
     case "$line" in
       *'[rejected] (non-fast-forward)'*|*'[rejected] (fetch first)'*|*'[rejected] (already exists)'*) ;;
-      *) if ! dest_conflict "$repo" "$ref_dest" "$ref_category"; then result="err:gitlab"; error_reason="$line"; return 1; fi;;
+      *) if ! dest_conflict "$repo" "$ref_dest" "$ref_category"; then result=err:gitlab; error_reason="${initial_reason:-$line}"; return 1; fi;;
     esac
     # Already archived the exact object under the same kind and full leaf? Then
     # a re-push must not add a second rewritten ref — mark it handled and keep
@@ -480,14 +536,13 @@ gl_push(){
     fi
     ts="$(date +%Y%m%d-%H%M%S)"
     rewritten_ref="refs/$ref_category/rewritten/$ts/$dest_name"
-    retry_out=$(timeout 1800 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$repo" push --porcelain "$gl_dest" "$ref_src:$rewritten_ref" 2>&1); retry_rc=$?
-    if [[ "$retry_out" == *"BLOCKED: secret-gate"* ]]; then result="err:secret"; error_reason="$retry_out"; return 1; fi
-    printf '%s\n' "$retry_out" | mask
-    if [[ "$retry_rc" != 0 ]]; then result="err:gitlab"; error_reason="$retry_out"; return 1; fi
+    run_gl_push "$repo" "$ref_src:$rewritten_ref" || return 1
+    cat -- "$push_tmp/stdout" "$push_tmp/stderr" | mask
+    if (( push_rc != 0 )); then result=err:gitlab; error_reason="$(push_failure_reason)"; return 1; fi
     rewritten_refs+=("$ref_dest")
-  done <<< "$push_out"
-  if (( ${#rewritten_refs[@]} == 0 )) && [[ "$push_rc" != 0 ]]; then
-    result="err:gitlab"; error_reason="$push_out"; return 1
+  done <<< "$(< "$push_tmp/stdout")"
+  if (( ${#rewritten_refs[@]} == 0 && push_rc != 0 )); then
+    result=err:gitlab; error_reason="$initial_reason"; return 1
   fi
   if (( ${#rewritten_refs[@]} )); then
     result="ok:gitlab-rewritten ${rewritten_refs[*]}"
