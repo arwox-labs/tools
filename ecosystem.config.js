@@ -1357,7 +1357,7 @@ module.exports = {
     {
       // kint-b24-sync — фоновый цикл синхронизации КИНТ→Б24 с активными часами.
       // Интервал и окно активности — из env (SYNC_POLL_SEC, SYNC_ACTIVE_FROM/TO, SYNC_TZ).
-      // SYNC_FROM_DATE=2026-11-26 — жёсткая нижняя граница: раньше этой даты ничего не выгружается.
+      // SYNC_FROM_DATE=2026-11-30 — жёсткая нижняя граница: раньше этой даты ничего не выгружается.
       name: 'kint-b24-sync',
       time: true,
       merge_logs: true,
@@ -1373,7 +1373,7 @@ module.exports = {
       exp_backoff_restart_delay: 2000,
       env: {
         ...kintDemoEnv,
-        SYNC_FROM_DATE: '2026-11-26',
+        SYNC_FROM_DATE: '2026-11-30',
         SYNC_POLL_SEC: '5',
         SYNC_ACTIVE_FROM: '07:00',
         SYNC_ACTIVE_TO: '22:00',

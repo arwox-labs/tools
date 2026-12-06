@@ -1,0 +1,112 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.171.0
+--------
+workdir: /root/workspaces/projects
+model: gpt-6-luna
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR, /root/workspaces/projects/.agent-work, /root/workspaces/projects/.beads, /root/workspaces/tools/.beads, /root/workspaces/tools/docs, /root/workspaces/tools/state, /root/.local/share/opencode/log] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a24bf7-8325-7c13-8d1b-a74365c7187f
+--------
+user
+ЦЕЛЬ: создать глобальный скилл `project-init`, который по контракту S2 инициализирует проект один раз и проверяет результат.
+
+ФАЙЛЫ (три): /root/.agents/skills/project-init/SKILL.md, /root/.agents/skills/project-init/templates/agents-php.md, /root/.agents/skills/project-init/templates/agents-python.md
+
+КОНТРАКТ SKILL.md: YAML frontmatter `name: project-init`, `description:` не длиннее 350 символов, третье лицо, с триггерами («инициализируй проект», «настрой проект», «project init»). Тело ≤120 строк: когда применять, вход (путь проекта), шаги 1–6 строго по `docs/plans/2026-12-06-init-contract.md` (стек по манифестам, `docs/architecture.md`, локальный `AGENTS.md` из шаблона, `.agent/init.json` с hash/version/files/init_at/by, повторный запуск при совпавшем хеше ничего не делает, отчёт в `docs/passport`), запреты (не переписывать глобальные правила, read-only режим), одна проверка на каждый блок чеклиста.
+КОНТРАКТ шаблонов: ≤120 строк каждый, разделы «Стек», «Команды», «Границы», «Архитектура» со ссылкой на docs/architecture.md, поле версии контракта; php — composer/phpunit, python — venv/pytest, без выдуманных команд (если команда неизвестна, писать «уточнить по манифесту»).
+
+ПРОВЕРКИ (дословно):
+1. `head -3 /root/.agents/skills/project-init/SKILL.md` → frontmatter с name и description.
+2. `wc -l /root/.agents/skills/project-init/SKILL.md /root/.agents/skills/project-init/templates/*.md` → каждое ≤120.
+3. `grep -c 'init.json' /root/.agents/skills/project-init/SKILL.md` → ≥1, `grep -c 'hash' ...` → ≥1.
+
+ЗАПРЕТЫ: не трогать другие скиллы, не менять глобальные AGENTS.md, без git, без bd, без запуска инициализации на реальных проектах.
+ПРОВАЛ: нет frontmatter, шаблон длиннее 120 строк, выдуманная команда.
+
+Назначение: Реализуй согласованное изменение в разрешённых файлах.
+Вход: Атом, план, проект решения и подтверждённые факты.
+Выход: Патч и отчёт о затронутых файлах и выполненных проверках с вердиктом «реализовано» или «заблокировано».
+Границы: Не расширяй объём работ, не выдавай независимый вердикт по своей работе, не пиши паспорт и не коммить.
+
+Книговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+codex
+Проверю контракт из плана и состояние трёх целевых путей, затем подготовлю только эти файлы и выполню ровно указанные проверки. Ограничение среды: запись разрешена в `/root/workspaces/projects`, а целевые файлы находятся в `/root/.agents`; проверю, доступна ли там запись без обхода ограничений.
+exec
+/bin/bash -lc "cat docs/plans/2026-12-06-init-contract.md && printf '\\n--- TARGETS ---\\n' && ls -ld /root/.agents/skills /root/.agents/skills/project-init /root/.agents/skills/project-init/templates 2>&1 && printf '\\n--- EXISTING FILES ---\\n' && for f in /root/.agents/skills/project-init/SKILL.md /root/.agents/skills/project-init/templates/agents-php.md /root/.agents/skills/project-init/templates/agents-python.md; do if [ -f \""'$f" ]; then sed -n '"'1,180p' \""'$f"; else printf '"'MISSING %s\\n' \""'$f"; fi; done' in /root/workspaces/projects
+ exited 2 in 66ms:
+# Контракт инициализации проекта (S2, 2026-12-06)
+
+## 1. Флаг: `.agent/init.json`
+
+Обязательные поля:
+
+| поле | тип | смысл |
+|---|---|---|
+| `version` | integer | версия контракта, сейчас 1 |
+| `stack` | array[string] | определённые стеки: `php`, `python`, `node.js`, `typescript`, `javascript`, `html`, `css`, `go` |
+| `files` | array[string] | какие локальные файлы созданы: `AGENTS.md`, `docs/architecture.md` |
+| `hash` | string | sha256 от конкатенации сигналов стека (манифесты и точки входа) на момент инициализации |
+| `init_at` | string | ISO-8601 время инициализации |
+| `by` | string | роль и модель, выполнившая инициализацию |
+
+Правило одного раза: перед запуском считается `hash`. Совпал с записанным — инициализация не выполняется, ответ «уже инициализирован». Не совпал — выполняется заново, старый флаг перезаписывается, разница попадает в отчёт.
+
+## 2. Чеклист инициализации (шесть блоков, у каждого критерий)
+
+| # | Блок | Что проверяется | Критерий |
+|---|---|---|---|
+| 1 | Архитектура | структура каталогов, точки входа, границы модулей | описано в `docs/architecture.md`, у каждого модуля назначение |
+| 2 | Стек | языки, фреймворки, версии из манифестов | совпадает с манифестами, не выдумано |
+| 3 | Зависимости | менеджер, файл блокировки, команда установки | команда указана и выполнима |
+| 4 | Команды | сборка, тесты, запуск, проверка типов | каждая команда записана в `AGENTS.md` |
+| 5 | Границы правок | что нельзя менять, где секреты, где сгенерированное | список из 3–7 строк в `AGENTS.md` |
+| 6 | Режим | `dev` или `read-only` | `read-only` запрещает создавать файлы кроме флага и отчёта |
+
+## 3. Локальный `AGENTS.md` (тонкий)
+
+Разделы ровно эти: стек, команды, границы, ссылка на `docs/architecture.md`, дата и версия контракта. Глобальные правила не дублируются — только ссылка на них. Верхняя граница 120 строк, иначе шаблон считается неверным.
+
+## 4. Отчёт
+
+После инициализации роль пишет `docs/passport/<дата>-<проект>-init.md`: по строке на каждый блок чеклиста, вердикт последней строкой `PASSPORT: PASS` или `PASSPORT: FAIL: <блок>`.
+
+## 5. Проверки контракта
+
+1. Флаг парсится как JSON и содержит все шесть полей.
+2. Повторный запуск при совпавшем хеше не создаёт и не меняет файлов.
+3. `read-only` проект не получает ничего, кроме флага и отчёта.
+4. Локальный `AGENTS.md` не длиннее 120 строк и содержит все пять разделов.
+
+## 6. Что здесь не делается
+
+Глобальные `AGENTS.md` не переписываются; скилл инициализации появится на S3 и будет только исполнять этот контракт.
+--- TARGETS ---
+ls: cannot access '/root/.agents/skills/project-init': No such file or directory
+ls: cannot access '/root/.agents/skills/project-init/templates': No such file or directory
+drwxr-xr-x 38 root root 4096 Dec  6 18:27 /root/.agents/skills
+
+2026-12-06T15:28:05.803563Z ERROR codex_core::tools::router: error=patch rejected: writing outside of the project; rejected by user approval settings
+codex
+Контракт подтверждён: шаблоны должны содержать только проектные правила с датой/версией, а флаг — перечисленные поля и логику совпадения хеша. Запись через разрешённый файловый инструмент отклонена ограничением среды (`writing outside of the project`); запускаю предписанные проверки целевых путей, чтобы зафиксировать фактическое состояние.
+exec
+/bin/bash -lc "head -3 /root/.agents/skills/project-init/SKILL.md; wc -l /root/.agents/skills/project-init/SKILL.md /root/.agents/skills/project-init/templates/*.md; grep -c 'init.json' /root/.agents/skills/project-init/SKILL.md; grep -c 'hash' /root/.agents/skills/project-init/SKILL.md" in /root/workspaces/projects
+ exited 2 in 59ms:
+head: cannot open '/root/.agents/skills/project-init/SKILL.md' for reading: No such file or directory
+wc: /root/.agents/skills/project-init/SKILL.md: No such file or directory
+wc: '/root/.agents/skills/project-init/templates/*.md': No such file or directory
+0 total
+grep: /root/.agents/skills/project-init/SKILL.md: No such file or directory
+grep: /root/.agents/skills/project-init/SKILL.md: No such file or directory
+
+codex
+**Вердикт: заблокировано.** Подготовленный патч не удалось записать: среда отклонила запись в `/root/.agents/skills/project-init/` как выходящую за пределы разрешённого проекта. Файлы не созданы.
+
+Все три предписанные проверки запущены; они завершились ошибкой, потому что целевые файлы отсутствуют. Причина блокировки — ограничение файловой записи среды.
+tokens used
+59,668
