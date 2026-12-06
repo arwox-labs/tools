@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Inventory first-level projects and their root-level stack markers."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+
+PROJECTS_ROOT = Path("/root/workspaces/projects")
+STACKS = (
+    "css",
+    "electron",
+    "go",
+    "html",
+    "javascript",
+    "node.js",
+    "php",
+    "python",
+    "typescript",
+)
+SKIP_PARTS = ("-wt-", "-floating", "-final", "-backup")
+
+
+class InventoryReadError(Exception):
+    pass
+
+
+def _root_files(path: Path) -> set[str]:
+    try:
+        return {entry.name for entry in os.scandir(path) if entry.is_file()}
+    except OSError as exc:
+        raise InventoryReadError(f"cannot read {path}: {exc}") from exc
+
+
+def _has_git(path: Path) -> bool:
+    try:
+        return (path / ".git").exists()
+    except OSError as exc:
+        raise InventoryReadError(f"cannot inspect {path / '.git'}: {exc}") from exc
+
+
+def _stack_for(path: Path) -> list[str]:
+    files = _root_files(path)
+    stacks: set[str] = set()
+
+    if "composer.json" in files or any(name.endswith(".php") for name in files):
+        stacks.add("php")
+    if (
+        {"pyproject.toml", "requirements.txt", "manage.py"} & files
+        or any(name.endswith(".py") for name in files)
+    ):
+        stacks.add("python")
+    if "package.json" in files:
+        stacks.add("node.js")
+        try:
+            if "electron" in (path / "package.json").read_text(encoding="utf-8").lower():
+                stacks.add("electron")
+        except (OSError, UnicodeError) as exc:
+            raise InventoryReadError(f"cannot read {path / 'package.json'}: {exc}") from exc
+    if "tsconfig.json" in files or any(name.endswith(".ts") for name in files):
+        stacks.add("typescript")
+    if any(name.endswith(".js") for name in files):
+        stacks.add("javascript")
+    if any(name.endswith(".html") for name in files):
+        stacks.add("html")
+    if any(name.endswith(".css") for name in files):
+        stacks.add("css")
+    if "go.mod" in files:
+        stacks.add("go")
+    return sorted(stacks)
+
+
+def inventory(root: Path = PROJECTS_ROOT) -> list[dict[str, object]]:
+    try:
+        entries = list(os.scandir(root))
+    except OSError as exc:
+        raise InventoryReadError(f"cannot read {root}: {exc}") from exc
+
+    projects: list[dict[str, object]] = []
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        if entry.name.startswith("."):
+            continue
+        if any(part in entry.name for part in SKIP_PARTS):
+            continue
+        path = Path(entry.path)
+        if not _has_git(path):
+            continue
+        files = _root_files(path)
+        projects.append(
+            {
+                "name": entry.name,
+                "path": str(path),
+                "stack": _stack_for(path),
+                "has_agents": "AGENTS.md" in files,
+                "has_claude": "CLAUDE.md" in files,
+                "has_flag": (path / ".agent" / "init.json").is_file(),
+                # Git commands and reading .git/config are prohibited by the task.
+                "git_remote": None,
+            }
+        )
+    return sorted(projects, key=lambda project: str(project["name"]).casefold())
+
+
+def summary(projects: list[dict[str, object]]) -> str:
+    agents = sum(bool(project["has_agents"]) for project in projects)
+    flags = sum(bool(project["has_flag"]) for project in projects)
+    counts = {stack: 0 for stack in STACKS}
+    for project in projects:
+        for stack in project["stack"]:  # type: ignore[union-attr]
+            counts[str(stack)] += 1
+    stack_summary = ",".join(f"{stack}:{counts[stack]}" for stack in STACKS)
+    return f"projects={len(projects)} with_agents={agents} with_flag={flags} stacks={stack_summary}"
+
+
+def markdown(projects: list[dict[str, object]]) -> str:
+    lines = [
+        "| name | path | stack | has_agents | has_claude | has_flag | git_remote |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for project in projects:
+        cells = (
+            str(project["name"]),
+            str(project["path"]),
+            ", ".join(project["stack"]),  # type: ignore[arg-type]
+            str(project["has_agents"]).lower(),
+            str(project["has_claude"]).lower(),
+            str(project["has_flag"]).lower(),
+            "null" if project["git_remote"] is None else str(project["git_remote"]),
+        )
+        lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
+    lines.append("")
+    lines.append(summary(projects))
+    return "\n".join(lines) + "\n"
+
+
+def self_test() -> bool:
+    try:
+        with tempfile.TemporaryDirectory(prefix="project-inventory-") as temp:
+            root = Path(temp)
+            cases = {
+                "python-app": ("requirements.txt", ""),
+                "node-app": ("package.json", '{"name":"test"}'),
+                "php-app": ("composer.json", "{}"),
+                "noise": ("README.md", "ignored without git"),
+                "excluded-wt-copy": ("package.json", '{"electron":""}'),
+            }
+            for name, (marker, content) in cases.items():
+                folder = root / name
+                folder.mkdir()
+                (folder / marker).write_text(content, encoding="utf-8")
+                if name != "noise":
+                    (folder / ".git").mkdir()
+            projects = inventory(root)
+            detected = {str(project["name"]): project["stack"] for project in projects}
+            check_one = len(projects) == 3 and detected == {
+                "node-app": ["node.js"],
+                "php-app": ["php"],
+                "python-app": ["python"],
+            }
+            check_two = "excluded-wt-project" not in detected
+            check_three = summary(projects) == (
+                "projects=3 with_agents=0 with_flag=0 "
+                "stacks=css:0,electron:0,go:0,html:0,javascript:0,node.js:1,php:1,python:1,typescript:0"
+            )
+            if check_one and check_two and check_three:
+                print("project-inventory: 3/3 ok")
+                return True
+            print(f"project-inventory: self-test failed ({sum((check_one, check_two, check_three))}/3)", file=sys.stderr)
+            return False
+    except (OSError, InventoryReadError) as exc:
+        print(f"project-inventory: self-test error: {exc}", file=sys.stderr)
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="print a JSON array")
+    parser.add_argument("--write", metavar="FILE", help="write Markdown output to FILE")
+    parser.add_argument("--self-test", action="store_true", help="run the built-in checks")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return 0 if self_test() else 2
+    if args.json and args.write:
+        parser.error("--json and --write cannot be combined")
+    try:
+        projects = inventory()
+        output = json.dumps(projects, ensure_ascii=False, indent=2) + "\n" if args.json else markdown(projects)
+        if args.write:
+            Path(args.write).write_text(output, encoding="utf-8")
+        else:
+            sys.stdout.write(output)
+        return 0
+    except (InventoryReadError, OSError) as exc:
+        print(f"project-inventory: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
