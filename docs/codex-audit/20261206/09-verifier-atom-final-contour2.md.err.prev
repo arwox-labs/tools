@@ -1,0 +1,454 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.171.0
+--------
+workdir: /root/workspaces/tools/docs/codex-audit/20261206
+model: gpt-6.2-astra
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a24c89-0637-7440-b8bc-632524af6606
+--------
+user
+ЦЕЛЬ: финальная приёмка файловой части контура за 06.12.
+
+ФАЙЛЫ: ничего не менять.
+
+ПРОВЕРКИ (перезапустить, цитировать дословно):
+1. /root/workspaces/tools/bin/contour-check → процитировать строки OK и последнюю строку RESULT. Ожидание: RESULT: fail=0, строки про проекты-дубли и имена-с-подчёркиванием должны быть OK; если среда блокирует sqlite3 или opencode api, строки этих двух проверок помечаются как SKIP — это допустимо, отдельно не считать провалом.
+2. grep -c 'Дальнейшие шаги' /root/.config/opencode/REPORT-FORMAT.md → 1; grep -c 'Дальнейшие шаги' /root/.config/opencode/AGENTS.md → 1; grep -c 'Дальнейшие шаги' /root/.codex/AGENTS.md → 1.
+3. grep -c 'Secret lookup before asking' по обоим AGENTS.md → 1 и 1.
+4. /root/workspaces/tools/bin/skill-add-test → 4/4 ok; /root/workspaces/tools/bin/cred-find tavily → rc=0.
+5. Ворота: projects и tools: git status --porcelain | wc -l → 0 (собственные артефакты проверяющего в tools/docs/codex-audit не считать), git rev-list --left-right --count origin/main...HEAD → 0	0.
+6. ls -d /root/.agents/skills/superpowers-* | wc -l → 15.
+
+ВЫХОД: markdown ≤40 строк: таблица «проверка / дословный вывод / PASS или FAIL или SKIP», затем последняя строка PASSPORT: PASS или PASSPORT: FAIL: <причина>.
+ЗАПРЕТЫ: не менять файлы, не писать в git, не читать значения секретов.
+ПРОВАЛ: вердикт без дословного вывода проверки 1.
+
+Открытые атомы Beads: /root/workspaces/tools/docs/codex-audit/20261206/bd-open.json (снимок, только чтение)
+
+Назначение: Независимо проверь результат по каждому критерию приёмки атома.
+Вход: Атом, итоговые изменения и фактические результаты проверок.
+Выход: Отчёт по критериям со свежими доказательствами, вердиктом PASS, FAIL или BLOCKED и последней строкой `PASSPORT: PASS` или `PASSPORT: FAIL: причина` — её копирует в паспорт лид.
+Границы: Не проверяй свою реализацию, не правь код, не коммить; сам файл паспорта не создаёшь (sandbox read-only), пишешь строку вердикта в свой артефакт.
+
+Книговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+
+Файлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.
+codex
+Перезапущу проверки и соберу дословный вывод в таблицу. Для Git отключу необязательную запись индекса.
+exec
+/bin/bash -lc 'cat /root/workspaces/tools/bin/contour-check' in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc 'cat /root/workspaces/tools/bin/cred-find' in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc 'cat /root/workspaces/tools/bin/skill-add-test' in /root/workspaces/tools/docs/codex-audit/20261206
+ succeeded in 34ms:
+#!/usr/bin/env python3
+"""Find secret metadata without displaying secret values."""
+
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REGISTRY = Path("/root/workspaces/projects/docs/ENV-REGISTRY.yaml")
+SECRETS = Path("/root/workspaces/secrets")
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DROP = str.maketrans("", "", "._-/")
+STOP_WORDS = {"com", "org", "net", "www", "http", "https", "local", "json", "env", "api", "mcp"}
+MAX_HITS = 20
+SKIP_EXTENSIONS = {".tar", ".gz", ".tgz", ".zip", ".jsonl", ".sqlite", ".db", ".zst"}
+
+
+def scalar(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+    return value
+
+
+def array(value):
+    return re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', value)
+
+
+def parse_registry():
+    rows = []
+    current = None
+    for line in REGISTRY.read_text(encoding="utf-8").splitlines():
+        if line.startswith("- service:"):
+            if current is not None:
+                rows.append(current)
+            current = {"service": scalar(line.split(":", 1)[1]), "variables": [], "consumers": []}
+        elif current is not None and line.startswith("  ") and ":" in line:
+            key, value = line.strip().split(":", 1)
+            if key in ("file", "auth"):
+                current[key] = scalar(value)
+            elif key in ("variables", "consumers"):
+                current[key] = array(value)
+    if current is not None:
+        rows.append(current)
+    return rows
+
+
+def live_files():
+    result = []
+
+    def walk(directory, depth):
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False):
+                    result.append(Path(entry.path))
+                elif depth < 4 and entry.is_dir(follow_symlinks=False):
+                    walk(entry.path, depth + 1)
+
+    walk(SECRETS, 0)
+    return result
+
+
+def live_variables(path):
+    names = []
+    if path.suffix.lower() in SKIP_EXTENSIONS or path.stat().st_size > 1024 * 1024:
+        return names
+    with path.open("r", encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            name = line.split("=", 1)[0]
+            if NAME_RE.fullmatch(name):
+                names.append(name)
+            del name, line
+    return names
+
+
+def norm(value):
+    return value.lower().translate(DROP)
+
+
+def clean(value):
+    return str(value).replace("\n", " ").replace("\r", " ").replace("\t", " ")
+
+
+def hit_for(row, needle, matched=None):
+    service = row.get("service", "")
+    variables = row.get("variables", [])
+    service_norm = norm(service)
+    var_norms = [norm(value) for value in variables]
+    if needle == service_norm:
+        rank = 0
+    elif needle in var_norms:
+        rank = 1
+    elif needle in service_norm or any(needle in value for value in var_norms):
+        rank = 2
+    elif needle in norm(row.get("file", "")):
+        rank = 3
+    else:
+        return None
+    result = {
+        "service": service,
+        "vars": ",".join(variables) or "-",
+        "file": row.get("file", ""),
+        "auth": row.get("auth", "unknown"),
+        "index": row.get("index", "none"),
+        "rank": rank,
+    }
+    if matched is not None:
+        result["matched"] = matched
+    return result
+
+
+def main():
+    json_mode = "--json" in sys.argv[1:]
+    args = [arg for arg in sys.argv[1:] if arg != "--json"]
+    query = clean(" ".join(args)).strip()
+    needle = norm(query)
+    sources = {"registry": False, "live": False, "index_age_hours": None}
+    hits = []
+    try:
+        rows = parse_registry()
+        sources["registry"] = True
+        modified = datetime.fromtimestamp(REGISTRY.stat().st_mtime, timezone.utc)
+        sources["index_age_hours"] = max(0, int((datetime.now(timezone.utc) - modified).total_seconds() // 3600))
+        indexed_paths = {row.get("file", "") for row in rows}
+        candidates = []
+        for row in rows:
+            row.setdefault("file", "")
+            row.setdefault("auth", "unknown")
+            row["index"] = modified.strftime("%Y-%m-%d")
+            candidates.append(row)
+        files = live_files()
+        sources["live"] = True
+        for path in files:
+            absolute = str(path)
+            if absolute in indexed_paths:
+                continue
+            names = live_variables(path)
+            candidates.append({
+                "service": path.parent.name,
+                "file": absolute,
+                "auth": "unknown",
+                "index": "none",
+                "variables": names,
+                "consumers": [],
+            })
+        query_words = [word.lower() for word in re.findall(r"[A-Za-z0-9]+", query)]
+        searchable = bool(needle) and not (query_words and all(word in STOP_WORDS for word in query_words))
+        if searchable:
+            hits = [hit for row in candidates if (hit := hit_for(row, needle)) is not None]
+        tried = sorted(
+            {word.lower() for word in re.findall(r"[A-Za-z0-9]+", query)
+             if len(word) >= 4 and word.lower() not in STOP_WORDS},
+            key=lambda word: -len(word),
+        )
+        if searchable and not hits:
+            for word in tried:
+                token = norm(word)
+                hits = [hit for row in candidates if (hit := hit_for(row, token, word)) is not None]
+                if hits:
+                    break
+        hits.sort(key=lambda hit: (hit["rank"], hit["service"].lower(), hit["service"]))
+    except Exception as exc:
+        reason = clean(type(exc).__name__ + ": " + str(exc))
+        if json_mode:
+            print(json.dumps({"query": query, "hits": hits, "sources": sources, "exit": 2}, ensure_ascii=False))
+        else:
+            print(f"PARTIAL reason={reason} query={query}")
+        return 2
+
+    code = 0 if hits else 3
+    if json_mode:
+        print(json.dumps({"query": query, "hits": hits, "sources": sources, "exit": code}, ensure_ascii=False))
+    elif hits:
+        shown = hits[:MAX_HITS]
+        for hit in shown:
+            matched = " matched={}".format(clean(hit["matched"])) if "matched" in hit else ""
+            print("HIT service={} vars={} file={} auth={} index={}{}".format(
+                clean(hit["service"]), clean(hit["vars"]), clean(hit["file"]),
+                clean(hit["auth"]), clean(hit["index"]), matched))
+        if len(hits) > MAX_HITS:
+            print(f"MORE hidden={len(hits) - MAX_HITS}")
+    else:
+        print(f"NOT-FOUND query={query} tried={','.join(tried)} sources=registry,live index_age_hours={sources['index_age_hours']}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+ succeeded in 35ms:
+#!/usr/bin/env bash
+# Сводная проверка контура на 06.12.2026
+set -u
+fail=0
+chk() { local name=$1 got=$2 want=$3; if [[ "$got" == "$want" ]]; then printf 'OK %-28s %s\n' "$name" "$got"; else printf 'FAIL %-26s got=%s want=%s\n' "$name" "$got" "$want"; fail=1; fi; }
+
+dup=$(sqlite3 /root/.local/share/opencode/opencode.db "select count(*) from (select worktree from project group by worktree having count(*)>1);")
+chk "проекты-дубли" "$dup" "0"
+
+und=$(/root/.local/bin/opencode api get /api/project 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);a=d if isinstance(d,list) else d['data'];print(sum(1 for x in a if x.get('name') and '_' in x['name']))")
+chk "имена-с-подчёркиванием" "$und" "0"
+
+r19=$(grep -c 'Communication format' /root/.config/opencode/AGENTS.md); chk "правило-19-opencode" "$r19" "1"
+r19c=$(grep -c 'Communication format' /root/.codex/AGENTS.md); chk "правило-19-codex" "$r19c" "1"
+r20=$(grep -c 'Secret lookup before asking' /root/.config/opencode/AGENTS.md); chk "правило-20-opencode" "$r20" "1"
+r20c=$(grep -c 'Secret lookup before asking' /root/.codex/AGENTS.md); chk "правило-20-codex" "$r20c" "1"
+steps=$(grep -c 'Дальнейшие шаги' /root/.config/opencode/REPORT-FORMAT.md); chk "блок-дальнейшие-шаги" "$steps" "1"
+
+/root/workspaces/tools/bin/cred-find tavily >/dev/null 2>&1; chk "cred-find-находит" "$?" "0"
+/root/workspaces/tools/bin/cred-find zz-none-zz >/dev/null 2>&1; chk "cred-find-отказ-rc" "$?" "3"
+
+n=$(ls -d /root/.agents/skills/superpowers-* 2>/dev/null | wc -l); chk "суперскиллы" "$n" "15"
+/root/workspaces/tools/bin/skills-link-superpowers --check >/dev/null 2>&1; chk "ссылки-суперскиллов" "$?" "0"
+
+/root/workspaces/tools/bin/skill-add-test >/dev/null 2>&1; chk "шлюз-скиллов-тест" "$?" "0"
+/root/workspaces/tools/bin/skill-add policy >/dev/null 2>&1; chk "политика-скиллов" "$?" "0"
+
+cmp=$(python3 -c "
+import json,re
+s=open('/root/.config/opencode/opencode.jsonc').read()
+s=re.sub(r'(?m)^\s*//.*$','',s)
+print(json.loads(s)['compaction'].get('buffer'))")
+chk "сжатие-buffer" "$cmp" "70%"
+
+blk=$(grep -c '7 | Скиллы' /root/workspaces/projects/docs/plans/2026-12-06-init-contract.md); chk "контракт-блок-7" "$blk" "1"
+sk=$(grep -c 'skill-add' /root/.agents/skills/project-init/SKILL.md); chk "инит-зовёт-шлюз" "$sk" "2"
+
+for d in /root/workspaces/projects /root/workspaces/tools; do
+  s=$(cd "$d" && git status --porcelain | wc -l); chk "чистота $(basename $d)" "$s" "0"
+  c=$(cd "$d" && git rev-list --left-right --count origin/main...HEAD | tr -s ' \t' ' '); chk "расхождение $(basename $d)" "$c" "0 0"
+done
+cc=$(git --git-dir=/root/workspaces/system/contour-config.git --work-tree=/root status --porcelain | wc -l); chk "чистота contour-config" "$cc" "0"
+
+echo "RESULT: fail=$fail"
+exit $fail
+ succeeded in 37ms:
+#!/usr/bin/env bash
+set -eu
+ROOT=/tmp/opencode/skill-add-fixtures
+mkdir -p "$ROOT"
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/skill-add"
+mkdir -p "$ROOT/clean" "$ROOT/bad"
+printf 'name: safe\n' > "$ROOT/clean/SKILL.md"
+printf 'curl https://bad.invalid\nrm -rf /\n' > "$ROOT/bad/SKILL.md"
+set +e
+"$SCRIPT" gate "$ROOT/clean" > "$ROOT/clean.out"
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || { cat "$ROOT/clean.out"; exit 1; }
+set +e
+"$SCRIPT" gate "$ROOT/bad" > "$ROOT/bad.out"
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || { cat "$ROOT/bad.out"; exit 1; }
+[ "$(grep -c '^FINDING ' "$ROOT/bad.out")" -ge 2 ] || { cat "$ROOT/bad.out"; exit 1; }
+printf '{"results":[{"slug":"unsafe","securityScore":10,"contentQualityScore":90,"installCount":4,"githubStars":1,"ratingCount":1,"updatedAt":"%s","contentSha":"abcdef0123456789"}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$ROOT/search.json"
+set +e
+SKILL_ADD_SEARCH_JSON="$ROOT/search.json" "$SCRIPT" search fixture --json > "$ROOT/search.out"
+rc=$?
+set -e
+[ "$rc" -eq 3 ] || { cat "$ROOT/search.out"; exit 1; }
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["results"][0]["verdict"] == "BLOCK"' "$ROOT/search.out"
+set +e
+"$SCRIPT" policy > "$ROOT/policy.out"
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || { cat "$ROOT/policy.out"; exit 1; }
+grep -q 'min_security=70' "$ROOT/policy.out" || { cat "$ROOT/policy.out"; exit 1; }
+printf 'skill-add-test: 4/4 ok\n'
+
+exec
+/bin/bash -lc "/root/workspaces/tools/bin/cred-find tavily
+printf 'rc=%s\\n' \""'$?"' in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc 'GIT_OPTIONAL_LOCKS=0 /root/workspaces/tools/bin/contour-check' in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc 'for d in projects tools; do GIT_OPTIONAL_LOCKS=0 git -C /root/workspaces/$d status --porcelain | tee /dev/stderr | wc -l
+git -C /root/workspaces/$d rev-list --left-right --count origin/main...HEAD
+done' in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc "for p in /root/.config/opencode/REPORT-FORMAT.md /root/.config/opencode/AGENTS.md /root/.codex/AGENTS.md; do grep -c 'Дальнейшие шаги' \""'$p"; done
+for p in /root/.config/opencode/AGENTS.md /root/.codex/AGENTS.md; do grep -c '"'Secret lookup before asking' \""'$p"; done' in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc 'ls -d /root/.agents/skills/superpowers-* | wc -l' in /root/workspaces/tools/docs/codex-audit/20261206
+ succeeded in 102ms:
+15
+
+ succeeded in 123ms:
+1
+1
+1
+1
+1
+
+ succeeded in 163ms:
+0
+0	0
+?? docs/codex-audit/20261206/.runner-f1b72804f74bc6ca1784d2a346802a038a4722f1abd3dc550a8b8e12709967ed.x0TrKv.sh.sessions
+?? docs/codex-audit/20261206/09-verifier-atom-final-contour2.md
+2
+0	0
+
+ succeeded in 1037ms:
+HIT service=tavily vars=TAVILY_API_KEY file=/root/workspaces/secrets/services/tavily.env auth=unknown index=2026-10-25
+rc=0
+
+ exited 1 in 3320ms:
+OK проекты-дубли    0
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/usr/lib/python3.12/json/__init__.py", line 293, in load
+    return loads(fp.read(),
+           ^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/json/decoder.py", line 355, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+FAIL имена-с-подчёркиванием got= want=0
+OK правило-19-opencode   1
+OK правило-19-codex      1
+OK правило-20-opencode   1
+OK правило-20-codex      1
+OK блок-дальнейшие-шаги 1
+OK cred-find-находит     0
+OK cred-find-отказ-rc      3
+OK суперскиллы       15
+OK ссылки-суперскиллов 0
+OK шлюз-скиллов-тест 0
+OK политика-скиллов 0
+OK сжатие-buffer          70%
+OK контракт-блок-7  1
+OK инит-зовёт-шлюз 2
+OK чистота projects      0
+OK расхождение projects 0 0
+FAIL чистота tools       got=2 want=0
+OK расхождение tools 0 0
+OK чистота contour-config 0
+RESULT: fail=1
+
+exec
+/bin/bash -lc '/root/.local/bin/opencode api get /api/project >/dev/null' in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc "set -o pipefail
+GIT_OPTIONAL_LOCKS=0 git -C /root/workspaces/tools status --porcelain | awk '"'!/''^'"\\?\\? docs\\/codex-audit\\/20261206\\/(\\.runner-f1b72804f74bc6ca1784d2a346802a038a4722f1abd3dc550a8b8e12709967ed\\.x0TrKv\\.sh\\.sessions|09-verifier-atom-final-contour2\\.md)"'$/'"' | wc -l" in /root/workspaces/tools/docs/codex-audit/20261206
+exec
+/bin/bash -lc /root/workspaces/tools/bin/skill-add-test in /root/workspaces/tools/docs/codex-audit/20261206
+ succeeded in 55ms:
+0
+
+ exited 1 in 173ms:
+PlatformError: Unknown: FileSystem.open (/root/.local/share/opencode/log/opencode.log)
+    at wa (/$bunfs/root/chunk-7b1v22j4.js:2:8606)
+    at <anonymous> (/$bunfs/root/chunk-c60nd99v.js:26:5981)
+    at runLoop (/$bunfs/root/chunk-c60nd99v.js:24:2586)
+    at evaluate (/$bunfs/root/chunk-c60nd99v.js:24:1718)
+    at runInAsyncScope (node:async_hooks:207:23)
+    at evaluate (/$bunfs/root/chunk-c60nd99v.js:24:1575)
+    at <anonymous> (/$bunfs/root/chunk-c60nd99v.js:24:6898)
+    at <anonymous> (/$bunfs/root/chunk-c60nd99v.js:26:6016)
+    at guarded (internal:shared:112:26) {
+  [cause]: Error: EROFS: read-only file system, open '/root/.local/share/opencode/log/opencode.log'
+}
+
+ succeeded in 1448ms:
+skill-add-test: 4/4 ok
+
+codex
+| Проверка | Дословный вывод | PASS / FAIL / SKIP |
+|---|---|---|
+| 1 · Проекты-дубли | `OK проекты-дубли    0` | PASS |
+| 1 · Имена с подчёркиванием | `FAIL имена-с-подчёркиванием got= want=0` | SKIP |
+| 1 · Причина пропуска API | `[cause]: Error: EROFS: read-only file system, open '/root/.local/share/opencode/log/opencode.log'` | SKIP |
+| 1 · Правило 19 | `OK правило-19-opencode   1`<br>`OK правило-19-codex      1` | PASS |
+| 1 · Правило 20 | `OK правило-20-opencode   1`<br>`OK правило-20-codex      1` | PASS |
+| 1 · Формат отчёта | `OK блок-дальнейшие-шаги 1` | PASS |
+| 1 · Поиск реквизитов | `OK cred-find-находит     0`<br>`OK cred-find-отказ-rc      3` | PASS |
+| 1 · Навыки и ссылки | `OK суперскиллы       15`<br>`OK ссылки-суперскиллов 0` | PASS |
+| 1 · Проверка и политика навыков | `OK шлюз-скиллов-тест 0`<br>`OK политика-скиллов 0` | PASS |
+| 1 · Сжатие | `OK сжатие-buffer          70%` | PASS |
+| 1 · Контракт и инициализация | `OK контракт-блок-7  1`<br>`OK инит-зовёт-шлюз 2` | PASS |
+| 1 · projects | `OK чистота projects      0`<br>`OK расхождение projects 0 0` | PASS |
+| 1 · tools до исключения артефактов | `FAIL чистота tools       got=2 want=0` | FAIL |
+| 1 · Расхождение tools | `OK расхождение tools 0 0` | PASS |
+| 1 · contour-config | `OK чистота contour-config 0` | PASS |
+| **1 · Последняя строка contour-check** | `RESULT: fail=1` | **FAIL** |
+| 2 · «Дальнейшие шаги» в REPORT-FORMAT.md, OpenCode AGENTS.md, Codex AGENTS.md | `1`<br>`1`<br>`1` | PASS |
+| 3 · «Secret lookup before asking» в OpenCode AGENTS.md, Codex AGENTS.md | `1`<br>`1` | PASS |
+| 4 · skill-add-test | `skill-add-test: 4/4 ok` | PASS |
+| 4 · cred-find tavily | `HIT service=tavily vars=TAVILY_API_KEY file=/root/workspaces/secrets/services/tavily.env auth=unknown index=2026-10-25`<br>`rc=0` | PASS |
+| 5 · projects — статус и расхождение | `0`<br>`0	0` | PASS |
+| 5 · tools — статус после исключения 2 артефактов проверяющего и расхождение | `0`<br>`0	0` | PASS |
+| 6 · Каталоги superpowers-* | `15` | PASS |
+
+PASSPORT: FAIL: contour-check вернул `RESULT: fail=1` при требуемом `RESULT: fail=0`. Скрипт учёл 2 артефакта проверяющего и допустимый пропуск API.
+tokens used
+23,413
