@@ -10,6 +10,6 @@ K5. Снимок Beads и запрет `/tmp` — `bd-open.json` 957952 байт
 
 Правки: `bin/tail-guard`, `bin/codex-role` (tools, PR #681), `.config/opencode/ROLE-MODELS.md` и `opencode.jsonc` (contour-config, 86d27ee).
 
-Не закрыто и передано владельцу: закрепление модели через API OpenCode отдаёт HTTP 401 — нужен разрешённый способ авторизации (атом dcfg-g64c6).
+Закрепление модели закрыто: штатный путь `opencode api` авторизован, `opencode api get /api/session/<id>` вернул `model.id=deepseek-v4.1-flash-1017`; сырой `curl` без токена даёт 401 и дефектом не является. Атом dcfg-g64c6 закрыт 06.12.
 
 PASSPORT: PASS
