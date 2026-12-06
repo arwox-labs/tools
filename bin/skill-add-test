@@ -24,4 +24,10 @@ rc=$?
 set -e
 [ "$rc" -eq 3 ] || { cat "$ROOT/search.out"; exit 1; }
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["results"][0]["verdict"] == "BLOCK"' "$ROOT/search.out"
-printf 'skill-add-test: 3/3 ok\n'
+set +e
+"$SCRIPT" policy > "$ROOT/policy.out"
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || { cat "$ROOT/policy.out"; exit 1; }
+grep -q 'min_security=70' "$ROOT/policy.out" || { cat "$ROOT/policy.out"; exit 1; }
+printf 'skill-add-test: 4/4 ok\n'

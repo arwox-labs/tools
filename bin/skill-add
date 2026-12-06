@@ -63,10 +63,16 @@ def search(args, policy):
     if fixture:
         payload = Path(fixture).read_text(encoding="utf-8")
     else:
-        proc = subprocess.run(["npx", "-y", "@agentskill.sh/cli", "search", *args, "--json"], text=True, capture_output=True)
+        cache = Path("/tmp/opencode/npm-cache")
+        cache.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["npm_config_cache"] = str(cache)
+        proc = subprocess.run(["npx", "-y", "@agentskill.sh/cli", "search", *args, "--json"], text=True, capture_output=True, env=env)
         if proc.returncode:
-            sys.stderr.write(proc.stderr)
-            return proc.returncode
+            details = (proc.stderr + proc.stdout).lower()
+            hint = "npm-cache" if any(token in details for token in ("cache", "eacces", "permission denied")) else "network"
+            print(f"ERROR ags rc={proc.returncode} hint={hint}", file=sys.stderr)
+            return 2
         payload = proc.stdout
     items = results_from(payload)
     output = []
@@ -82,6 +88,22 @@ def search(args, policy):
         for item in output:
             print(f"{item['verdict']} {item.get('slug','')} sec={item.get('securityScore',0)} quality={item.get('contentQualityScore',0)} installs={item.get('installCount',0)} stars={item.get('githubStars',0)} age={item['ageDays']}d sha={str(item.get('contentSha',''))[:12]}")
     return 0 if any(x["verdict"] == "PASS" for x in output) else 3
+
+
+def show_policy(policy, as_json=False):
+    result = {
+        "min_security": policy["min_security"],
+        "min_quality": policy["min_quality"],
+        "max_age_days": policy["max_age_days"],
+        "min_installs": policy["min_installs"],
+        "file": str(POLICY),
+        "patterns": len(policy["block_patterns"]),
+    }
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print("policy " + " ".join(f"{key}={value}" for key, value in result.items()))
+    return 0
 
 
 def gate(directory, policy, as_json=False):
@@ -124,11 +146,16 @@ def gate(directory, policy, as_json=False):
 
 
 def main(argv):
-    if len(argv) < 2 or argv[1] not in ("search", "gate"):
-        print("usage: skill-add search <query> [--json] | gate <directory> [--json]", file=sys.stderr)
+    if len(argv) < 2 or argv[1] not in ("search", "gate", "policy"):
+        print("usage: skill-add search <query> [--json] | gate <directory> [--json] | policy [--json]", file=sys.stderr)
         return 2
     try:
         policy = load_policy()
+        if argv[1] == "policy":
+            args = argv[2:]
+            if any(arg != "--json" for arg in args):
+                raise ValueError("policy accepts only --json")
+            return show_policy(policy, "--json" in args)
         if argv[1] == "search":
             return search(argv[2:], policy)
         args = argv[2:]
