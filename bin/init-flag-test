@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=/root/workspaces/tools/bin/init-flag
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+ok=0
+total=6
+fail() { printf 'init-flag-test: 0/%s ok\n' "$total"; exit 1; }
+
+mkdir -p "$tmp/empty"
+set +e
+out=$("$script" check "$tmp/empty" 2>/dev/null); rc=$?
+set -e
+[[ "$out" == STATE=missing && $rc -eq 10 ]] || fail
+ok=$((ok+1))
+
+"$script" write "$tmp/empty" --contract 1 --stack python
+[[ "$("$script" check "$tmp/empty")" == STATE=ready ]] || fail
+ok=$((ok+1))
+
+before=$(sha256sum "$tmp/empty/.agent/init.json" | cut -d' ' -f1)
+"$script" write "$tmp/empty" --contract 1 --stack python
+after=$(sha256sum "$tmp/empty/.agent/init.json" | cut -d' ' -f1)
+[[ "$before" == "$after" ]] || fail
+ok=$((ok+1))
+
+python3 - "$tmp/empty/.agent/init.json" <<'PY'
+import json, sys
+p=sys.argv[1]
+d=json.load(open(p, encoding='utf-8'))
+d['contract']='other'
+json.dump(d, open(p, 'w', encoding='utf-8'))
+PY
+set +e
+out=$("$script" check "$tmp/empty" 2>/dev/null); rc=$?
+set -e
+[[ "$out" == STATE=resync && $rc -eq 11 ]] || fail
+ok=$((ok+1))
+printf '{broken' > "$tmp/empty/.agent/init.json"
+set +e
+out=$("$script" check "$tmp/empty" 2>/dev/null); rc=$?
+set -e
+[[ "$out" == STATE=invalid && $rc -eq 12 ]] || fail
+ok=$((ok+1))
+
+"$script" needs "$tmp/empty" --stack python --why compiler
+"$script" needs "$tmp/empty" --stack python --why compiler
+count=$(python3 - "$tmp/empty/.agent/needs.json" <<'PY'
+import json, sys
+print(len(json.load(open(sys.argv[1], encoding='utf-8'))))
+PY
+)
+[[ "$count" == 1 ]] || fail
+ok=$((ok+1))
+printf 'init-flag-test: %s/%s ok\n' "$ok" "$total"
