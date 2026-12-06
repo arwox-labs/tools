@@ -5,52 +5,71 @@ script=/root/workspaces/tools/bin/init-flag
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=6
-fail() { printf 'init-flag-test: 0/%s ok\n' "$total"; exit 1; }
+total=11
+fail() { printf 'init-flag-test: %s/%s ok\n' "$ok" "$total"; exit 1; }
+check() { local dir=$1 expected=$2 rc_expected=$3 out rc; set +e; out=$("$script" check "$dir" 2>/dev/null); rc=$?; set -e; [[ "$out" == "$expected" && $rc -eq $rc_expected ]]; }
+pass() { ok=$((ok+1)); }
 
 mkdir -p "$tmp/empty"
-set +e
-out=$("$script" check "$tmp/empty" 2>/dev/null); rc=$?
-set -e
-[[ "$out" == STATE=missing && $rc -eq 10 ]] || fail
-ok=$((ok+1))
-
+check "$tmp/empty" STATE=missing 10 || fail; pass
 "$script" write "$tmp/empty" --contract 1 --stack python
-[[ "$("$script" check "$tmp/empty")" == STATE=ready ]] || fail
-ok=$((ok+1))
-
+check "$tmp/empty" STATE=ready 0 || fail; pass
 before=$(sha256sum "$tmp/empty/.agent/init.json" | cut -d' ' -f1)
 "$script" write "$tmp/empty" --contract 1 --stack python
 after=$(sha256sum "$tmp/empty/.agent/init.json" | cut -d' ' -f1)
-[[ "$before" == "$after" ]] || fail
-ok=$((ok+1))
+[[ "$before" == "$after" ]] || fail; pass
 
 python3 - "$tmp/empty/.agent/init.json" <<'PY'
 import json, sys
-p=sys.argv[1]
-d=json.load(open(p, encoding='utf-8'))
-d['contract']='other'
+p=sys.argv[1]; d=json.load(open(p, encoding='utf-8')); d['contract']='other'
 json.dump(d, open(p, 'w', encoding='utf-8'))
 PY
-set +e
-out=$("$script" check "$tmp/empty" 2>/dev/null); rc=$?
-set -e
-[[ "$out" == STATE=resync && $rc -eq 11 ]] || fail
-ok=$((ok+1))
+check "$tmp/empty" STATE=resync 11 || fail; pass
 printf '{broken' > "$tmp/empty/.agent/init.json"
-set +e
-out=$("$script" check "$tmp/empty" 2>/dev/null); rc=$?
-set -e
-[[ "$out" == STATE=invalid && $rc -eq 12 ]] || fail
-ok=$((ok+1))
+check "$tmp/empty" 'STATE=invalid REASON=corrupt' 12 || fail; pass
 
-"$script" needs "$tmp/empty" --stack python --why compiler
-"$script" needs "$tmp/empty" --stack python --why compiler
-count=$(python3 - "$tmp/empty/.agent/needs.json" <<'PY'
+python3 - "$tmp/empty/.agent/init.json" <<'PY'
 import json, sys
-print(len(json.load(open(sys.argv[1], encoding='utf-8'))))
+p=sys.argv[1]; d={'contract':'1','hash':'x','stack':['python'],'version':1,'files':[], 'init_at':'2026-12-06T00:00:00Z','skills':[]}
+json.dump(d, open(p, 'w', encoding='utf-8'))
 PY
-)
-[[ "$count" == 1 ]] || fail
-ok=$((ok+1))
+check "$tmp/empty" 'STATE=invalid REASON=by' 12 || fail; pass
+python3 - "$tmp/empty/.agent/init.json" <<'PY'
+import json, sys
+p=sys.argv[1]
+json.dump({'contract':'1','hash':'x','stack':['python'],'init_at':'2026-12-06T00:00:00Z','files':[], 'skills':[]}, open(p, 'w', encoding='utf-8'))
+PY
+check "$tmp/empty" STATE=legacy 12 || fail; pass
+python3 - "$tmp/empty/.agent/init.json" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p, encoding='utf-8')); d['by']='test'; d['stack']='python'
+json.dump(d, open(p, 'w', encoding='utf-8'))
+PY
+check "$tmp/empty" 'STATE=invalid REASON=stack' 12 || fail; pass
+
+mkdir -p "$tmp/off/.agent"
+: > "$tmp/off/.agent/init.off"
+check "$tmp/off" STATE=off 0 || fail; pass
+
+mkdir -p "$tmp/merge/.agent"
+python3 - "$tmp/merge/.agent/init.json" <<'PY'
+import json, sys
+json.dump({'version':7}, open(sys.argv[1], 'w', encoding='utf-8'))
+PY
+"$script" write "$tmp/merge" --contract 1 --stack python
+python3 - "$tmp/merge/.agent/init.json" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1], encoding='utf-8'))['version'] == 7
+PY
+pass
+
+"$script" needs "$tmp/merge" --stack python --why compiler --bd old-id
+"$script" needs "$tmp/merge" --stack python --why compiler --bd new-id
+python3 - "$tmp/merge/.agent/needs.json" <<'PY'
+import json, sys
+d=json.load(open(sys.argv[1], encoding='utf-8'))
+assert len(d)==1 and d[0]['bd_id']=='new-id'
+PY
+pass
+
 printf 'init-flag-test: %s/%s ok\n' "$ok" "$total"

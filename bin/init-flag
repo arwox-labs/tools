@@ -51,17 +51,40 @@ def atomic_json(path, value):
 
 
 def check(directory):
-    path = Path(directory) / '.agent' / 'init.json'
+    agent_dir = Path(directory) / '.agent'
+    if (agent_dir / 'init.off').exists():
+        print('STATE=off')
+        return 0
+    path = agent_dir / 'init.json'
     if not path.exists():
         print('STATE=missing')
         return 10
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, UnicodeError, json.JSONDecodeError):
-        print('STATE=invalid')
+        print('STATE=invalid REASON=corrupt')
         return 12
-    if not isinstance(data, dict) or any(k not in data for k in ('contract', 'hash', 'stack')):
-        print('STATE=invalid')
+    if not isinstance(data, dict):
+        print('STATE=invalid REASON=corrupt')
+        return 12
+    legacy = ('contract', 'hash', 'stack', 'init_at', 'files', 'skills')
+    if all(k in data for k in legacy) and 'version' not in data and 'by' not in data:
+        print('STATE=legacy')
+        return 12
+    required = ('contract', 'hash', 'stack', 'version', 'files', 'init_at', 'by', 'skills')
+    types = {'contract': str, 'hash': str, 'stack': list, 'version': int,
+             'files': list, 'init_at': str, 'by': str, 'skills': list}
+    for key in required:
+        if key not in data or not isinstance(data[key], types[key]) or (key == 'version' and isinstance(data[key], bool)):
+            print('STATE=invalid REASON=' + key)
+            return 12
+    if any(not isinstance(x, str) for x in data['stack']):
+        print('STATE=invalid REASON=stack')
+        return 12
+    try:
+        datetime.datetime.fromisoformat(data['init_at'].replace('Z', '+00:00'))
+    except ValueError:
+        print('STATE=invalid REASON=init_at')
         return 12
     version = contract_version()
     if version is not None and str(data['contract']) == version:
@@ -78,26 +101,41 @@ def write_flag(args):
         skills = json.loads(args.skills) if args.skills is not None else []
         if not isinstance(skills, list):
             return 2
-        payload = {
+        existing = {}
+        if target.is_file():
+            try:
+                candidate = json.loads(target.read_text(encoding='utf-8'))
+                if isinstance(candidate, dict):
+                    existing = candidate
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                pass
+        old_skills = existing.get('skills', [])
+        if not isinstance(old_skills, list):
+            old_skills = []
+        merged_skills = []
+        seen = set()
+        for skill in old_skills + skills:
+            slug = skill.get('slug') if isinstance(skill, dict) else None
+            key = ('slug', slug) if slug is not None else ('value', json.dumps(skill, sort_keys=True, ensure_ascii=False))
+            if key not in seen:
+                seen.add(key)
+                merged_skills.append(skill)
+        payload = dict(existing)
+        payload.update({
             'contract': args.contract,
             'contract_sha': contract_sha(),
             'hash': args.hash if args.hash is not None else '',
             'stack': stack,
-            'skills': skills,
+            'version': existing.get('version', int(args.contract) if args.contract.isdigit() else 1),
+            'files': existing.get('files', []),
+            'skills': merged_skills,
             'init_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'by': 'init-flag',
-        }
-        if target.is_file():
-            try:
-                existing = json.loads(target.read_text(encoding='utf-8'))
-                comparable = dict(existing)
-                comparable.pop('init_at', None)
-                desired = dict(payload)
-                desired.pop('init_at', None)
-                if comparable == desired:
-                    return 0
-            except (OSError, UnicodeError, json.JSONDecodeError):
-                pass
+        })
+        comparable = dict(existing); comparable.pop('init_at', None)
+        desired = dict(payload); desired.pop('init_at', None)
+        if target.is_file() and comparable == desired:
+            return 0
         atomic_json(target, payload)
         return 0
     except (OSError, TypeError, ValueError):
@@ -112,9 +150,15 @@ def needs(args):
             entries = json.loads(path.read_text(encoding='utf-8'))
             if not isinstance(entries, list):
                 return 2
-        if not any(isinstance(x, dict) and x.get('stack') == args.stack and x.get('why') == args.why for x in entries):
-            entries.append({'stack': args.stack, 'why': args.why})
-            atomic_json(path, entries)
+        matches = [i for i, x in enumerate(entries) if isinstance(x, dict) and x.get('stack') == args.stack and x.get('why') == args.why]
+        entry = {'stack': args.stack, 'why': args.why, 'bd_id': args.bd}
+        if matches:
+            index = matches[0]
+            entries[index] = entry
+            entries = [x for i, x in enumerate(entries) if i == index or i not in matches]
+        else:
+            entries.append(entry)
+        atomic_json(path, entries)
         return 0
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
         return 2
@@ -156,7 +200,7 @@ def main():
     subs = parser.add_subparsers(dest='command')
     c = subs.add_parser('check'); c.add_argument('directory')
     w = subs.add_parser('write'); w.add_argument('directory'); w.add_argument('--contract', required=True); w.add_argument('--stack', required=True); w.add_argument('--skills'); w.add_argument('--hash')
-    n = subs.add_parser('needs'); n.add_argument('directory'); n.add_argument('--stack', required=True); n.add_argument('--why', required=True)
+    n = subs.add_parser('needs'); n.add_argument('directory'); n.add_argument('--stack', required=True); n.add_argument('--why', required=True); n.add_argument('--bd')
     parser.add_argument('--self-test', action='store_true')
     try:
         args = parser.parse_args()
