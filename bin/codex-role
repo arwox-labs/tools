@@ -107,6 +107,11 @@ else
 fi
 
 prompt=$(cat "$atom")
+if [[ "$sandbox" == "read-only" ]]; then
+    bd_open_snapshot=$out/bd-open.json
+    (cd "$project" && bd list --status=open --json) >"$bd_open_snapshot" 2>/dev/null || :
+    prompt+=$'\n\nОткрытые атомы Beads: '"$bd_open_snapshot"$' (снимок, только чтение)'
+fi
 roles_file=/root/workspaces/tools/docs/roles/ROLES.md
 if [[ -r "$roles_file" ]] && role_rules=$(awk -v heading="## $role" '
     $0 == heading { in_role = 1; next }

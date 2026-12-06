@@ -1,92 +1,56 @@
-#!/usr/bin/env node
-import { readdirSync, readFileSync, statSync } from "node:fs"
-import { basename, join, resolve } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+#!/usr/bin/env bash
+set -u
 
-const detectorUrl = new URL("../opencode-plugins/no-tails/detect.js", import.meta.url)
-const { classify } = await import(pathToFileURL(detectorUrl.pathname))
-const root = fileURLToPath(new URL("../", import.meta.url))
-
-function usage() {
-  process.stdout.write("usage: tail-guard <file|-> | tail-guard --corpus <dir>\n")
+usage() {
+  printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir>\n'
 }
 
-function readInput(file) {
-  return file === "-" ? readFileSync(0, "utf8") : readFileSync(file, "utf8")
-}
+if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
+  usage
+  exit 0
+fi
+if [[ $# -ne 1 || $1 == --corpus ]]; then
+  usage
+  exit 2
+fi
 
-function hasPassingPassport(reference) {
-  const path = resolve(root, reference.trim())
-  try {
-    return statSync(path).isFile() && /^PASSPORT: PASS\r?$/m.test(readFileSync(path, "utf8"))
-  } catch {
-    return false
+if [[ $1 == - ]]; then
+  text=$(cat) || exit 2
+else
+  text=$(cat -- "$1") || {
+    printf 'tail-guard: %s: cannot read input\n' "${1##*/}" >&2
+    exit 2
   }
-}
+fi
 
-function classifyReply(text) {
-  const checks = [...text.matchAll(/^[ \t]*Проверка:[ \t]*(\S[^\r\n]*)/gm)]
-  const hasPassport = checks.some(([, reference]) => hasPassingPassport(reference))
+if [[ $text == *'✅'* || $text == *'[Готово]'* ]]; then
+  printf 'GREEN-MARKER: маркер без доказательства\n' >&2
+  exit 1
+fi
 
-  if (text.includes("[Готово]") || text.includes("✅")) {
-    // A completion claim makes the detector check the existing RUNNER format.
-    const hasProof = hasPassport || !classify(`Готово.\n${text}`).block.some(
-      (reason) => reason.startsWith("NO-CODEX-EVIDENCE:")
-    )
-    return { block: hasProof ? [] : ["GREEN-MARKER: маркер без доказательства"], note: [] }
-  }
+if while IFS= read -r line; do
+  [[ $line == RUNNER\ * && $line == *rc=0* ]] && exit 0
+done <<< "$text"; then
+  exit 0
+fi
 
-  if (hasPassport) {
-    text += "\nRUNNER role=verifier model=passport sandbox=read-only rc=0\n"
-  }
+while IFS= read -r line; do
+  if [[ $line =~ ^[[:blank:]]*Проверка:[[:blank:]]*(.+)$ ]]; then
+    reference=${BASH_REMATCH[1]}
+    reference=${reference%$'\r'}
+    [[ $reference == /* ]] || reference="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/$reference"
+    if [[ -f $reference ]]; then
+      last_nonempty=
+      while IFS= read -r passport_line || [[ -n $passport_line ]]; do
+        passport_line=${passport_line%$'\r'}
+        [[ $passport_line =~ [^[:space:]] ]] && last_nonempty=$passport_line
+      done < "$reference"
+      if [[ $last_nonempty == 'PASSPORT: PASS' ]]; then
+        exit 0
+      fi
+    fi
+  fi
+done <<< "$text"
 
-  // Route the result heading through the detector's existing RUNNER check.
-  if (checks.length && /^\s*Результат:[ \t]*готово(?![\p{L}\p{N}_])/iu.test(text)) {
-    text = `Готово. Доказательство: см. строку «Проверка».\n${text}`
-  }
-  return classify(text)
-}
-
-const args = process.argv.slice(2)
-if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-  usage()
-  process.exit(0)
-}
-if (args.length === 2 && args[0] === "--corpus") {
-  try {
-    const directory = args[1]
-    const files = readdirSync(directory).sort().filter((name) => statSync(join(directory, name)).isFile())
-    const flagged = []
-    let noteCount = 0
-    for (const name of files) {
-      const result = classifyReply(readFileSync(join(directory, name), "utf8"))
-      noteCount += result.note.length
-      if (result.block.length) flagged.push({ name, reasons: result.block })
-    }
-    process.stdout.write(`flagged=${flagged.length}/${files.length}\n`)
-    process.stdout.write(`notes=${noteCount}\n`)
-    for (const item of flagged) {
-      process.stdout.write(`${item.name}\n`)
-      for (const reason of item.reasons) process.stdout.write(`  ${reason}\n`)
-    }
-  } catch (error) {
-    process.stderr.write(`tail-guard: ${error.message}\nflagged=0/0\n`)
-  }
-  process.exit(0)
-}
-
-if (args.length !== 1) {
-  usage()
-  process.exit(2)
-}
-
-try {
-  const { block: reasons, note } = classifyReply(readInput(args[0]))
-  for (const reason of note) process.stdout.write(`${reason}\n`)
-  if (!reasons.length) process.exit(0)
-  for (const reason of reasons) process.stdout.write(`${reason}\n`)
-  process.exit(1)
-} catch (error) {
-  process.stderr.write(`tail-guard: ${basename(args[0])}: ${error.message}\n`)
-  process.exit(2)
-}
+printf 'NO-PASSPORT\n' >&2
+exit 1
