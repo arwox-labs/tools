@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -u
+
+usage() {
+  printf 'Usage: acceptance-run <atom.md> --project <dir>\n'
+}
+
+if [[ ${1-} == --help ]]; then usage; exit 0; fi
+if [[ $# -ne 3 || $2 != --project ]]; then usage >&2; exit 2; fi
+atom=$1
+project=$3
+if [[ ! -f $atom || ! -d $project ]]; then
+  printf 'acceptance-run: atom or project directory not found\n' >&2
+  exit 2
+fi
+
+mapfile -t commands < <(awk '
+  /^## Команды приёмки[[:space:]]*$/ { in_block=1; next }
+  in_block && /^## / { exit }
+  in_block { print }
+' "$atom" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | awk 'NF && $0 !~ /^#/')
+
+mkdir -p "$project/state/acceptance" || exit 2
+atom_hash=$(sha256sum "$atom" | cut -c1-8)
+date_stamp=$(date +%Y%m%d)
+log="$project/state/acceptance/$date_stamp-$atom_hash.log"
+: >"$log" || exit 2
+pass=0
+fail=0
+refused=0
+
+for command in "${commands[@]}"; do
+  if [[ $command == *'rm '* || $command == *'--force'* || $command == *push* || $command == *'secrets/'* ]]; then
+    printf 'REFUSED: %s\n' "$command"
+    printf 'CMD %s\nRC 2\nOUT REFUSED\n' "$command" >>"$log"
+    refused=1
+    continue
+  fi
+
+  output=$(mktemp)
+  (
+    cd "$project" || exit 125
+    timeout 120 bash -lc "$command"
+  ) >"$output" 2>&1
+  rc=$?
+  printf 'CMD %s\nRC %s\nOUT\n' "$command" "$rc" >>"$log"
+  sed -n '1,40p' "$output" >>"$log"
+  printf '\n' >>"$log"
+  rm -f "$output"
+  if (( rc == 0 )); then pass=$((pass + 1)); else fail=$((fail + 1)); fi
+done
+
+printf 'ACCEPTANCE pass=%d fail=%d log=%s\n' "$pass" "$fail" "$log"
+if (( fail > 0 )); then exit 1; fi
+if (( refused )); then exit 2; fi
+exit 0
