@@ -3,7 +3,7 @@ set -u
 
 case "${1-}" in -h|--help) echo "usage: alibaba-cost-check [--self-test] [--json]"; exit 0;; esac
 
-DB=/root/.local/share/opencode/opencode.db
+DB=${ALIBABA_COST_CHECK_DB:-/root/.local/share/opencode/opencode.db}
 json=0
 self_test=0
 
@@ -93,23 +93,50 @@ start=$(TZ=Europe/Moscow date -d "$day 00:00:00" +%s) || error 'cannot determine
 now=$(date +%s) || error 'cannot determine current time'
 start_ms=$((start * 1000))
 now_ms=$((now * 1000))
-sql="SELECT COALESCE(SUM(json_extract(m.data,'$.tokens.input')),0), COALESCE(SUM(json_extract(m.data,'$.tokens.cache.read')),0) FROM session_message m JOIN session_v2 s ON s.id=m.session_id WHERE json_extract(s.model,'$.providerID')='alibaba-token-plan' AND m.type='assistant' AND m.time_created >= $start_ms AND m.time_created <= $now_ms;"
+# Include the hour before midnight so an ongoing session can start the day warm.
+warm_window_ms=3600000
+sql="
+WITH assistant_messages AS (
+    SELECT m.time_created, m.data,
+           LAG(m.time_created) OVER (PARTITION BY m.session_id ORDER BY m.time_created, m.id) AS previous_at
+    FROM session_message m
+    JOIN session_v2 s ON s.id = m.session_id
+    WHERE json_extract(s.model, '$.providerID') = 'alibaba-token-plan'
+      AND m.type = 'assistant'
+      AND m.time_created BETWEEN $((start_ms - warm_window_ms)) AND $now_ms
+),
+assistant_tokens AS (
+    SELECT json_extract(data, '$.tokens.input') AS input,
+           json_extract(data, '$.tokens.cache.read') AS cache_read,
+           time_created - previous_at < $warm_window_ms AS warm
+    FROM assistant_messages
+    WHERE time_created >= $start_ms
+)
+SELECT COALESCE(SUM(input), 0),
+       COALESCE(SUM(cache_read), 0),
+       COALESCE(SUM(input) FILTER (WHERE warm), 0),
+       COALESCE(SUM(cache_read) FILTER (WHERE warm), 0)
+FROM assistant_tokens;"
 if ! values=$(sqlite3 -readonly -noheader -separator ' ' "$DB" "$sql"); then
     error 'SQLite read failed'
 fi
-read -r input cache_read <<<"$values"
-[[ $input =~ ^[0-9]+$ && $cache_read =~ ^[0-9]+$ ]] || error 'unexpected SQLite result'
+read -r input cache_read input_warm cache_read_warm <<<"$values"
+[[ $input =~ ^[0-9]+$ && $cache_read =~ ^[0-9]+$ &&
+   $input_warm =~ ^[0-9]+$ && $cache_read_warm =~ ^[0-9]+$ ]] || error 'unexpected SQLite result'
 
 hit=$(hit_rate "$input" "$cache_read")
 cs=$(cache_status_for "$hit")
+hit_warm=$(hit_rate "$input_warm" "$cache_read_warm")
+cache_warm_status=$(cache_status_for "$hit_warm")
 is=$(input_status "$input")
 if [[ $cs == NO_DATA ]]; then verdict=$is; else verdict=$(worst_status "$is" "$cs"); fi
 
 if (( json )); then
-    printf '{"day":"%s","input":%s,"cache_read":%s,"hit":"%s","verdict":"%s","input_status":"%s","cache_status":"%s"}\n' \
-        "$day" "$input" "$cache_read" "$hit" "$verdict" "$is" "$cs"
+    [[ $hit_warm == NO_DATA ]] && hit_warm=null
+    printf '{"day":"%s","input":%s,"cache_read":%s,"hit":"%s","verdict":"%s","input_status":"%s","cache_status":"%s","hit_warm":%s,"input_warm":%s,"cache_warm_status":"%s"}\n' \
+        "$day" "$input" "$cache_read" "$hit" "$verdict" "$is" "$cs" "$hit_warm" "$input_warm" "$cache_warm_status"
 else
-    printf 'COST day=%s input=%s cache_read=%s hit=%s verdict=%s input_status=%s cache_status=%s\n' \
-        "$day" "$input" "$cache_read" "$hit" "$verdict" "$is" "$cs"
+    printf 'COST day=%s input=%s cache_read=%s hit=%s verdict=%s input_status=%s cache_status=%s hit_warm=%s input_warm=%s cache_warm_status=%s\n' \
+        "$day" "$input" "$cache_read" "$hit" "$verdict" "$is" "$cs" "$hit_warm" "$input_warm" "$cache_warm_status"
 fi
 status_code "$verdict"
