@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Find secret metadata without displaying secret values."""
+
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REGISTRY = Path("/root/workspaces/projects/docs/ENV-REGISTRY.yaml")
+SECRETS = Path("/root/workspaces/secrets")
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DROP = str.maketrans("", "", "._-/")
+STOP_WORDS = {"com", "org", "net", "www", "http", "https", "local", "json", "env", "api", "mcp"}
+MAX_HITS = 20
+SKIP_EXTENSIONS = {".tar", ".gz", ".tgz", ".zip", ".jsonl", ".sqlite", ".db", ".zst"}
+
+
+def scalar(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+    return value
+
+
+def array(value):
+    return re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', value)
+
+
+def parse_registry():
+    rows = []
+    current = None
+    for line in REGISTRY.read_text(encoding="utf-8").splitlines():
+        if line.startswith("- service:"):
+            if current is not None:
+                rows.append(current)
+            current = {"service": scalar(line.split(":", 1)[1]), "variables": [], "consumers": []}
+        elif current is not None and line.startswith("  ") and ":" in line:
+            key, value = line.strip().split(":", 1)
+            if key in ("file", "auth"):
+                current[key] = scalar(value)
+            elif key in ("variables", "consumers"):
+                current[key] = array(value)
+    if current is not None:
+        rows.append(current)
+    return rows
+
+
+def live_files():
+    result = []
+
+    def walk(directory, depth):
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False):
+                    result.append(Path(entry.path))
+                elif depth < 4 and entry.is_dir(follow_symlinks=False):
+                    walk(entry.path, depth + 1)
+
+    walk(SECRETS, 0)
+    return result
+
+
+def live_variables(path):
+    names = []
+    if path.suffix.lower() in SKIP_EXTENSIONS or path.stat().st_size > 1024 * 1024:
+        return names
+    with path.open("r", encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            name = line.split("=", 1)[0]
+            if NAME_RE.fullmatch(name):
+                names.append(name)
+            del name, line
+    return names
+
+
+def norm(value):
+    return value.lower().translate(DROP)
+
+
+def clean(value):
+    return str(value).replace("\n", " ").replace("\r", " ").replace("\t", " ")
+
+
+def hit_for(row, needle, matched=None):
+    service = row.get("service", "")
+    variables = row.get("variables", [])
+    service_norm = norm(service)
+    var_norms = [norm(value) for value in variables]
+    if needle == service_norm:
+        rank = 0
+    elif needle in var_norms:
+        rank = 1
+    elif needle in service_norm or any(needle in value for value in var_norms):
+        rank = 2
+    elif needle in norm(row.get("file", "")):
+        rank = 3
+    else:
+        return None
+    result = {
+        "service": service,
+        "vars": ",".join(variables) or "-",
+        "file": row.get("file", ""),
+        "auth": row.get("auth", "unknown"),
+        "index": row.get("index", "none"),
+        "rank": rank,
+    }
+    if matched is not None:
+        result["matched"] = matched
+    return result
+
+
+def main():
+    json_mode = "--json" in sys.argv[1:]
+    args = [arg for arg in sys.argv[1:] if arg != "--json"]
+    query = clean(" ".join(args)).strip()
+    needle = norm(query)
+    sources = {"registry": False, "live": False, "index_age_hours": None}
+    hits = []
+    try:
+        rows = parse_registry()
+        sources["registry"] = True
+        modified = datetime.fromtimestamp(REGISTRY.stat().st_mtime, timezone.utc)
+        sources["index_age_hours"] = max(0, int((datetime.now(timezone.utc) - modified).total_seconds() // 3600))
+        indexed_paths = {row.get("file", "") for row in rows}
+        candidates = []
+        for row in rows:
+            row.setdefault("file", "")
+            row.setdefault("auth", "unknown")
+            row["index"] = modified.strftime("%Y-%m-%d")
+            candidates.append(row)
+        files = live_files()
+        sources["live"] = True
+        for path in files:
+            absolute = str(path)
+            if absolute in indexed_paths:
+                continue
+            names = live_variables(path)
+            candidates.append({
+                "service": path.parent.name,
+                "file": absolute,
+                "auth": "unknown",
+                "index": "none",
+                "variables": names,
+                "consumers": [],
+            })
+        query_words = [word.lower() for word in re.findall(r"[A-Za-z0-9]+", query)]
+        searchable = bool(needle) and not (query_words and all(word in STOP_WORDS for word in query_words))
+        if searchable:
+            hits = [hit for row in candidates if (hit := hit_for(row, needle)) is not None]
+        tried = sorted(
+            {word.lower() for word in re.findall(r"[A-Za-z0-9]+", query)
+             if len(word) >= 4 and word.lower() not in STOP_WORDS},
+            key=lambda word: -len(word),
+        )
+        if searchable and not hits:
+            for word in tried:
+                token = norm(word)
+                hits = [hit for row in candidates if (hit := hit_for(row, token, word)) is not None]
+                if hits:
+                    break
+        hits.sort(key=lambda hit: (hit["rank"], hit["service"].lower(), hit["service"]))
+    except Exception as exc:
+        reason = clean(type(exc).__name__ + ": " + str(exc))
+        if json_mode:
+            print(json.dumps({"query": query, "hits": hits, "sources": sources, "exit": 2}, ensure_ascii=False))
+        else:
+            print(f"PARTIAL reason={reason} query={query}")
+        return 2
+
+    code = 0 if hits else 3
+    if json_mode:
+        print(json.dumps({"query": query, "hits": hits, "sources": sources, "exit": code}, ensure_ascii=False))
+    elif hits:
+        shown = hits[:MAX_HITS]
+        for hit in shown:
+            matched = " matched={}".format(clean(hit["matched"])) if "matched" in hit else ""
+            print("HIT service={} vars={} file={} auth={} index={}{}".format(
+                clean(hit["service"]), clean(hit["vars"]), clean(hit["file"]),
+                clean(hit["auth"]), clean(hit["index"]), matched))
+        if len(hits) > MAX_HITS:
+            print(f"MORE hidden={len(hits) - MAX_HITS}")
+    else:
+        print(f"NOT-FOUND query={query} tried={','.join(tried)} sources=registry,live index_age_hours={sources['index_age_hours']}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

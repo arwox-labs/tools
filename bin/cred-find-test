@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tool="$(cd "$(dirname "$0")" && pwd)/cred-find"
+ok=0
+python3 -c 'compile(open(__import__("sys").argv[1], encoding="utf-8").read(), "cred-find", "exec")' "$tool"
+
+set +e
+out_tavily="$("$tool" tavily)"
+rc=$?
+set -e
+if [[ $rc -eq 0 && "$out_tavily" == *TAVILY_API_KEY* && "$out_tavily" == *tavily.env* ]]; then ((ok+=1)); else exit 1; fi
+
+out_key="$("$tool" TAVILY_API_KEY)"
+out_file="$("$tool" tavily.env)"
+first="$(sed -n 's/^HIT .* file=\([^ ]*\) .*$/\1/p' <<<"$out_tavily" | head -1)"
+key="$(sed -n 's/^HIT .* file=\([^ ]*\) .*$/\1/p' <<<"$out_key" | head -1)"
+file="$(sed -n 's/^HIT .* file=\([^ ]*\) .*$/\1/p' <<<"$out_file" | head -1)"
+if [[ -n "$first" && "$first" == "$key" && "$first" == "$file" ]]; then ((ok+=1)); else exit 1; fi
+
+set +e
+out_none="$("$tool" zz-none-zz)"
+rc=$?
+set -e
+if [[ $rc -eq 3 && "$out_none" == NOT-FOUND* ]]; then ((ok+=1)); else exit 1; fi
+
+set +e
+out_empty="$("$tool")"
+rc=$?
+set -e
+if [[ $rc -eq 3 && "$out_empty" == NOT-FOUND* ]]; then ((ok+=1)); else exit 1; fi
+
+set +e
+out_partial="$($tool mcp.tavily.com)"
+rc=$?
+set -e
+if [[ $rc -eq 0 && "$out_partial" == *'matched=tavily'* ]]; then ((ok+=1)); else exit 1; fi
+
+if [[ $(grep -c '^HIT ' <<<"$out_partial") -eq 1 && "$out_partial" == *'HIT service=tavily '* && "$out_partial" == *'matched=tavily'* ]]; then ((ok+=1)); else exit 1; fi
+
+set +e
+out_com="$($tool com)"
+rc=$?
+set -e
+if [[ $rc -eq 3 && "$out_com" == *'tried='* ]]; then ((ok+=1)); else exit 1; fi
+
+set +e
+out_capped="$($tool mcp)"
+rc=$?
+set -e
+if [[ $rc -eq 3 || $rc -eq 0 ]] && [[ $(grep -c '^HIT ' <<<"$out_capped") -le 20 ]]; then ((ok+=1)); else exit 1; fi
+
+if python3 - "$tool" <<'PY'
+import subprocess
+import sys
+import time
+
+start = time.monotonic()
+result = subprocess.run([sys.argv[1], "tavily"], capture_output=True, text=True, check=False)
+elapsed = time.monotonic() - start
+raise SystemExit(0 if result.returncode == 0 and elapsed < 5 else 1)
+PY
+then ((ok+=1)); else exit 1; fi
+printf 'cred-find-test: %s/9 ok\n' "$ok"
