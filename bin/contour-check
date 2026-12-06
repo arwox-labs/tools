@@ -14,6 +14,8 @@ r19=$(grep -c 'Communication format' /root/.config/opencode/AGENTS.md); chk "п�
 r19c=$(grep -c 'Communication format' /root/.codex/AGENTS.md); chk "правило-19-codex" "$r19c" "1"
 r20=$(grep -c 'Secret lookup before asking' /root/.config/opencode/AGENTS.md); chk "правило-20-opencode" "$r20" "1"
 r20c=$(grep -c 'Secret lookup before asking' /root/.codex/AGENTS.md); chk "правило-20-codex" "$r20c" "1"
+r21=$(grep -c 'Delivered functionality is protected' /root/.config/opencode/AGENTS.md); chk "правило-21-opencode" "$r21" "1"
+r21c=$(grep -c 'Delivered functionality is protected' /root/.codex/AGENTS.md); chk "правило-21-codex" "$r21c" "1"
 steps=$(grep -c 'Дальнейшие шаги' /root/.config/opencode/REPORT-FORMAT.md); chk "блок-дальнейшие-шаги" "$steps" "1"
 
 /root/workspaces/tools/bin/cred-find tavily >/dev/null 2>&1; chk "cred-find-находит" "$?" "0"
