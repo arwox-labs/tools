@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -u
+
+if [[ $# -ne 2 ]]; then
+  printf 'Usage: wt-create <repo-dir> <name>\n' >&2
+  exit 2
+fi
+repo=$(realpath "$1") || exit 2
+name=$2
+repo_name=$(basename "$repo")
+parent=$(dirname "$repo")
+worktree="$parent/$repo_name-wt-$name"
+
+if [[ -e $worktree || -L $worktree ]]; then
+  printf 'wt-create: worktree already exists: %s\n' "$worktree" >&2
+  exit 3
+fi
+
+git -C "$repo" worktree add "$worktree" -b "wt/$name" || exit $?
+if ! ln -s /root/workspaces/secrets "$worktree/.keys"; then
+  printf 'wt-create: failed to create .keys symlink\n' >&2
+  exit 1
+fi
+printf '%s\n' "$worktree"
