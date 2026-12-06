@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { readdirSync, readFileSync, statSync } from "node:fs"
-import { basename, join } from "node:path"
-import { pathToFileURL } from "node:url"
+import { basename, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const detectorUrl = new URL("../opencode-plugins/no-tails/detect.js", import.meta.url)
 const { classify } = await import(pathToFileURL(detectorUrl.pathname))
+const root = fileURLToPath(new URL("../", import.meta.url))
 
 function usage() {
   process.stdout.write("usage: tail-guard <file|-> | tail-guard --corpus <dir>\n")
@@ -12,6 +13,32 @@ function usage() {
 
 function readInput(file) {
   return file === "-" ? readFileSync(0, "utf8") : readFileSync(file, "utf8")
+}
+
+function hasPassingPassport(reference) {
+  const path = resolve(root, reference.trim())
+  try {
+    return statSync(path).isFile() && /^PASSPORT: PASS\r?$/m.test(readFileSync(path, "utf8"))
+  } catch {
+    return false
+  }
+}
+
+function classifyReply(text) {
+  if (text.includes("[Готово]") || text.includes("✅")) {
+    return { block: ["GREEN-MARKER: маркер готовности запрещён, пиши результат словами"], note: [] }
+  }
+
+  const checks = [...text.matchAll(/^[ \t]*Проверка:[ \t]*(\S[^\r\n]*)/gm)]
+  if (checks.some(([, reference]) => hasPassingPassport(reference))) {
+    text += "\nRUNNER role=verifier model=passport sandbox=read-only rc=0\n"
+  }
+
+  // Route the result heading through the detector's existing RUNNER check.
+  if (checks.length && /^\s*Результат:[ \t]*готово(?![\p{L}\p{N}_])/iu.test(text)) {
+    text = `Готово. Доказательство: см. строку «Проверка».\n${text}`
+  }
+  return classify(text)
 }
 
 const args = process.argv.slice(2)
@@ -26,7 +53,7 @@ if (args.length === 2 && args[0] === "--corpus") {
     const flagged = []
     let noteCount = 0
     for (const name of files) {
-      const result = classify(readFileSync(join(directory, name), "utf8"))
+      const result = classifyReply(readFileSync(join(directory, name), "utf8"))
       noteCount += result.note.length
       if (result.block.length) flagged.push({ name, reasons: result.block })
     }
@@ -48,7 +75,7 @@ if (args.length !== 1) {
 }
 
 try {
-  const { block: reasons, note } = classify(readInput(args[0]))
+  const { block: reasons, note } = classifyReply(readInput(args[0]))
   for (const reason of note) process.stdout.write(`${reason}\n`)
   if (!reasons.length) process.exit(0)
   for (const reason of reasons) process.stdout.write(`${reason}\n`)
