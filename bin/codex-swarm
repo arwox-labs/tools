@@ -17,7 +17,7 @@ usage: codex-swarm <atoms-dir> [--role ROLE] [--project DIR] [--out DIR] [--para
 
 Атомы: *.md в каталоге, каждый файл = один атом. Полёт: не более 5 процессов (жёсткий потолок).
 Остановка: rc=29 у любой роли (квота Codex исчерпана) — оставшаяся очередь не запускается.
-Итог: строка SWARM total=… ok=… failed=… stopped=quota|done.
+Итог: строка SWARM total=… ok=… failed=… lock=… stopped=quota|done.
 TXT
 }
 
@@ -61,24 +61,30 @@ rolargs=("--project" "$project")
 resfile=$logdir/swarm-results.txt
 : >"$resfile"
 
-ok=0; failed=0; stopped=done; inflight=0
+ok=0; failed=0; lock=0; stopped=done; inflight=0
 for f in "${files[@]}"; do
     if (( inflight >= MAX_PARALLEL )); then wait -n; inflight=$((inflight-1)); fi
-    ( "$here/codex-role" "$role" "$f" "${rolargs[@]}" >>"$logdir/swarm.log" 2>&1; echo "RESULT $(basename "$f") $?" >>"$resfile" ) &
-    inflight=$((inflight+1))
     # квота кончилась — оставшуюся очередь не запускаем
     if grep -q '^RESULT .* 29$' "$resfile" 2>/dev/null; then stopped=quota; break; fi
+    (
+        "$here/codex-role" "$role" "$f" "${rolargs[@]}" >>"$logdir/swarm.log" 2>&1
+        rc=$?
+        printf 'RESULT %s %s\n' "${f##*/}" "$rc" >>"$resfile"
+    ) &
+    inflight=$((inflight+1))
 done
 wait
 
-while read -r tag name rc; do
-    [[ "$tag" == "RESULT" ]] || continue
-    if [[ "$rc" == "0" ]]; then ok=$((ok+1)); else failed=$((failed+1)); fi
-    [[ "$rc" == "29" ]] && stopped=quota
+while IFS= read -r result; do
+    [[ "$result" == 'RESULT '* ]] || continue
+    case "${result##* }" in
+        0) ok=$((ok+1)) ;;
+        3) lock=$((lock+1)) ;;
+        29) failed=$((failed+1)); stopped=quota ;;
+        *) failed=$((failed+1)) ;;
+    esac
 done <"$resfile"
 
-launched=$((ok+failed))
-printf 'SWARM total=%s launched=%s ok=%s failed=%s stopped=%s log=%s\n' "$total" "$launched" "$ok" "$failed" "$stopped" "$logdir/swarm.log"
-[[ "$stopped" == "quota" ]] && exit 29
-(( failed > 0 )) && exit 1
+printf 'SWARM total=%s ok=%s failed=%s lock=%s stopped=%s\n' "$total" "$ok" "$failed" "$lock" "$stopped"
+(( failed > 0 || lock > 0 )) && exit 1
 exit 0

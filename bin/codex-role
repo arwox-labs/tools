@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex-role — 12 ролей Codex конвейера (владелец 28.11).
+# codex-role — 13 ролей Codex конвейера (владелец 28.11).
 # Одна роль = один изолированный процесс `codex exec` + один артефакт NN-<role>.md.
 # Постоянное место артефактов: /root/workspaces/tools/docs/codex-audit/<date>/ (не /tmp).
 set -uo pipefail
@@ -28,11 +28,11 @@ role_spec() {
         designer)   echo "gpt-6.2-astra high read-only 4" ;;
         explorer)   echo "gpt-6-luna low read-only 5" ;;
         analyst)    echo "gpt-6.2-astra high read-only 6" ;;
-        builder)    echo "gpt-6.2-sol medium workspace-write 7" ;;
-        tester)     echo "gpt-6.2-sol medium workspace-write 8" ;;
+        builder)    echo "gpt-6-luna medium workspace-write 7" ;;
+        tester)     echo "gpt-6-luna medium workspace-write 8" ;;
         verifier)   echo "gpt-6.2-astra medium read-only 9" ;;
         reviewer)   echo "gpt-6.2-astra high read-only 10" ;;
-        integrator) echo "gpt-6.2-sol medium workspace-write 11" ;;
+        integrator) echo "gpt-6-luna medium workspace-write 11" ;;
         reporter)   echo "gpt-6-luna low read-only 12" ;;
         guard)      echo "gpt-6.2-astra high read-only 13" ;;
         log-auditor) echo "gpt-6-luna low read-only 14" ;;
@@ -41,7 +41,6 @@ role_spec() {
 }
 
 list_roles() {
-    printf '%-11s %-14s %-7s %-16s %s\n' ROLE MODEL EFFORT SANDBOX ORDER
     for r in plan critic designer explorer analyst builder tester verifier reviewer integrator reporter guard log-auditor; do
         read -r m e s o <<<"$(role_spec "$r")"
         printf '%-11s %-14s %-7s %-16s %s\n' "$r" "$m" "$e" "$s" "$o"
@@ -135,12 +134,22 @@ snapshot=$0
 if [[ "$sandbox" == "workspace-write" ]]; then
     mkdir -p "$project/.agent-work" || exit 2
     lock_file=$project/.agent-work/codex-role.lock
+    lock_wait=${CODEX_LOCK_WAIT:-180}
+    [[ "$lock_wait" =~ ^[0-9]+$ ]] || { echo 'codex-role: CODEX_LOCK_WAIT must be a non-negative integer' >&2; exit 2; }
+    lock_deadline=$((SECONDS + 10#$lock_wait))
     while :; do
         if [[ -e "$lock_file" ]]; then
             lock_pid=$(cat "$lock_file" 2>/dev/null || true)
             if [[ "$lock_pid" =~ ^[0-9]+$ ]] && kill -0 "$lock_pid" 2>/dev/null; then
-                printf 'lock busy (pid %s)\n' "$lock_pid" >&2
-                exit 3
+                remaining=$((lock_deadline - SECONDS))
+                if (( remaining <= 0 )); then
+                    printf 'lock busy (pid %s)\n' "$lock_pid" >&2
+                    exit 3
+                fi
+                printf 'lock wait (pid %s)\n' "$lock_pid" >&2
+                if (( remaining > 3 )); then remaining=3; fi
+                sleep "$remaining"
+                continue
             fi
             rm -f "$lock_file" || exit 2
             continue
