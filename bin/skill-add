@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Search skills and scan downloaded skill directories against local policy."""
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+POLICY = Path(__file__).resolve().parents[1] / "config" / "skill-policy.json"
+
+
+def load_policy():
+    with POLICY.open(encoding="utf-8") as f:
+        p = json.load(f)
+    for key in ("min_security", "min_quality", "max_age_days", "min_installs", "block_patterns"):
+        if key not in p:
+            raise ValueError(f"missing policy key: {key}")
+    return p
+
+
+def results_from(payload):
+    data = json.loads(payload)
+    if isinstance(data, dict):
+        data = data.get("results", [])
+    if not isinstance(data, list):
+        raise ValueError("search JSON must contain a results array")
+    return data
+
+
+def skill_verdict(item, policy):
+    sec = float(item.get("securityScore", 0) or 0)
+    quality = float(item.get("contentQualityScore", 0) or 0)
+    installs = int(item.get("installCount", 0) or 0)
+    raw_date = item.get("updatedAt")
+    if raw_date:
+        updated = dt.datetime.fromisoformat(str(raw_date).replace("Z", "+00:00"))
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=dt.timezone.utc)
+        age = max(0, (dt.datetime.now(dt.timezone.utc) - updated).days)
+    else:
+        age = 10**9
+    haystack = " ".join(str(item.get(k, "")) for k in ("slug", "description", "name", "content"))
+    blocked = any(re.search(pattern, haystack, re.I) for pattern in policy["block_patterns"])
+    if sec < policy["min_security"] or age > policy["max_age_days"] or blocked:
+        verdict = "BLOCK"
+    elif quality < policy["min_quality"] or installs < policy["min_installs"]:
+        verdict = "WARN"
+    else:
+        verdict = "PASS"
+    return verdict, age
+
+
+def search(args, policy):
+    as_json = "--json" in args
+    args = [a for a in args if a != "--json"]
+    if not args:
+        raise ValueError("search requires a query")
+    fixture = os.environ.get("SKILL_ADD_SEARCH_JSON")
+    if fixture:
+        payload = Path(fixture).read_text(encoding="utf-8")
+    else:
+        proc = subprocess.run(["npx", "-y", "@agentskill.sh/cli", "search", *args, "--json"], text=True, capture_output=True)
+        if proc.returncode:
+            sys.stderr.write(proc.stderr)
+            return proc.returncode
+        payload = proc.stdout
+    items = results_from(payload)
+    output = []
+    for item in items:
+        verdict, age = skill_verdict(item, policy)
+        row = dict(item)
+        row["verdict"] = verdict
+        row["ageDays"] = age
+        output.append(row)
+    if as_json:
+        print(json.dumps({"results": output}, ensure_ascii=False))
+    else:
+        for item in output:
+            print(f"{item['verdict']} {item.get('slug','')} sec={item.get('securityScore',0)} quality={item.get('contentQualityScore',0)} installs={item.get('installCount',0)} stars={item.get('githubStars',0)} age={item['ageDays']}d sha={str(item.get('contentSha',''))[:12]}")
+    return 0 if any(x["verdict"] == "PASS" for x in output) else 3
+
+
+def gate(directory, policy, as_json=False):
+    root = Path(directory)
+    if not root.is_dir():
+        raise ValueError(f"not a directory: {directory}")
+    files = sorted((p for p in root.rglob("*") if p.is_file() and not p.is_symlink()), key=lambda p: p.relative_to(root).as_posix())
+    digest = hashlib.sha256()
+    findings = []
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        content = path.read_bytes()
+        digest.update(rel.encode("utf-8") + b"\0" + content + b"\0")
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            for pattern in policy["block_patterns"]:
+                if re.search(pattern, line, re.I):
+                    findings.append({"file": rel, "line": number, "rule": pattern})
+    gitleaks_error = None
+    gitleaks = shutil.which("gitleaks")
+    if gitleaks:
+        proc = subprocess.run([gitleaks, "detect", "--no-git", "--source", str(root), "--redact"], text=True, capture_output=True)
+        if proc.returncode not in (0, 1):
+            gitleaks_error = proc.stderr.strip() or f"gitleaks exit {proc.returncode}"
+        elif proc.returncode == 1:
+            findings.append({"file": "<gitleaks>", "line": 0, "rule": "gitleaks"})
+    if as_json:
+        print(json.dumps({"files": len(files), "findings": findings, "sha256": digest.hexdigest()}, ensure_ascii=False))
+    else:
+        for finding in findings:
+            print(f"FINDING {finding['file']}:{finding['line']}:{finding['rule']}")
+        print(f"gate files={len(files)} findings={len(findings)} sha256={digest.hexdigest()}")
+    if gitleaks_error:
+        print(f"skill-add: gitleaks failed: {gitleaks_error}", file=sys.stderr)
+        return 2
+    return 1 if findings else 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in ("search", "gate"):
+        print("usage: skill-add search <query> [--json] | gate <directory> [--json]", file=sys.stderr)
+        return 2
+    try:
+        policy = load_policy()
+        if argv[1] == "search":
+            return search(argv[2:], policy)
+        args = argv[2:]
+        as_json = "--json" in args
+        args = [a for a in args if a != "--json"]
+        if len(args) != 1:
+            raise ValueError("gate requires one directory")
+        return gate(args[0], policy, as_json)
+    except (OSError, ValueError, json.JSONDecodeError, re.error, TypeError) as e:
+        print(f"skill-add: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
