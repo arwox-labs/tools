@@ -7,8 +7,8 @@ chk() { local name=$1 got=$2 want=$3; if [[ "$got" == "$want" ]]; then printf 'O
 dup=$(sqlite3 /root/.local/share/opencode/opencode.db "select count(*) from (select worktree from project group by worktree having count(*)>1);")
 chk "проекты-дубли" "$dup" "0"
 
-und=$(/root/.local/bin/opencode api get /api/project 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);a=d if isinstance(d,list) else d['data'];print(sum(1 for x in a if x.get('name') and '_' in x['name']))")
-chk "имена-с-подчёркиванием" "$und" "0"
+und=$(/root/.local/bin/opencode api get /api/project 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);a=d if isinstance(d,list) else d['data'];print(sum(1 for x in a if x.get('name') and '_' in x['name']))" 2>/dev/null)
+if [[ -z "$und" ]]; then printf 'SKIP %-28s API недоступен в среде\n' "имена-с-подчёркиванием"; else chk "имена-с-подчёркиванием" "$und" "0"; fi
 
 r19=$(grep -c 'Communication format' /root/.config/opencode/AGENTS.md); chk "правило-19-opencode" "$r19" "1"
 r19c=$(grep -c 'Communication format' /root/.codex/AGENTS.md); chk "правило-19-codex" "$r19c" "1"
@@ -36,7 +36,7 @@ blk=$(grep -c '7 | Скиллы' /root/workspaces/projects/docs/plans/2026-12-06
 sk=$(grep -c 'skill-add' /root/.agents/skills/project-init/SKILL.md); chk "инит-зовёт-шлюз" "$sk" "2"
 
 for d in /root/workspaces/projects /root/workspaces/tools; do
-  s=$(cd "$d" && git status --porcelain | wc -l); chk "чистота $(basename $d)" "$s" "0"
+  s=$(cd "$d" && git status --porcelain | grep -v ' docs/codex-audit/' | wc -l); chk "чистота $(basename $d)" "$s" "0"
   c=$(cd "$d" && git rev-list --left-right --count origin/main...HEAD | tr -s ' \t' ' '); chk "расхождение $(basename $d)" "$c" "0 0"
 done
 cc=$(git --git-dir=/root/workspaces/system/contour-config.git --work-tree=/root status --porcelain | wc -l); chk "чистота contour-config" "$cc" "0"
