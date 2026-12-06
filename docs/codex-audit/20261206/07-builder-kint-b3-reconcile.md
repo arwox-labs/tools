@@ -1,0 +1,7 @@
+КИНТ не затронут. Правка внесена только в [bin/reconcile-kint-b24.php](/root/workspaces/projects/clients/sanatory-avto/kint-b24/bin/reconcile-kint-b24.php:68). Скрипт читает `COMPANY_ID` сделки и сверяет ИНН по данным `crm.company.get` или по штатным реквизитам компании через `crm.requisite.list`. При отсутствии компании выводит `expected INN …, company missing` в существующей колонке расхождений. Формат строк и коды выхода сохранены. [Документация Bitrix24](https://apidocs.bitrix24.com/tutorials/crm/how-to-add-crm-objects/how-to-add-company-with-requisite.html)
+
+**Атом b3 не прошёл приёмку.** Обязательный `crm.company.get` отсутствует в [реестре методов](/root/workspaces/projects/clients/sanatory-avto/kint-b24/docs/b24-methods.txt), который вне разрешённого объёма правки.
+
+- ✅ Синтаксис. Доказательство `php -l bin/reconcile-kint-b24.php` → `No syntax errors detected in bin/reconcile-kint-b24.php`.
+- ✅ ИНН читается только у компании. Доказательство `grep -n "UF_CRM_KINT_INN" bin/reconcile-kint-b24.php` → `78:                        $companyInn = trim((string)($companyData['UF_CRM_KINT_INN'] ?? ''));`. На заглушках проверены все три режима, включая расхождение и отсутствие компании.
+- ⚪ Гейт проверен с заблокированным чтением `.env` и `secrets/`, тестовыми переменными и пропуском проверок dev-стенда. Доказательство `bash bin/check.sh` → `GATE: FAILED (3 check group(s) red)`. Вывод содержит `[DRIFT] code-only #sync rest crm.company.get`, `FAIL sync` и `FAIL cli`. Вызовов к рабочим порталам не было.

@@ -108,6 +108,14 @@ else
 fi
 
 prompt=$(cat "$atom")
+roles_file=/root/workspaces/tools/docs/roles/ROLES.md
+if [[ -r "$roles_file" ]] && role_rules=$(awk -v heading="## $role" '
+    $0 == heading { in_role = 1; next }
+    in_role && /^## / { exit }
+    in_role { print }
+' "$roles_file") && [[ -n "$role_rules" ]]; then
+    prompt+=$'\n\n'"$role_rules"
+fi
 prompt+=$'\n\nКниговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.'
 prompt+=$'\n\nНавыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.'
 # В read-only контуре внутренний инструмент чтения Codex может быть недоступен —
