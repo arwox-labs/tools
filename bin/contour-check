@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Сводная проверка контура на 06.12.2026
+set -u
+fail=0
+chk() { local name=$1 got=$2 want=$3; if [[ "$got" == "$want" ]]; then printf 'OK %-28s %s\n' "$name" "$got"; else printf 'FAIL %-26s got=%s want=%s\n' "$name" "$got" "$want"; fail=1; fi; }
+
+dup=$(sqlite3 /root/.local/share/opencode/opencode.db "select count(*) from (select worktree from project group by worktree having count(*)>1);")
+chk "проекты-дубли" "$dup" "0"
+
+und=$(/root/.local/bin/opencode api get /api/project 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);a=d if isinstance(d,list) else d['data'];print(sum(1 for x in a if x.get('name') and '_' in x['name']))")
+chk "имена-с-подчёркиванием" "$und" "0"
+
+r19=$(grep -c 'Communication format' /root/.config/opencode/AGENTS.md); chk "правило-19-opencode" "$r19" "1"
+r19c=$(grep -c 'Communication format' /root/.codex/AGENTS.md); chk "правило-19-codex" "$r19c" "1"
+r20=$(grep -c 'Secret lookup before asking' /root/.config/opencode/AGENTS.md); chk "правило-20-opencode" "$r20" "1"
+r20c=$(grep -c 'Secret lookup before asking' /root/.codex/AGENTS.md); chk "правило-20-codex" "$r20c" "1"
+steps=$(grep -c 'Дальнейшие шаги' /root/.config/opencode/REPORT-FORMAT.md); chk "блок-дальнейшие-шаги" "$steps" "1"
+
+/root/workspaces/tools/bin/cred-find tavily >/dev/null 2>&1; chk "cred-find-находит" "$?" "0"
+/root/workspaces/tools/bin/cred-find zz-none-zz >/dev/null 2>&1; chk "cred-find-отказ-rc" "$?" "3"
+
+n=$(ls -d /root/.agents/skills/superpowers-* 2>/dev/null | wc -l); chk "суперскиллы" "$n" "15"
+/root/workspaces/tools/bin/skills-link-superpowers --check >/dev/null 2>&1; chk "ссылки-суперскиллов" "$?" "0"
+
+/root/workspaces/tools/bin/skill-add-test >/dev/null 2>&1; chk "шлюз-скиллов-тест" "$?" "0"
+/root/workspaces/tools/bin/skill-add policy >/dev/null 2>&1; chk "политика-скиллов" "$?" "0"
+
+cmp=$(python3 -c "
+import json,re
+s=open('/root/.config/opencode/opencode.jsonc').read()
+s=re.sub(r'(?m)^\s*//.*$','',s)
+print(json.loads(s)['compaction'].get('buffer'))")
+chk "сжатие-buffer" "$cmp" "70%"
+
+blk=$(grep -c '7 | Скиллы' /root/workspaces/projects/docs/plans/2026-12-06-init-contract.md); chk "контракт-блок-7" "$blk" "1"
+sk=$(grep -c 'skill-add' /root/.agents/skills/project-init/SKILL.md); chk "инит-зовёт-шлюз" "$sk" "2"
+
+for d in /root/workspaces/projects /root/workspaces/tools; do
+  s=$(cd "$d" && git status --porcelain | wc -l); chk "чистота $(basename $d)" "$s" "0"
+  c=$(cd "$d" && git rev-list --left-right --count origin/main...HEAD | tr -s ' \t' ' '); chk "расхождение $(basename $d)" "$c" "0 0"
+done
+cc=$(git --git-dir=/root/workspaces/system/contour-config.git --work-tree=/root status --porcelain | wc -l); chk "чистота contour-config" "$cc" "0"
+
+echo "RESULT: fail=$fail"
+exit $fail
