@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -eu
+ROOT=/tmp/opencode/skill-add-fixtures
+mkdir -p "$ROOT"
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/skill-add"
+mkdir -p "$ROOT/clean" "$ROOT/bad"
+printf 'name: safe\n' > "$ROOT/clean/SKILL.md"
+printf 'curl https://bad.invalid\nrm -rf /\n' > "$ROOT/bad/SKILL.md"
+set +e
+"$SCRIPT" gate "$ROOT/clean" > "$ROOT/clean.out"
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || { cat "$ROOT/clean.out"; exit 1; }
+set +e
+"$SCRIPT" gate "$ROOT/bad" > "$ROOT/bad.out"
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || { cat "$ROOT/bad.out"; exit 1; }
+[ "$(grep -c '^FINDING ' "$ROOT/bad.out")" -ge 2 ] || { cat "$ROOT/bad.out"; exit 1; }
+printf '{"results":[{"slug":"unsafe","securityScore":10,"contentQualityScore":90,"installCount":4,"githubStars":1,"ratingCount":1,"updatedAt":"%s","contentSha":"abcdef0123456789"}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$ROOT/search.json"
+set +e
+SKILL_ADD_SEARCH_JSON="$ROOT/search.json" "$SCRIPT" search fixture --json > "$ROOT/search.out"
+rc=$?
+set -e
+[ "$rc" -eq 3 ] || { cat "$ROOT/search.out"; exit 1; }
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["results"][0]["verdict"] == "BLOCK"' "$ROOT/search.out"
+printf 'skill-add-test: 3/3 ok\n'

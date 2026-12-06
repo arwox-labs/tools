@@ -1,0 +1,14 @@
+{
+  "min_security": 70,
+  "min_quality": 50,
+  "max_age_days": 180,
+  "min_installs": 0,
+  "block_patterns": [
+    "(curl|wget|nc)\\s",
+    "(eval|base64\\s+-d)",
+    "rm\\s+-rf\\s+/",
+    "(\\.ssh|\\.aws|secrets/)",
+    "(child_process|subprocess|os\\.system)",
+    "(ignore (all )?previous instructions|disregard (all )?previous)"
+  ]
+}
