@@ -25,6 +25,7 @@ n=$(ls -d /root/.agents/skills/superpowers-* 2>/dev/null | wc -l); chk "супе
 /root/workspaces/tools/bin/skills-link-superpowers --check >/dev/null 2>&1; chk "ссылки-суперскиллов" "$?" "0"
 
 /root/workspaces/tools/bin/skill-add-test >/dev/null 2>&1; chk "шлюз-скиллов-тест" "$?" "0"
+/root/workspaces/tools/bin/project-inventory --self-test >/dev/null 2>&1; chk "инвентарь-self-test" "$?" "0"
 /root/workspaces/tools/bin/skill-add policy >/dev/null 2>&1; chk "политика-скиллов" "$?" "0"
 
 cmp=$(python3 -c "
