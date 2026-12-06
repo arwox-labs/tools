@@ -23,6 +23,34 @@ else
   }
 fi
 
+# Keep the blocked tail wording in one place; matching is case-insensitive.
+readonly TAIL_PHRASES=(
+  'не сделано' 'не доделано' 'осталось' 'не успел' 'следующий ход'
+  'передано владельцу' 'передаю' 'отложено' 'не завершено' 'статус: не'
+  'пока не готово' 'продолжу позже'
+)
+
+in_code_block=0
+outside_code=
+while IFS= read -r line || [[ -n $line ]]; do
+  if [[ $line == *'```'* ]]; then
+    if (( in_code_block )); then
+      in_code_block=0
+    else
+      in_code_block=1
+    fi
+    continue
+  fi
+  (( in_code_block )) || outside_code+="$line"$'\n'
+done <<< "$text"
+
+for phrase in "${TAIL_PHRASES[@]}"; do
+  if [[ ${outside_code,,} == *"${phrase,,}"* ]]; then
+    printf 'TAIL-PHRASE: %s\n' "$phrase" >&2
+    exit 1
+  fi
+done
+
 if [[ $text == *'✅'* || $text == *'[Готово]'* ]]; then
   printf 'GREEN-MARKER: маркер без доказательства\n' >&2
   exit 1
