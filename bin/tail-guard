@@ -25,12 +25,18 @@ function hasPassingPassport(reference) {
 }
 
 function classifyReply(text) {
+  const checks = [...text.matchAll(/^[ \t]*Проверка:[ \t]*(\S[^\r\n]*)/gm)]
+  const hasPassport = checks.some(([, reference]) => hasPassingPassport(reference))
+
   if (text.includes("[Готово]") || text.includes("✅")) {
-    return { block: ["GREEN-MARKER: маркер готовности запрещён, пиши результат словами"], note: [] }
+    // A completion claim makes the detector check the existing RUNNER format.
+    const hasProof = hasPassport || !classify(`Готово.\n${text}`).block.some(
+      (reason) => reason.startsWith("NO-CODEX-EVIDENCE:")
+    )
+    return { block: hasProof ? [] : ["GREEN-MARKER: маркер без доказательства"], note: [] }
   }
 
-  const checks = [...text.matchAll(/^[ \t]*Проверка:[ \t]*(\S[^\r\n]*)/gm)]
-  if (checks.some(([, reference]) => hasPassingPassport(reference))) {
+  if (hasPassport) {
     text += "\nRUNNER role=verifier model=passport sandbox=read-only rc=0\n"
   }
 

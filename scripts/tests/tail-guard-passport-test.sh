@@ -21,7 +21,8 @@ assert_guard() {
   printf '%s' "$output"
 }
 
-assert_guard 0 "$scratch/reply.md"
+output=$(assert_guard 0 "$scratch/reply.md")
+[[ -z $output ]]
 relative=$(realpath --relative-to="$root" -- "$passport")
 relative_reply=$(printf 'Готово.\nДоказательство: см. паспорт.\nПроверка: %s\n' "$relative")
 (cd -- "$scratch" && assert_guard 0 - <<< "$relative_reply")
@@ -38,11 +39,23 @@ assert_guard 1 - < "$scratch/reply.md" > /dev/null
 
 printf 'PASSPORT: PASS\n' > "$passport"
 for marker in '[Готово]' '✅'; do
+  output=$(printf 'Итог: %s принято.\nПроверка: %s\n' "$marker" "$passport" | assert_guard 0 -)
+  [[ -z $output ]]
+
+  output=$(printf 'Итог: %s принято.\n' "$marker" | assert_guard 1 -)
+  [[ $output == 'GREEN-MARKER: маркер без доказательства' ]]
+
   output=$({
-    cat -- "$scratch/reply.md"
-    printf 'не успел %s\n' "$marker"
+    printf 'Итог: %s принято.\n' "$marker"
+    printf 'RUNNER role=verifier model=test sandbox=read-only rc=0\n'
+  } | assert_guard 0 -)
+  [[ -z $output ]]
+
+  output=$({
+    printf 'Итог: %s принято.\n' "$marker"
+    printf 'RUNNER role=verifier model=test sandbox=read-only rc=1\n'
   } | assert_guard 1 -)
-  [[ $output == 'GREEN-MARKER: маркер готовности запрещён, пиши результат словами' ]]
+  [[ $output == 'GREEN-MARKER: маркер без доказательства' ]]
 done
 
 printf 'PASS\n'
