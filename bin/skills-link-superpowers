@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+base=/root/.codex/plugins/cache/openai-curated-remote/superpowers
+target=/root/.agents/skills
+mode=${1-}
+
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --check ) ]]; then
+  printf 'usage: %s [--check]\n' "${0##*/}" >&2
+  exit 2
+fi
+
+source_version=$(find "$base" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
+if [[ -z "$source_version" ]]; then
+  printf 'no version directory under %s\n' "$base" >&2
+  exit 2
+fi
+source="$base/$source_version"
+
+declare -A present=()
+linked=0
+broken=0
+removed=0
+while IFS= read -r -d '' skill_file; do
+  skill=${skill_file%/SKILL.md}
+  name=${skill##*/}
+  present["$name"]=1
+  link="$target/superpowers-$name"
+  if [[ "$mode" != --check ]]; then
+    if [[ ! -L "$link" || "$(readlink "$link")" != "$skill" ]]; then
+      ln -sfn "$skill" "$link"
+    fi
+  fi
+  if [[ -f "$link/SKILL.md" ]]; then
+    ((linked+=1))
+  else
+    ((broken+=1))
+  fi
+done < <(find "$source" -mindepth 3 -maxdepth 3 -type f -name SKILL.md -print0 | sort -z)
+
+shopt -s nullglob
+for link in "$target"/superpowers-*; do
+  name=${link##*/superpowers-}
+  if [[ ! ${present[$name]+yes} ]]; then
+    ((removed+=1))
+  fi
+done
+
+printf 'source=%s linked=%d broken=%d removed=%d\n' "$source" "$linked" "$broken" "$removed"
+(( broken == 0 ))
