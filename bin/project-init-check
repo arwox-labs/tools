@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -u
+
+projects_root=/root/workspaces/projects
+
+check_project() {
+  python3 - "$1" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+init_file = root / ".agent" / "init.json"
+try:
+    data = json.loads(init_file.read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError) as exc:
+    print(f"FAIL {root}: cannot read .agent/init.json ({exc})")
+    raise SystemExit(1)
+
+required = ("version", "stack", "files", "hash", "init_at", "by")
+missing = [key for key in required if key not in data]
+if missing:
+    print(f"FAIL {root}: missing required fields: {', '.join(missing)}")
+    raise SystemExit(1)
+if not isinstance(data["files"], list):
+    print(f"FAIL {root}: files must be an array")
+    raise SystemExit(1)
+for name in data["files"]:
+    if not isinstance(name, str) or not (root / name).exists():
+        print(f"FAIL {root}: listed file does not exist: {name}")
+        raise SystemExit(1)
+
+agents = root / "AGENTS.md"
+try:
+    with agents.open(encoding="utf-8") as stream:
+        lines = sum(1 for _ in stream)
+except OSError as exc:
+    print(f"FAIL {root}: cannot read AGENTS.md ({exc})")
+    raise SystemExit(1)
+if lines > 120:
+    print(f"FAIL {root}: AGENTS.md has {lines} lines (maximum 120)")
+    raise SystemExit(1)
+print(f"OK {root}")
+PY
+}
+
+if [[ ${1-} == --all && $# == 1 ]]; then
+  total=0
+  passed=0
+  while IFS= read -r -d '' dir; do
+    total=$((total + 1))
+    if check_project "$dir"; then
+      passed=$((passed + 1))
+    fi
+  done < <(find "$projects_root" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -print0 | sort -z)
+  printf 'покрытие: %s/%s\n' "$passed" "$total"
+  exit 0
+fi
+
+if [[ $# != 1 ]]; then
+  printf 'Usage: project-init-check <dir> | --all\n' >&2
+  exit 1
+fi
+check_project "$1"
