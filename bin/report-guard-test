@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -u
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+guard="$(dirname "$0")/report-guard"
+total=0
+passed=0
+
+check() {
+    name=$1
+    expected=$2
+    input=$3
+    total=$((total + 1))
+    printf '%s' "$input" | "$guard" >"$tmp/out" 2>"$tmp/err"
+    rc=$?
+    if [[ $rc -eq $expected ]]; then
+        printf 'ok %s\n' "$name"
+        passed=$((passed + 1))
+    else
+        reason=$(cat "$tmp/err")
+        printf 'FAIL %s: expected rc=%s, got rc=%s; %s\n' "$name" "$expected" "$rc" "$reason"
+    fi
+}
+
+closed=$'## Сводка\n\n## Блок 1. Что сделано\n- Первый факт — результат\n- Второй факт — результат\n\n## Блок 2. Что это значит для вас\nВсё готово.\n\n## Блок 3. Дальше\nШагов нет\n\nИтог: задача закрыта, вопросов к вам нет\nПроверка: /tmp/x.md'
+check 'closed report' 0 "$closed"
+
+open_report() {
+    steps=$1
+    body=$'## Сводка\n\n## Блок 1. Что сделано\n- Факт — результат\n\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n'
+    for ((i=1; i<=steps; i++)); do
+        body+="$i. Шаг $i"
+        if ((i < steps)); then body+=$'\n'; fi
+    done
+    body+=$'\n\nИтог: задача открыта'
+    printf '%s' "$body"
+}
+check 'open report 1 step' 0 "$(open_report 1)"
+check 'open report 2 steps' 0 "$(open_report 2)"
+check 'open report 3 steps' 0 "$(open_report 3)"
+check 'closed with remaining step' 1 "$(printf '%s' "$closed" | sed 's/Шагов нет/1. Проиндексировать корень/')"
+check 'open with no steps' 1 "$(printf '%s' "$(open_report 1)" | sed 's/1\. Шаг 1/Шагов нет/')"
+check 'open with empty block 3' 1 $'## Сводка\n\n## Блок 1. Что сделано\n- Факт — результат\n\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n\nИтог: задача открыта'
+check 'line after final' 1 "$closed"$'\n2. Обновить пакет'
+check 'plain discussion' 0 'Живой текст без маркеров.'
+
+printf 'report-guard-test: %s/%s ok\n' "$passed" "$total"
+[[ $passed -eq $total ]]

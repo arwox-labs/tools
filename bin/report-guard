@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+import re
+import sys
+
+
+T = r"(?![^\n]*(?:Итог:|Проверка:|## Блок ))[^\s\r\n](?:[^\r\n]*[^\s\r\n])?"
+REPORT = re.compile(
+    rf"## {T}\n\n"
+    rf"## Блок 1\. Что сделано\n"
+    rf"(?:- Завершённых шагов нет|- {T} — {T}(?:\n- {T} — {T})*)\n\n"
+    rf"## Блок 2\. Что это значит для вас\n"
+    rf"{T}\n\n"
+    rf"## Блок 3\. Дальше\n"
+    rf"(?:Шагов нет\n\nИтог: задача закрыта, вопросов к вам нет\nПроверка: [^\s\r\n]+\.md|"
+    rf"1\. {T}(?:\n2\. {T}(?:\n3\. {T})?)?\n\nИтог: задача открыта)"
+)
+
+
+def fail(reason):
+    print(f"REPORT-GUARD: {reason}", file=sys.stderr)
+    return 1
+
+
+text = sys.stdin.read().replace("\r\n", "\n")
+if text.endswith("\n"):
+    text = text[:-1]
+
+if not any(marker in text for marker in ("Итог:", "Проверка:", "## Блок ")):
+    sys.exit(0)
+
+if "## Блок 1. Что сделано" not in text:
+    sys.exit(fail("нет «Блок 1. Что сделано»"))
+
+closed = "Итог: задача закрыта, вопросов к вам нет" in text
+open_ = "Итог: задача открыта" in text
+has_step = re.search(r"(?m)^1\. \S", text) is not None
+has_no_steps = "Шагов нет" in text
+
+if closed and has_step:
+    sys.exit(fail("закрытый итог с остатком работы"))
+if open_ and (has_no_steps or not has_step):
+    sys.exit(fail("открытый итог без шага"))
+if re.search(r"(?m)^Проверка: [^\s\r\n]+\.md\n.+", text, re.S):
+    sys.exit(fail("строка после финала"))
+if not REPORT.fullmatch(text):
+    if "Проверка:" in text and "Итог: задача закрыта, вопросов к вам нет" in text:
+        sys.exit(fail("строка после финала"))
+    sys.exit(fail("блоки неполные или лишний текст"))
+
+sys.exit(0)
