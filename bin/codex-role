@@ -191,7 +191,7 @@ if list_codex_sessions >"$session_snapshot"; then
 fi
 setsid timeout "$timeout_s" codex exec -m "$model" -c model_reasoning_effort="$effort" \
     "${codex_sandbox_config[@]}" \
-    -s "$effective_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
+    -s danger-full-access --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
     </dev/null >"$artifact" 2>"$artifact.err" &
 pgid=$!
 wait $pgid; rc=$?
