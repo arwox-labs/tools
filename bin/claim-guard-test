@@ -36,6 +36,13 @@ printf 'порог 10\nSRC: command: wc -l file\n' > "$tmpdir/command-src.md"
 check 'command provenance' 0 'CLAIM-GUARD: ok' "$guard" check "$tmpdir/command-src.md"
 printf 'порог 10\nSRC: file:1\n' > "$tmpdir/stats.md"
 check 'stats mode' 0 'numbers=1 sourced=1' "$guard" --stats "$tmpdir/stats.md"
+printf 'это стандарт для проекта\n' > "$tmpdir/unchecked-claim.md"
+check 'unchecked claim' 1 'unchecked-claim' "$guard" --claims "$tmpdir/unchecked-claim.md"
+printf 'это стандарт для проекта\nSRC: file:12\n' > "$tmpdir/sourced-claim.md"
+check 'sourced claim' 0 'CLAIM-GUARD: ok' "$guard" --claims "$tmpdir/sourced-claim.md"
+printf 'Обычный текст без технических утверждений.\n' > "$tmpdir/plain-claim.md"
+check 'ordinary claims text' 0 'CLAIM-GUARD: ok' "$guard" --claims "$tmpdir/plain-claim.md"
+check 'help' 0 'Usage:' "$guard" --help
 if [[ $failed -eq 0 ]]; then
   printf 'все пройдены: %s\n' "$passed"
   exit 0
