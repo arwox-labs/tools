@@ -7,7 +7,7 @@ import time
 
 DB_PATH = "/root/.local/share/opencode/opencode.db"
 EXCLUDED_WRITE_PATHS = (".agent-work/", "docs/passport/", "docs/codex-audit/",
-                        "/tmp/", "docs/plans/", "docs/decisions/")
+                        "/tmp/", "/root/.local/", "docs/plans/", "docs/decisions/")
 
 
 def is_excluded_write_path(path):
@@ -20,10 +20,15 @@ def count_write_paths(paths):
 
 
 def verdict_for(counts, max_shell, max_write):
-    over_budget = counts["write"] > max_write or counts["shell"] > max_shell
-    if counts["codex"] == 0 and over_budget:
+    write = counts.get("write_repo", counts["write"])
+    if write > 0 and counts["codex"] == 0:
         return "FAIL"
     if counts["todos"] == 0 and counts["parts"] > 50:
+        return "FAIL"
+    if write > 0 and counts["codex"] > 0:
+        return "WARN"
+    over_budget = counts["shell"] > max_shell
+    if counts["codex"] == 0 and over_budget:
         return "FAIL"
     if counts["codex"] > 0 and over_budget:
         return "WARN"
@@ -84,7 +89,7 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
             todos = len(todo_list) if isinstance(todo_list, list) else 0
         counts = dict(zip(("parts", "shell", "edit", "codex", "runner"),
                           (int(value or 0) for value in row)))
-        counts.update(write=write, docs=docs, todos=todos)
+        counts.update(write=write, write_repo=write, docs=docs, todos=todos)
         return counts
     finally:
         conn.close()
@@ -112,7 +117,10 @@ def main(argv=None):
     if args.json:
         print(json.dumps({"session": args.session, **counts}, separators=(",", ":")))
     elif counts["verdict"] == "WARN":
-        print("WARN: lead over budget (write={write} shell={shell} codex={codex}) — delegate next atom".format(**counts))
+        if counts["write_repo"] > 0:
+            print("WARN: lead wrote {write_repo} file(s) in repo — must delegate".format(**counts))
+        else:
+            print("WARN: lead over budget (write={write} shell={shell} codex={codex}) — delegate next atom".format(**counts))
     else:
         print("session={session} window={window}m parts={parts} shell={shell} write={write} docs={docs} edit={edit} codex={codex} runner={runner} todos={todos} verdict={verdict}".format(
             session=args.session, **counts))
