@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import plugin, { CORRECTION, LAW, MAX_CORRECTIONS, setup } from "./index.js"
+import plugin, { CORRECTION, EMPTY_LIST, LAW, MAX_CORRECTIONS, NEED_LIST, gateTool, setup } from "./index.js"
 
 function todoPart(todos) {
   return { type: "tool", name: "todowrite", state: { status: "completed", input: { todos } } }
@@ -128,4 +128,28 @@ test("the correction names the open items through the CORRECTION template", asyn
   await fixture.eventsDone
   cleanup()
   assert.equal(fixture.prompts[0].text, CORRECTION.replace("<list>", "install plugin"))
+})
+
+test("gate: empty todo list is rejected", () => {
+  assert.throws(() => gateTool("g-empty", "todowrite", { todos: [] }), (e) => e.message === EMPTY_LIST)
+  assert.throws(() => gateTool("g-empty", "todowrite", {}), (e) => e.message === EMPTY_LIST)
+})
+
+test("gate: file edit before any list is blocked", () => {
+  assert.throws(() => gateTool("g-block", "edit", { filePath: "x" }), (e) => e.message === NEED_LIST)
+  assert.throws(() => gateTool("g-block", "write", {}), (e) => e.message === NEED_LIST)
+})
+
+test("gate: shell stays open (delegation/read agents not bricked)", () => {
+  assert.doesNotThrow(() => gateTool("g-shell", "shell", { command: "ls" }))
+})
+
+test("gate: a non-empty list unlocks file edits for that session", () => {
+  assert.doesNotThrow(() => gateTool("g-ok", "todowrite", { todos: [{ content: "do x", status: "pending" }] }))
+  assert.doesNotThrow(() => gateTool("g-ok", "edit", { filePath: "x" }))
+})
+
+test("gate: sessions are isolated — one list does not unlock another session", () => {
+  gateTool("g-a", "todowrite", { todos: [{ content: "a", status: "pending" }] })
+  assert.throws(() => gateTool("g-b", "edit", {}), (e) => e.message === NEED_LIST)
 })
