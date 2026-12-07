@@ -82,13 +82,13 @@ tw_request() {
 }
 
 up() {
-  local ok=0 fail=0 token hosts host_id host_cert rc ip records record_body exists env_rc
+  local ok=0 fail=0 token hosts host_id host_cert rc ip records record_body record_id record_ip env_rc dns_ok=false https
   printf 'PLAN: check current endpoint\nPLAN: ensure TimeWeb A record logs -> server IP\nPLAN: ensure NPM proxy host %s -> host.docker.internal:8790\nPLAN: issue certificate and verify endpoint\n' "$DOMAIN"
   if [[ $dry == true ]]; then printf 'RESULT: ok=0 fail=0\n'; return 0; fi
 
   find_timeweb_token; env_rc=$?
   if ((env_rc != 0)); then
-    if ((env_rc == 3)); then printf 'FAIL env path=%s\n' "$TW_ENV"; else printf 'FAIL dns reason=no-token\n'; fi
+    if ((env_rc == 3)); then printf 'FAIL dns reason=env-unavailable http=000\n'; else printf 'FAIL dns reason=no-token http=000\n'; fi
     ((fail+=1))
   else
     ip=$(curl -sS -m 15 https://api.ipify.org 2>/dev/null || true)
@@ -96,11 +96,36 @@ up() {
     elif ! tw_request GET "$API/domains/b244.ru/dns-records"; then printf 'FAIL dns reason=request http=%s\n' "$TW_STATUS"; ((fail+=1))
     else
       records=$TW_BODY
-      exists=$(jq -r 'any(.. | objects; .type == "A" and (.subdomain == "logs" or .name == "logs" or .name == "logs.b244.ru" or .data.subdomain == "logs" or .data.subdomain == "logs.b244.ru"))' <<<"$records" 2>/dev/null || printf false)
-      if [[ $exists == true ]]; then printf 'OK dns\n'; ((ok+=1))
+      record_id=$(jq -r '[.. | objects | select(.type == "A" and .subdomain == "logs")][0].id // empty' <<<"$records" 2>/dev/null || true)
+      record_ip=$(jq -r '[.. | objects | select(.type == "A" and .subdomain == "logs")][0].value // empty' <<<"$records" 2>/dev/null || true)
+      if [[ -n $record_id && $record_ip == "$ip" ]]; then
+        dns_ok=true
+      elif [[ -n $record_id ]]; then
+        record_body=$(jq -cn --arg ip "$ip" '{type:"A",subdomain:"logs",value:$ip,ttl:600}')
+        if tw_request PATCH "$API/domains/b244.ru/dns-records/$record_id" "$record_body"; then dns_ok=true
+        else printf 'FAIL dns reason=update http=%s\n' "$TW_STATUS"; ((fail+=1)); fi
       else
         record_body=$(jq -cn --arg ip "$ip" '{type:"A",subdomain:"logs",value:$ip,ttl:600}')
-        if tw_request POST "$API/domains/b244.ru/dns-records" "$record_body"; then printf 'OK dns\n'; ((ok+=1)); else printf 'FAIL dns reason=create http=%s\n' "$TW_STATUS"; ((fail+=1)); fi
+        if tw_request POST "$API/domains/b244.ru/dns-records" "$record_body"; then dns_ok=true
+        elif [[ ${TW_STATUS:-000} == 409 ]] && tw_request GET "$API/domains/b244.ru/dns-records"; then
+          records=$TW_BODY
+          record_id=$(jq -r '[.. | objects | select(.type == "A" and .subdomain == "logs")][0].id // empty' <<<"$records" 2>/dev/null || true)
+          record_ip=$(jq -r '[.. | objects | select(.type == "A" and .subdomain == "logs")][0].value // empty' <<<"$records" 2>/dev/null || true)
+          if [[ -n $record_id && $record_ip == "$ip" ]]; then dns_ok=true
+          elif [[ -n $record_id ]]; then
+            if tw_request PATCH "$API/domains/b244.ru/dns-records/$record_id" "$record_body"; then dns_ok=true
+            else printf 'FAIL dns reason=update http=%s\n' "$TW_STATUS"; ((fail+=1)); fi
+          else printf 'FAIL dns reason=create http=409\n'; ((fail+=1)); fi
+        else printf 'FAIL dns reason=create http=%s\n' "${TW_STATUS:-000}"; ((fail+=1)); fi
+      fi
+      if [[ $dns_ok == true ]]; then
+        for ((rc=0; rc<=90; rc+=5)); do
+          if getent hosts "$DOMAIN" >/dev/null 2>&1; then dns_ok=true; break; fi
+          dns_ok=false
+          ((rc < 90)) && sleep 5
+        done
+        if [[ $dns_ok == true ]]; then printf 'OK dns ip=%s\n' "$ip"; ((ok+=1))
+        else printf 'FAIL dns reason=propagation http=000\n'; ((fail+=1)); fi
       fi
     fi
   fi
@@ -108,7 +133,7 @@ up() {
   token=$(npm_token 2>/dev/null); rc=$?
   if ((rc != 0)); then
     case $rc in
-      3) printf 'FAIL env path=%s\n' "$NPM_ENV" ;;
+      3) printf 'FAIL npm reason=env-unavailable http=000\n' ;;
       4) printf 'FAIL npm reason=missing-credentials http=000\n' ;;
       6|7) printf 'FAIL npm reason=auth http=%s\n' "${NPM_STATUS:-000}" ;;
       *) printf 'FAIL npm reason=auth http=000\n' ;;
@@ -127,12 +152,16 @@ up() {
   else printf 'FAIL npm reason=list http=%s\n' "${NPM_STATUS:-000}"; ((fail+=1)); fi
 
   if [[ -n ${token:-} && -n ${host_id:-} ]]; then
-    if [[ ${host_cert:-0} == 0 || ${host_cert:-0} == null ]]; then
+    https=$(curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result}' "https://$DOMAIN/health" 2>/dev/null || true)
+    if [[ $dns_ok != true ]]; then
+      printf 'FAIL certificate reason=dns-unavailable http=000\n'; ((fail+=1))
+    elif [[ ${host_cert:-0} == 0 || ${host_cert:-0} == null || ${https##* } != 0 ]]; then
       if /root/workspaces/tools/bin/npm-issue-cert "$DOMAIN" --host "$host_id" >/dev/null 2>&1; then printf 'OK certificate\n'; ((ok+=1)); else printf 'FAIL certificate reason=issue-failed http=000\n'; ((fail+=1)); fi
     else printf 'OK certificate\n'; ((ok+=1)); fi
   else printf 'FAIL certificate reason=proxy-host-unavailable http=000\n'; ((fail+=1)); fi
 
-  if check_all >/dev/null 2>&1; then printf 'OK endpoint\n'; ((ok+=1)); else printf 'FAIL endpoint reason=verification http=000\n'; ((fail+=1)); fi
+  https=$(curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result}' "https://$DOMAIN/health" 2>/dev/null || true)
+  if [[ $https == '200 0' ]]; then printf 'OK endpoint\n'; ((ok+=1)); else printf 'FAIL endpoint reason=verification http=%s\n' "${https%% *}"; ((fail+=1)); fi
   printf 'RESULT: ok=%d fail=%d\n' "$ok" "$fail"
   ((fail == 0))
 }
