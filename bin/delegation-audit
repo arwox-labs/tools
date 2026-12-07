@@ -11,7 +11,11 @@ EXCLUDED_WRITE_PATHS = (".agent-work/", "docs/passport/", "docs/codex-audit/",
 
 
 def is_excluded_write_path(path):
-    return isinstance(path, str) and any(part in path for part in EXCLUDED_WRITE_PATHS)
+    if not isinstance(path, str):
+        return False
+    return (path.startswith(("/tmp/", "/root/.local/"))
+            or any(part in path for part in EXCLUDED_WRITE_PATHS
+                   if part not in ("/tmp/", "/root/.local/")))
 
 
 def count_write_paths(paths):
