@@ -24,9 +24,12 @@ def check(condition):
 check(audit.verdict_for({"codex": 0, "shell": 60, "write": 0, "todos": 1, "parts": 1}, 60, 25) == "PASS")
 check(audit.verdict_for({"codex": 0, "shell": 61, "write": 0, "todos": 1, "parts": 1}, 60, 25) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 26, "todos": 1, "parts": 1}, 60, 25) == "FAIL")
-check(audit.verdict_for({"codex": 1, "shell": 0, "write": 11, "todos": 1, "parts": 1}, 60, 25) == "WARN")
+check(audit.verdict_for({"codex": 1, "shell": 0, "write": 11, "todos": 1, "parts": 1}, 60, 10) == "WARN")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 0, "parts": 51}, 60, 25) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 1, "parts": 1}, 60, 25) == "PASS")
+check(audit.verdict_for({"codex": 0, "shell": 0, "write": 1, "todos": 1, "parts": 1}, 20, 0) == "FAIL")
+check(audit.verdict_for({"codex": 2, "shell": 0, "write": 1, "todos": 1, "parts": 1}, 20, 0) == "WARN")
+check(audit.verdict_for({"codex": 2, "shell": 5, "write": 0, "todos": 1, "parts": 1}, 20, 0) == "PASS")
 check(audit.count_write_paths(["docs/passport/x.md"]) == (0, 1))
 check(audit.count_write_paths(["src/x.js"]) == (1, 0))
 
@@ -35,8 +38,9 @@ if session:
     limited = subprocess.run([SCRIPT, "--json", "--session", session, "--max-write", "0"], text=True, capture_output=True)
     try:
         limited_data = json.loads(limited.stdout)
-        check(limited.returncode == (2 if limited_data["write"] > 0 else limited.returncode)
-              and limited.returncode in ((2,) if limited_data["write"] > 0 else (0, 1)))
+        expected_rc = {"PASS": 0, "WARN": 1, "FAIL": 2}[limited_data["verdict"]]
+        check(limited.returncode == expected_rc
+              and not (limited_data["codex"] > 0 and limited_data["verdict"] == "FAIL"))
     except (ValueError, TypeError, KeyError):
         check(False)
     short = subprocess.run([SCRIPT, "--json", "--session", session, "--window-minutes", "1"], text=True, capture_output=True)
