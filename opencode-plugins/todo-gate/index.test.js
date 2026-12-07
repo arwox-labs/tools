@@ -1,6 +1,39 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { openItems, openTodos } from "./detect.js"
 import { NEED_LIST, NO_ACTIVE_TODO, gateTool } from "./index.js"
+
+const snapshot = (...todos) => ({
+  type: "tool",
+  name: "todowrite",
+  state: { status: "completed", input: { todos } },
+})
+
+test("openItems retains roadmap item omitted from a later snapshot", () => {
+  const result = openItems([snapshot({ content: "Карта A", status: "pending" }), snapshot({ content: "баг", status: "completed" })])
+  assert.deepEqual(result.map((todo) => todo.content), ["Карта A"])
+})
+
+test("openItems closes an item on completed in a later snapshot", () => {
+  assert.deepEqual(openItems([snapshot({ content: "Карта A", status: "in_progress" }), snapshot({ content: "карта a", status: "completed" })]), [])
+})
+
+test("openItems closes an item on cancelled in a later snapshot", () => {
+  assert.deepEqual(openItems([snapshot({ content: "Карта A", status: "pending" }), snapshot({ content: "Карта A", status: "cancelled" })]), [])
+})
+
+test("AC1: last explicit state per item wins", () => {
+  const messages = [
+    snapshot({ content: "A", status: "pending" }),
+    snapshot({ content: "A", status: "completed" }, { content: "B", status: "pending" }),
+  ]
+  assert.deepEqual(openTodos(messages).map((todo) => todo.content), ["B"])
+})
+
+test("openItems uses the last occurrence for normalized duplicate text", () => {
+  const result = openItems([snapshot({ content: " Карта   A ", status: "pending" }, { content: "карта a", status: "completed" })])
+  assert.deepEqual(result, [])
+})
 
 test("gate: shell denied without a list", () => {
   assert.throws(

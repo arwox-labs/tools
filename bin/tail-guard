@@ -18,26 +18,34 @@ session_id = sys.argv[1]
 override = os.environ.get("TODO_GATE_TODOS_JSON")
 try:
     if override is not None:
-        todos = json.load(sys.stdin) if override == "1" else json.loads(override)
+        value = json.load(sys.stdin) if override == "1" else json.loads(override)
+        snapshots = value if isinstance(value, list) and value and all(isinstance(item, list) for item in value) else [value]
     else:
         db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
-        rows = db.execute("SELECT data FROM session_part WHERE session_id=? AND type='tool' ORDER BY time_updated DESC, ordinal DESC", (session_id,))
-        todos = None
+        rows = db.execute("SELECT data FROM session_part WHERE session_id=? AND type='tool' ORDER BY time_updated ASC, ordinal ASC", (session_id,))
+        snapshots = []
         for (raw,) in rows:
             part = json.loads(raw)
             if part.get("name", "").lower() not in ("todowrite", "todo-write"):
                 continue
             candidate = part.get("state", {}).get("input", {}).get("todos")
             if isinstance(candidate, list):
-                todos = candidate
-                break
+                snapshots.append(candidate)
         db.close()
-    if not isinstance(todos, list):
+    if not isinstance(snapshots, list) or not snapshots:
         print("todo unavailable")
-    elif any(isinstance(item, dict) and item.get("status") in ("pending", "in_progress") for item in todos):
-        print("todo list open")
     else:
-        print("closed")
+        states = {}
+        for todos in snapshots:
+            if not isinstance(todos, list):
+                continue
+            for item in todos:
+                if not isinstance(item, dict):
+                    continue
+                key = " ".join(str(item.get("content", "")).strip().split()).lower()
+                # Preserve fail-closed handling for legacy items without text.
+                states[key or "__anonymous__"] = item.get("status")
+        print("todo list open" if any(status in ("pending", "in_progress") for status in states.values()) else "closed")
 except (OSError, sqlite3.Error, ValueError, TypeError):
     print("todo unavailable")
 PY

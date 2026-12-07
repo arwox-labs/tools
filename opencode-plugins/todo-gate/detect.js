@@ -7,11 +7,25 @@ function todosOf(part) {
   return part?.state?.input?.todos ?? part?.state?.output?.todos ?? part?.state?.metadata?.todos ?? []
 }
 
+function normalizedContent(todo) {
+  return String(todo?.content ?? "").trim().replace(/\s+/g, " ").toLowerCase()
+}
+
+export function openItems(parts) {
+  const list = (parts ?? []).map((item) => item?.parts ?? [item]).flat()
+  const snapshots = list.filter((part) => part?.type === "tool" && part.name === "todowrite" && part.state?.status === "completed")
+  const states = new Map()
+  for (const snapshot of snapshots) {
+    for (const todo of todosOf(snapshot)) {
+      const key = normalizedContent(todo)
+      if (key) states.set(key, { ...todo, content: todo.content })
+    }
+  }
+  return [...states.values()].filter((todo) => todo.status === "pending" || todo.status === "in_progress")
+}
+
 export function openTodos(messages) {
-  const list = (messages ?? []).map((message) => message?.parts ?? []).flat()
-  const last = list.filter((part) => part?.type === "tool" && part.name === "todowrite" && part.state?.status === "completed").at(-1)
-  if (!last) return []
-  return todosOf(last).filter((todo) => todo.status === "pending" || todo.status === "in_progress")
+  return openItems(messages)
 }
 
 export function claimsDone(text) {
