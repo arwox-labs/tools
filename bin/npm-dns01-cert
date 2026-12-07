@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+api='http://127.0.0.1:81/api'
+npm_env='/root/workspaces/secrets/system/services/npm.env'
+timeweb_env='/root/workspaces/secrets/system/infra/timeweb/.env'
+
+usage() {
+  printf 'Usage: %s <domain> --host <id> [--dry-run]\n' "${0##*/}" >&2
+  exit 2
+}
+
+fail() {
+  printf 'FAIL %s\n' "$1" >&2
+  exit 2
+}
+
+[[ $# -ge 1 ]] || usage
+domain=$1
+shift
+[[ $domain =~ ^[a-z0-9.-]+$ && $domain != .* && $domain != *. ]] || usage
+host_id=''
+dry_run=false
+while (($#)); do
+  case $1 in
+    --host)
+      (($# >= 2)) || usage
+      [[ -z $host_id && $2 =~ ^[0-9]+$ ]] || usage
+      host_id=$2
+      shift 2
+      ;;
+    --dry-run)
+      [[ $dry_run == false ]] || usage
+      dry_run=true
+      shift
+      ;;
+    *) usage ;;
+  esac
+done
+[[ -n $host_id ]] || usage
+
+command -v curl >/dev/null 2>&1 || fail 'curl is required'
+command -v jq >/dev/null 2>&1 || fail 'jq is required'
+if $dry_run; then
+  printf 'PLAN: create DNS-01 certificate domain=%s provider=certbot-dns-timeweb host=%s; poll up to 180s; attach with SSL forced; verify https://%s/health\n' \
+    "$domain" "$host_id" "$domain"
+  exit 0
+fi
+
+[[ -r $npm_env ]] || fail "cannot read NPM credentials file: $npm_env"
+[[ -r $timeweb_env ]] || fail "cannot read TimeWeb credentials file: $timeweb_env"
+# shellcheck disable=SC1090
+source "$npm_env"
+# shellcheck disable=SC1090
+source "$timeweb_env"
+npm_pass=${NPM_PASS:-}
+timeweb_token=${TIMEWEB_TOKEN:-${TIMEWEB_API_TOKEN:-${TIMEWEB_AI_TOKEN:-}}}
+[[ -n ${NPM_EMAIL:-} && -n $npm_pass ]] || fail 'NPM_EMAIL or NPM_PASS is missing'
+[[ -n $timeweb_token ]] || fail 'No supported TimeWeb token variable is set'
+
+# Keep any credential echoed by an upstream error out of terminal output.
+redact() {
+  local value=$1 secret
+  for secret in "${npm_pass:-}" "${timeweb_token:-}" "${npm_token:-}"; do
+    [[ -n $secret ]] && value=${value//"$secret"/[REDACTED]}
+  done
+  printf '%s' "$value"
+}
+
+api_call() {
+  local method=$1 url=$2 data=${3-} response
+  local -a auth_header=()
+  [[ -z ${npm_token:-} ]] || auth_header=(-H "Authorization: Bearer $npm_token")
+  if [[ $method == GET ]]; then
+    response=$(curl -sS -m 30 -w $'\n%{http_code}' "${auth_header[@]}" "$url") || { API_STATUS=000; API_BODY='curl transport error'; return 1; }
+  else
+    response=$(printf '%s' "$data" | curl -sS -m 90 -w $'\n%{http_code}' -X "$method" \
+      "${auth_header[@]}" -H 'Content-Type: application/json' --data-binary @- "$url") || { API_STATUS=000; API_BODY='curl transport error'; return 1; }
+  fi
+  API_STATUS=${response##*$'\n'}
+  API_BODY=${response%$'\n'*}
+  [[ $API_STATUS =~ ^2[0-9][0-9]$ ]]
+}
+
+auth_payload=$(jq -cn --arg identity "$NPM_EMAIL" --arg secret "$npm_pass" '{identity:$identity,secret:$secret}')
+if ! api_call POST "$api/tokens" "$auth_payload"; then
+  fail 'NPM authentication request failed'
+fi
+npm_token=$(jq -er '.token' <<<"$API_BODY") || fail 'NPM authentication response has no token'
+unset auth_payload API_BODY npm_pass
+
+create_payload=$(jq -cn --arg domain "$domain" --arg email "$NPM_EMAIL" \
+  --arg credentials "dns_timeweb_api_token = $timeweb_token" \
+  '{provider:"letsencrypt",domain_names:[$domain],meta:{letsencrypt_email:$email,letsencrypt_agree:true,dns_challenge:true,dns_provider:"certbot-dns-timeweb",dns_provider_credentials:$credentials,propagation_seconds:60},nice_name:$domain}')
+unset timeweb_token
+if ! api_call POST "$api/nginx/certificates" "$create_payload"; then
+  status=$API_STATUS
+  body=$(redact "${API_BODY:0:200}")
+  printf 'FAIL create-cert http=%s body=%s\n' "$status" "$body" >&2
+  exit 2
+fi
+cert_id=$(jq -er '.id | select(type == "number" or type == "string")' <<<"$API_BODY") || fail 'NPM certificate creation response has no id'
+unset create_payload API_BODY
+
+ready=false
+for ((elapsed=0; elapsed<=180; elapsed+=5)); do
+  if api_call GET "$api/nginx/certificates/$cert_id"; then
+    if jq -e '(.provider | type == "string" and length > 0) and has("expires_on")' \
+      <<<"$API_BODY" >/dev/null 2>&1; then
+      ready=true
+      break
+    fi
+  fi
+  (( elapsed == 180 )) || sleep 5
+done
+$ready || fail "certificate $cert_id did not become ready within 180 seconds"
+unset API_BODY
+
+api_call GET "$api/nginx/proxy-hosts/$host_id" || fail "cannot read proxy host $host_id (http=$API_STATUS)"
+host_payload=$(jq -c --argjson cert "$cert_id" \
+  'del(.id,.created_on,.modified_on,.owner_user_id,.certificate) | .certificate_id=$cert | .ssl_forced=true' \
+  <<<"$API_BODY") || fail 'cannot prepare proxy host update'
+unset API_BODY
+api_call PUT "$api/nginx/proxy-hosts/$host_id" "$host_payload" || fail "cannot update proxy host $host_id (http=$API_STATUS)"
+unset host_payload
+
+verify=$(curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result}' --max-time 30 "https://$domain/health") || true
+verify_http=${verify%% *}
+verify_ssl=${verify#* }
+[[ $verify =~ ^[0-9]{3}[[:space:]][0-9]+$ ]] || { verify_http=000; verify_ssl=999; }
+if [[ $verify_http != 200 || $verify_ssl != 0 ]]; then
+  printf 'FAIL verify http=%s ssl=%s\n' "$verify_http" "$verify_ssl" >&2
+  exit 2
+fi
+printf 'RESULT: cert=%s verify=%s %s\n' "$cert_id" "$verify_http" "$verify_ssl"
