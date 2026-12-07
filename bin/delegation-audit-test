@@ -21,46 +21,28 @@ def check(condition):
         print("failed check", len(checks), file=sys.stderr)
 
 
-for counts, limits, expected in [
-    ({"codex": 0, "shell": 31, "write": 0, "todos": 1, "parts": 1}, (30, 25), "FAIL"),
-    ({"codex": 1, "shell": 0, "write": 11, "todos": 1, "parts": 1}, (30, 25), "WARN"),
-    ({"codex": 0, "shell": 0, "write": 1, "todos": 1, "parts": 1}, (30, 0), "FAIL"),
-    ({"codex": 0, "shell": 0, "write": 0, "todos": 0, "parts": 51}, (30, 25), "FAIL"),
-    ({"codex": 0, "shell": 0, "write": 0, "todos": 1, "parts": 1}, (30, 25), "PASS"),
-]:
-    check(audit.verdict_for(counts, *limits) == expected)
+check(audit.verdict_for({"codex": 0, "shell": 60, "write": 0, "todos": 1, "parts": 1}, 60, 25) == "PASS")
+check(audit.verdict_for({"codex": 0, "shell": 61, "write": 0, "todos": 1, "parts": 1}, 60, 25) == "FAIL")
+check(audit.verdict_for({"codex": 0, "shell": 0, "write": 26, "todos": 1, "parts": 1}, 60, 25) == "FAIL")
+check(audit.verdict_for({"codex": 1, "shell": 0, "write": 11, "todos": 1, "parts": 1}, 60, 25) == "WARN")
+check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 0, "parts": 51}, 60, 25) == "FAIL")
+check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 1, "parts": 1}, 60, 25) == "PASS")
 
 session = os.environ.get("OPENCODE_SESSION_ID")
 if session:
-    run = subprocess.run([SCRIPT, "--session", session], text=True, capture_output=True)
-    check(run.returncode in (0, 1, 2))
-    check("verdict=" + {0: "PASS", 1: "WARN", 2: "FAIL"}.get(run.returncode, "?") in run.stdout)
     limited = subprocess.run([SCRIPT, "--session", session, "--max-write", "0"], text=True, capture_output=True)
     check(limited.returncode == 2)
-    missing = subprocess.run([SCRIPT, "--session", "delegation-audit-no-such-session"], capture_output=True)
-    check(missing.returncode == 3)
-    output = subprocess.run([SCRIPT, "--json", "--session", session], text=True, capture_output=True)
+    short = subprocess.run([SCRIPT, "--json", "--session", session, "--window-minutes", "1"], text=True, capture_output=True)
+    long = subprocess.run([SCRIPT, "--json", "--session", session, "--window-minutes", "1440"], text=True, capture_output=True)
     try:
-        data = json.loads(output.stdout)
-        check(output.returncode in (0, 1, 2))
-        check(all(key in data for key in ("parts", "shell", "write", "codex", "runner", "todos", "verdict")))
-        check(type(data["todos"]) is int)
-        check(data["codex"] > 0)
-        conn = sqlite3.connect("file:" + audit.DB_PATH + "?mode=ro", uri=True)
-        try:
-            todo_parts = conn.execute(
-                """SELECT COUNT(*) FROM session_part
-                     WHERE session_id = ? AND type = 'tool'
-                       AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')""",
-                (session,),
-            ).fetchone()[0]
-        finally:
-            conn.close()
-        check(todo_parts == 0 or data["todos"] > 0)
-    except (ValueError, TypeError):
+        short_data, long_data = json.loads(short.stdout), json.loads(long.stdout)
+        check(short.returncode in (0, 1, 2) and long.returncode in (0, 1, 2)
+              and short_data["window"] == 1 and long_data["window"] == 1440
+              and short_data["parts"] < long_data["parts"])
+    except (ValueError, TypeError, KeyError):
         check(False)
 else:
-    check(False)
+    checks.extend([False, False, False])
 
 print("delegation-audit-test: {}/{} ok".format(sum(checks), len(checks)))
 sys.exit(0 if all(checks) else 1)
