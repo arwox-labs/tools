@@ -21,7 +21,23 @@ def fail(reason):
     return 1
 
 
-text = sys.stdin.read().replace("\r\n", "\n")
+try:
+    text = sys.stdin.read().replace("\r\n", "\n").replace("\r", "\n")
+except (OSError, UnicodeError) as exc:
+    print(f"REPORT-GUARD: input error: {exc}", file=sys.stderr)
+    sys.exit(2)
+
+answer_guard = __import__("os").path.join(__import__("os").path.dirname(__file__), "answer-guard")
+try:
+    import subprocess
+
+    result = subprocess.run([answer_guard], input=text.encode("utf-8"), stdout=subprocess.PIPE, stderr=None)
+except (OSError, UnicodeError) as exc:
+    print(f"REPORT-GUARD: answer-guard error: {exc}", file=sys.stderr)
+    sys.exit(2)
+if result.returncode:
+    sys.exit(1 if result.returncode == 1 else 2)
+
 if text.endswith("\n"):
     text = text[:-1]
 

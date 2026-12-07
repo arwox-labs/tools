@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Byte-for-byte regression cases for the adjacent answer-guard."""
+import os
+import subprocess
+import sys
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GUARD = os.path.join(HERE, "answer-guard")
+P = lambda count: " ".join(["раз два"] * count)
+L = lambda count: "Статус.\n" * count
+CASES = [
+    ("7 lines", L(7), 0, b""),
+    ("8 prose lines", L(8), 1, b"ANSWER-GUARD: repeat-line count=8\n"),
+    ("7 phrases", P(7), 0, b""),
+    ("8 phrases", P(8), 1, b"ANSWER-GUARD: repeat-ngram n=2 count=8\n"),
+    ("competing lengths", P(16), 1, b"ANSWER-GUARD: repeat-ngram n=2 count=8\n"),
+    ("line priority", "раз два\n" * 8, 1, b"ANSWER-GUARD: repeat-line count=8\n"),
+    ("backtick fence", "```text\n" + (P(8) + "\n") * 40 + "```", 0, b""),
+    ("tilde fence", "~~~\n" + (P(8) + "\n") * 8 + "~~~", 0, b""),
+    ("inline code", "До `" + P(16) + "` после.", 0, b""),
+    ("absolute paths", "- /tmp/report.md\n" * 8, 0, b""),
+    ("relative paths", "docs/report.md\n" * 8, 0, b""),
+    ("shared path in varied lines", "\n".join(f"- Файл /tmp/report.md проверен {i}" for i in range(8)), 0, b""),
+    ("prose around inline code", P(4) + " `x` " + P(4), 0, b""),
+    ("phrase after inline code", "`x` " + P(8), 1, b"ANSWER-GUARD: repeat-ngram n=2 count=8\n"),
+    ("incident phrase", " ".join(["конец, точка, всё"] * 8), 1, b"ANSWER-GUARD: repeat-ngram n=3 count=8\n"),
+]
+
+
+def main():
+    if len(sys.argv) != 1:
+        print("usage: answer-guard-test", file=sys.stderr)
+        return 2
+    for name, data, expected_rc, expected_err in CASES:
+        result = subprocess.run([GUARD], input=data.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if (result.returncode, result.stdout, result.stderr) != (expected_rc, b"", expected_err):
+            print(f"FAIL {name}", file=sys.stderr)
+            return 1
+    print(f"PASS {len(CASES)}/{len(CASES)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
