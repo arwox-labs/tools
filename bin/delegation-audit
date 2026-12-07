@@ -20,13 +20,12 @@ def count_write_paths(paths):
 
 
 def verdict_for(counts, max_shell, max_write):
-    if counts["write"] > max_write:
-        return "FAIL"
-    if counts["codex"] == 0 and counts["shell"] > max_shell:
+    over_budget = counts["write"] > max_write or counts["shell"] > max_shell
+    if counts["codex"] == 0 and over_budget:
         return "FAIL"
     if counts["todos"] == 0 and counts["parts"] > 50:
         return "FAIL"
-    if counts["codex"] > 0 and counts["write"] > 10:
+    if counts["codex"] > 0 and over_budget:
         return "WARN"
     return "PASS"
 
@@ -96,8 +95,8 @@ def main(argv=None):
     parser.add_argument("--session", required=True)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--window-minutes", type=int, default=60)
-    parser.add_argument("--max-shell", type=int, default=60)
-    parser.add_argument("--max-write", type=int, default=25)
+    parser.add_argument("--max-shell", type=int, default=20)
+    parser.add_argument("--max-write", type=int, default=0)
     args = parser.parse_args(argv)
     try:
         if args.window_minutes <= 0:
@@ -112,6 +111,8 @@ def main(argv=None):
     counts["window"] = args.window_minutes
     if args.json:
         print(json.dumps({"session": args.session, **counts}, separators=(",", ":")))
+    elif counts["verdict"] == "WARN":
+        print("WARN: lead over budget (write={write} shell={shell} codex={codex}) — delegate next atom".format(**counts))
     else:
         print("session={session} window={window}m parts={parts} shell={shell} write={write} docs={docs} edit={edit} codex={codex} runner={runner} todos={todos} verdict={verdict}".format(
             session=args.session, **counts))
