@@ -2,7 +2,7 @@
 set -u
 gate=/root/workspaces/tools/bin/todo-gate
 passed=0
-total=4
+total=6
 check() { [ "$1" -eq 0 ] && passed=$((passed + 1)); }
 
 output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
@@ -17,9 +17,17 @@ output=$(env -u OPENCODE_SESSION_ID "$gate" --warn-only 2>&1)
 rc=$?
 check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE:'* ]] && echo 0 || echo 1 )"
 
-output=$("$gate" --warn-only 2>&1)
+output=$(TODO_GATE_TODOS_JSON='[]' OPENCODE_SESSION_ID=x "$gate" --warn-only 2>&1)
 rc=$?
 check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE:'* ]] && echo 0 || echo 1 )"
+
+output=$(TODO_GATE_TODOS_JSON='[{"content":"Dostavit: commit, push, merge, ship gate","status":"in_progress"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
+
+output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE[pre-commit]: block'* ]] && echo 0 || echo 1 )"
 
 echo "todo-gate-test: $passed/$total ok"
 [ "$passed" -eq "$total" ]
