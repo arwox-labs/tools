@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -u
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+passed=0
+failed=0
+test_case() {
+    name="$1"
+    shift
+    if "$@"; then
+        passed=$((passed + 1))
+    else
+        printf 'FAIL: %s\n' "$name"
+        failed=$((failed + 1))
+    fi
+}
+run() { TAILS_FILE="$tmp/registry.json" "$root/bin/tails" "$@"; }
+test_add_and_check_open() { run add 'проверка записи' --id sample >/dev/null && run check >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]]; }
+test_list_open() { run list | grep -q '^OPEN sample проверка записи$'; }
+test_close_and_check_ok() { run close sample 'проверено' >/dev/null && run check | grep -q '^TAILS: ok$'; }
+test_repeat_add() { run add 'проверка записи' --id sample >/dev/null && before="$(cat "$tmp/registry.json")" && run add 'другой текст' --id sample | grep -q '^exists: sample$' && [[ "$(cat "$tmp/registry.json")" == "$before" ]]; }
+test_unknown_close() { run close missing 'evidence' >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]]; }
+test_unknown_command() { run nope >/dev/null 2>&1; rc=$?; [[ $rc -eq 2 ]]; }
+test_case 'add and open check' test_add_and_check_open
+test_case 'list open row' test_list_open
+test_case 'repeat add is idempotent' test_repeat_add
+test_case 'close and clear check' test_close_and_check_ok
+test_case 'unknown close status' test_unknown_close
+test_case 'unknown command status' test_unknown_command
+printf 'tails-test: %s passed, %s failed\n' "$passed" "$failed"
+[[ $failed -eq 0 ]]

@@ -42,9 +42,25 @@ except (OSError, sqlite3.Error, ValueError, TypeError):
     print("todo unavailable")
 PY
 ) || { printf 'WORK: OPEN: todo unavailable\n'; exit 1; }
-  if [[ $todo_result == closed ]]; then printf 'WORK: COMPLETE\n'; exit 0; fi
-  printf 'WORK: OPEN: %s\n' "$todo_result"
-  exit 1
+  if [[ $todo_result != closed ]]; then
+    printf 'WORK: OPEN: %s\n' "$todo_result"
+    exit 1
+  fi
+  tails_tool="$(dirname "${BASH_SOURCE[0]}")/tails"
+  if [[ ! -x $tails_tool ]]; then
+    printf 'WORK: OPEN: tails tool missing\n'
+    exit 1
+  fi
+  tails_output=$("$tails_tool" check 2>&1)
+  tails_rc=$?
+  if [[ $tails_rc -ne 0 ]]; then
+    printf 'WORK: OPEN: tails open\n'
+    printf '%s\n' "$tails_output"
+    printf 'UNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"\n'
+    exit 1
+  fi
+  printf 'WORK: COMPLETE\n'
+  exit 0
 fi
 
 if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
