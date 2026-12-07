@@ -1,0 +1,158 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.171.0
+--------
+workdir: /root/workspaces/tools/docs/codex-audit/20261207
+model: gpt-6.2-astra
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a250ad-c206-7081-bcf7-0babd57f3290
+--------
+user
+# Atom: verifier passport, corrected checks
+Goal: independently confirm the contour controls and write the passport. Do not trust the author.
+Output file: /root/workspaces/projects/docs/passport/20261207-contour-controls.md
+
+Run each check yourself and record the real result:
+1. Plugin file and shape: `ls -l /root/.config/opencode/plugins/output-cap.ts` and `grep -c 'export default' /root/.config/opencode/plugins/output-cap.ts` (expect 1). Do NOT run `opencode` — its state dir is read-only in your sandbox; say so instead of blocking.
+2. `cd /root/workspaces/tools/opencode-plugins/todo-gate && timeout 120 node --test 2>&1 | grep -E 'ℹ (pass|fail)'`
+3. `cd /root/workspaces/tools && timeout 90 bin/todo-gate-test | tail -1`
+4. `cd /root/workspaces/tools && timeout 90 bin/delegation-audit-test | tail -1; timeout 90 bin/delegation-gate-test | tail -1`
+5. `cd /root/workspaces/tools && timeout 180 bin/github-clean-test | tail -1`
+6. Working trees: count only tracked changes, ignoring the runner's own artifacts: `git -C /root/workspaces/projects status --porcelain | grep -v 'docs/codex-audit/' | wc -l`, the same for `/root/workspaces/tools`, and the same for the contour repo (`git --git-dir=/root/workspaces/system/contour-config.git --work-tree=/root status --porcelain | wc -l`). Expect 0,0,0.
+7. `crontab -l | grep github-clean`
+
+Write the passport with one line per check (pass/fail and the observed value), then the final line exactly `PASSPORT: PASS` when every check passed, else `PASSPORT: FAIL: <reason>`.
+Prohibitions: no code or config edits, no git writes, no secrets. Only create the passport.
+Fail: passport missing, final line absent, or a pass contradicted by your own run.
+
+Открытые атомы Beads: /root/workspaces/tools/docs/codex-audit/20261207/bd-open.json (снимок, только чтение)
+
+Назначение: Независимо проверь результат по каждому критерию приёмки атома.
+Вход: Атом, итоговые изменения и фактические результаты проверок.
+Выход: Отчёт по критериям со свежими доказательствами, вердиктом PASS, FAIL или BLOCKED и последней строкой `PASSPORT: PASS` или `PASSPORT: FAIL: причина` — её копирует в паспорт лид.
+Границы: Не проверяй свою реализацию, не правь код, не коммить; сам файл паспорта не создаёшь (sandbox read-only), пишешь строку вердикта в свой артефакт.
+
+Книговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+
+Файлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.
+codex
+Выполню проверки и сохраню статусы самих команд, чтобы `grep`, `tail` и `wc` не скрыли ошибку. Вердикт передам лиду в отчёте.
+exec
+/bin/bash -lc 'set -o pipefail
+export GIT_OPTIONAL_LOCKS=0
+cd /root/workspaces/tools && timeout 90 bin/delegation-audit-test | tail -1' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'set -o pipefail
+export GIT_OPTIONAL_LOCKS=0
+cd /root/workspaces/tools && timeout 90 bin/delegation-gate-test | tail -1' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc "set -o pipefail
+export GIT_OPTIONAL_LOCKS=0
+ls -l /root/.config/opencode/plugins/output-cap.ts && grep -c 'export default' /root/.config/opencode/plugins/output-cap.ts" in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'set -o pipefail
+export GIT_OPTIONAL_LOCKS=0
+crontab -l | grep github-clean' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'set -o pipefail
+export GIT_OPTIONAL_LOCKS=0
+cd /root/workspaces/tools && timeout 90 bin/todo-gate-test | tail -1' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc "set -o pipefail
+export GIT_OPTIONAL_LOCKS=0
+cd /root/workspaces/tools/opencode-plugins/todo-gate && timeout 120 node --test 2>&1 | grep -E 'ℹ (pass|fail)'" in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'set -o pipefail
+export GIT_OPTIONAL_LOCKS=0
+cd /root/workspaces/tools && timeout 180 bin/github-clean-test | tail -1' in /root/workspaces/tools/docs/codex-audit/20261207
+ succeeded in 313ms:
+-rw-r--r-- 1 root root 370 Dec  7 16:07 /root/.config/opencode/plugins/output-cap.ts
+1
+
+ succeeded in 414ms:
+*/20 * * * * /root/workspaces/tools/bin/github-clean >> /root/workspaces/tools/docs/github-clean.log 2>&1
+
+ succeeded in 815ms:
+delegation-audit-test: 13/13 ok
+
+ succeeded in 808ms:
+ℹ pass 24
+ℹ fail 0
+
+ succeeded in 873ms:
+delegation-gate-test: 6/6 ok
+
+ succeeded in 870ms:
+todo-gate-test: 8/8 ok
+
+ succeeded in 1278ms:
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: is subject to change. To configure the initial branch name to use in all
+hint: of your new repositories, which will suppress this warning, call:
+hint: 
+hint: 	git config --global init.defaultBranch <name>
+hint: 
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint: 
+hint: 	git branch -m <name>
+github-clean-test: 16/16 ok
+
+exec
+/bin/bash -lc "export GIT_OPTIONAL_LOCKS=0
+git -C /root/workspaces/projects status --porcelain | grep -v 'docs/codex-audit/' | wc -l
+echo pipeline \""'${PIPESTATUS[@]}"
+git -C /root/workspaces/projects status --porcelain --untracked-files=no | grep -v '"'docs/codex-audit/' | wc -l
+echo tracked_pipeline \""'${PIPESTATUS[@]}"' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc "export GIT_OPTIONAL_LOCKS=0
+git -C /root/workspaces/tools status --porcelain | grep -v 'docs/codex-audit/' | wc -l
+echo pipeline \""'${PIPESTATUS[@]}"
+git -C /root/workspaces/tools status --porcelain --untracked-files=no | grep -v '"'docs/codex-audit/' | wc -l
+echo tracked_pipeline \""'${PIPESTATUS[@]}"' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'export GIT_OPTIONAL_LOCKS=0
+git --git-dir=/root/workspaces/system/contour-config.git --work-tree=/root status --porcelain  | wc -l
+echo pipeline "${PIPESTATUS[@]}"
+git --git-dir=/root/workspaces/system/contour-config.git --work-tree=/root status --porcelain --untracked-files=no  | wc -l
+echo tracked_pipeline "${PIPESTATUS[@]}"' in /root/workspaces/tools/docs/codex-audit/20261207
+ succeeded in 110ms:
+0
+pipeline 0 0
+0
+tracked_pipeline 0 0
+
+ succeeded in 134ms:
+0
+pipeline 0 1 0
+0
+tracked_pipeline 0 1 0
+
+ succeeded in 182ms:
+0
+pipeline 0 1 0
+0
+tracked_pipeline 0 1 0
+
+codex
+1. **PASS** — `output-cap.ts` существует, права `-rw-r--r--`, размер 370 байт. `grep -c 'export default'` вернул `1`. `opencode` не запускался по условию задания: его каталог состояния доступен только для чтения.
+2. **PASS** — `todo-gate`, `node --test`: `ℹ pass 24`, `ℹ fail 0`.
+3. **PASS** — `todo-gate-test: 8/8 ok`.
+4. **PASS** — `delegation-audit-test: 13/13 ok`, `delegation-gate-test: 6/6 ok`.
+5. **PASS** — `github-clean-test: 16/16 ok`.
+6. **PASS** — `projects` = `0`, `tools` = `0`, `contour-config` = `0`. Проверка только отслеживаемых изменений дала те же значения. Все вызовы `git status` завершились с кодом `0`.
+7. **PASS** — в `crontab -l` найдена строка `*/20 * * * * /root/workspaces/tools/bin/github-clean >> /root/workspaces/tools/docs/github-clean.log 2>&1`.
+
+**Дальнейшие шаги**
+
+- Лид переносит отчёт в `20261207-contour-controls.md`. По условиям роли проверяющего файл паспорта я не создавал. Действий владельца не требуется.
+
+PASSPORT: PASS
+tokens used
+18,966
