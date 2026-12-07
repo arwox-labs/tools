@@ -2,8 +2,50 @@
 set -u
 
 usage() {
-  printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir>\n'
+  printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir> | tail-guard --complete --session <id> --passport <path>\n'
 }
+
+if [[ ${1-} == --complete ]]; then
+  if [[ $# -ne 5 || $2 != --session || -z $3 || $4 != --passport || -z $5 ]]; then usage >&2; exit 2; fi
+  cat >/dev/null || exit 2
+  passport=$5
+  if [[ ! -f $passport ]]; then printf 'WORK: OPEN: passport missing\n'; exit 1; fi
+  last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || { printf 'WORK: OPEN: passport unreadable\n'; exit 1; }
+  if [[ $last_line != 'PASSPORT: PASS' ]]; then printf 'WORK: OPEN: passport is not PASS\n'; exit 1; fi
+  todo_result=$(python3 - "$3" <<'PY'
+import json, os, sqlite3, sys
+session_id = sys.argv[1]
+override = os.environ.get("TODO_GATE_TODOS_JSON")
+try:
+    if override is not None:
+        todos = json.load(sys.stdin) if override == "1" else json.loads(override)
+    else:
+        db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
+        rows = db.execute("SELECT data FROM session_part WHERE session_id=? AND type='tool' ORDER BY time_updated DESC, ordinal DESC", (session_id,))
+        todos = None
+        for (raw,) in rows:
+            part = json.loads(raw)
+            if part.get("name", "").lower() not in ("todowrite", "todo-write"):
+                continue
+            candidate = part.get("state", {}).get("input", {}).get("todos")
+            if isinstance(candidate, list):
+                todos = candidate
+                break
+        db.close()
+    if not isinstance(todos, list):
+        print("todo unavailable")
+    elif any(isinstance(item, dict) and item.get("status") in ("pending", "in_progress") for item in todos):
+        print("todo list open")
+    else:
+        print("closed")
+except (OSError, sqlite3.Error, ValueError, TypeError):
+    print("todo unavailable")
+PY
+) || { printf 'WORK: OPEN: todo unavailable\n'; exit 1; }
+  if [[ $todo_result == closed ]]; then printf 'WORK: COMPLETE\n'; exit 0; fi
+  printf 'WORK: OPEN: %s\n' "$todo_result"
+  exit 1
+fi
 
 if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
   usage

@@ -93,5 +93,28 @@ tail_check() {
 tail_check 'tail detects phrase list before phrase checks' "$repeat_lines"$'\nне сделано'
 tail_check 'tail detects repeats before runner exit' $'RUNNER test rc=0\n'"$repeat_lines"
 
+complete_check() {
+    name=$1
+    todos=$2
+    passport=$3
+    expected=$4
+    total=$((total + 1))
+    printf 'готово' | TODO_GATE_TODOS_JSON="$todos" "$tail_guard" --complete --session test-session --passport "$passport" >"$tmp/out" 2>"$tmp/err"
+    rc=$?
+    if [[ $rc -eq $expected && ! -s $tmp/err ]]; then
+        if [[ $expected -eq 0 && $(cat "$tmp/out") == 'WORK: COMPLETE' ]]; then passed=$((passed + 1));
+        elif [[ $expected -eq 1 && $(cat "$tmp/out") == WORK:\ OPEN:* ]]; then passed=$((passed + 1));
+        else printf 'FAIL %s: unexpected output\n' "$name"; fi
+    else
+        printf 'FAIL %s: expected rc=%s, got rc=%s; %s\n' "$name" "$expected" "$rc" "$(cat "$tmp/err")"
+    fi
+}
+printf 'PASSPORT: PASS\n' >"$tmp/passport-pass"
+printf 'PASSPORT: FAIL\n' >"$tmp/passport-fail"
+complete_check 'complete closed list and PASS' '[{"status":"completed"}]' "$tmp/passport-pass" 0
+complete_check 'complete open item' '[{"status":"pending"}]' "$tmp/passport-pass" 1
+complete_check 'complete missing passport' '[]' "$tmp/missing-passport" 1
+complete_check 'complete FAIL passport' '[]' "$tmp/passport-fail" 1
+
 if [[ $passed -ne $total ]]; then exit 1; fi
 printf 'PASS %s/%s\n' "$passed" "$total"
