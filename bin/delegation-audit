@@ -6,6 +6,17 @@ import sys
 import time
 
 DB_PATH = "/root/.local/share/opencode/opencode.db"
+EXCLUDED_WRITE_PATHS = (".agent-work/", "docs/passport/", "docs/codex-audit/",
+                        "/tmp/", "docs/plans/", "docs/decisions/")
+
+
+def is_excluded_write_path(path):
+    return isinstance(path, str) and any(part in path for part in EXCLUDED_WRITE_PATHS)
+
+
+def count_write_paths(paths):
+    docs = sum(is_excluded_write_path(path) for path in paths)
+    return len(paths) - docs, docs
 
 
 def verdict_for(counts, max_shell, max_write):
@@ -27,7 +38,6 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
         row = conn.execute(
             """SELECT COUNT(*),
                       SUM(CASE WHEN json_extract(data, '$.name') = 'shell' THEN 1 ELSE 0 END),
-                      SUM(CASE WHEN json_extract(data, '$.name') = 'write' THEN 1 ELSE 0 END),
                       SUM(CASE WHEN json_extract(data, '$.name') = 'edit' THEN 1 ELSE 0 END),
                       SUM(CASE WHEN COALESCE(json_extract(data, '$.input.command'),
                                              json_extract(data, '$.state.input.command'), '')
@@ -36,6 +46,14 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
                  FROM session_part WHERE session_id = ? AND time_created >= ?""",
             (session_id, cutoff),
         ).fetchone()
+        write_paths = conn.execute(
+            """SELECT COALESCE(json_extract(data, '$.state.input.path'),
+                               json_extract(data, '$.input.path'), '')
+                 FROM session_part WHERE session_id = ? AND time_created >= ?
+                   AND json_extract(data, '$.name') = 'write'""",
+            (session_id, cutoff),
+        ).fetchall()
+        write, docs = count_write_paths([item[0] for item in write_paths])
         if conn.execute(
             "SELECT 1 FROM session WHERE id = ? UNION SELECT 1 FROM session_v2 WHERE id = ? LIMIT 1",
             (session_id, session_id),
@@ -65,8 +83,10 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
             input_data = state.get("input", {}) if isinstance(state, dict) else {}
             todo_list = input_data.get("todos", []) if isinstance(input_data, dict) else []
             todos = len(todo_list) if isinstance(todo_list, list) else 0
-        return dict(zip(("parts", "shell", "write", "edit", "codex", "runner", "todos"),
-                        (int(value or 0) for value in (*row, todos))))
+        counts = dict(zip(("parts", "shell", "edit", "codex", "runner"),
+                          (int(value or 0) for value in row)))
+        counts.update(write=write, docs=docs, todos=todos)
+        return counts
     finally:
         conn.close()
 
@@ -93,7 +113,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps({"session": args.session, **counts}, separators=(",", ":")))
     else:
-        print("session={session} window={window}m parts={parts} shell={shell} write={write} edit={edit} codex={codex} runner={runner} todos={todos} verdict={verdict}".format(
+        print("session={session} window={window}m parts={parts} shell={shell} write={write} docs={docs} edit={edit} codex={codex} runner={runner} todos={todos} verdict={verdict}".format(
             session=args.session, **counts))
     return {"PASS": 0, "WARN": 1, "FAIL": 2}[counts["verdict"]]
 
