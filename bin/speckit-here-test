@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -u
+
+passed=0
+failed=0
+tmpdir=$(mktemp -d /tmp/speckit-here-test.XXXXXX) || {
+  printf 'speckit-here-test: 0 passed, 1 failed\n'
+  exit 1
+}
+cleanup() {
+  /root/workspaces/tools/bin/safe-delete tmp "$tmpdir" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+here=/root/workspaces/tools/bin/speckit-here
+if "$here" "$tmpdir" >/dev/null; then
+  ((passed += 1))
+else
+  ((failed += 1))
+fi
+
+prereq="$tmpdir/.specify/scripts/bash/check-prerequisites.sh"
+if [[ -x "$prereq" ]]; then
+  ((passed += 1))
+else
+  ((failed += 1))
+fi
+
+if [[ -x "$prereq" ]]; then
+  output=$(cd -- "$tmpdir" && ./\.specify/scripts/bash/check-prerequisites.sh --json 2>&1) || true
+  if [[ -n "$output" ]] && printf '%s\n' "$output" | grep -Eq '(^[[:space:]]*\{|[Ss]pec|[Ff]eature)'; then
+    ((passed += 1))
+  else
+    ((failed += 1))
+  fi
+else
+  ((failed += 1))
+fi
+
+present_output=$("$here" "$tmpdir" 2>&1) || present_status=$?
+present_status=${present_status:-0}
+if [[ $present_status -eq 0 ]] && grep -Fxq 'specify: present' <<<"$present_output"; then
+  ((passed += 1))
+else
+  ((failed += 1))
+fi
+
+printf 'speckit-here-test: %d passed, %d failed\n' "$passed" "$failed"
+[[ $failed -eq 0 ]]

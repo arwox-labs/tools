@@ -103,7 +103,7 @@ else
     # contour: Codex may edit the OpenCode config so config work is delegated, never done by the lead
     codex_sandbox_config+=(
         -c 'sandbox_workspace_write.network_access=true'
-        -c "sandbox_workspace_write.writable_roots=[\"$project\",\"$project/.agent-work\",\"/root/workspaces/projects/.beads\",\"/root/workspaces/tools/.beads\",\"/root/workspaces/tools/bin\",\"/root/workspaces/tools/config\",\"/root/workspaces/tools/docs\",\"/root/workspaces/tools/state\",\"/root/.local/share/opencode/log\",\"/root/.config/opencode\",\"/root/.local/state/opencode\"]"
+        -c "sandbox_workspace_write.writable_roots=[\"$project\",\"$project/.agent-work\",\"/root/workspaces/projects/.beads\",\"/root/workspaces/tools/.beads\",\"/root/workspaces/tools/bin\",\"/root/workspaces/tools/config\",\"/root/workspaces/tools/docs\",\"/root/workspaces/tools/state\",\"/root/.local/share/opencode/log\",\"/root/.config/opencode\",\"/root/.agents\",\"/root/.local/state/opencode\"]"
     )
 fi
 

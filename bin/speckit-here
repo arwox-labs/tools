@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -u
+
+target=${1:-.}
+if [[ $# -gt 1 ]]; then
+  printf 'usage: speckit-here [<dir>]\n' >&2
+  exit 2
+fi
+
+if [[ -e "$target/.specify" ]]; then
+  printf 'specify: present\n'
+  exit 0
+fi
+
+if ! (cd -- "$target" && /root/.local/bin/specify init --here --force --non-interactive --ignore-agent-tools --integration claude); then
+  printf 'specify: init failed\n' >&2
+  exit 2
+fi
+
+if [[ ! -f "$target/.specify/scripts/bash/check-prerequisites.sh" ]]; then
+  printf 'specify: init failed\n' >&2
+  exit 1
+fi
+
+printf 'specify: ready %s\n' "$target"
