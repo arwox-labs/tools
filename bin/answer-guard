@@ -8,6 +8,7 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 INLINE = re.compile(r"(`+)(.*?)\1")
 LIST = re.compile(r"^(?:[-+*]|\d+[.)])\s+")
 WORD = re.compile(r"\w+", re.UNICODE)
+DIGIT_WORDS = ("один", "одна", "два", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "сто")
 
 
 def fail(message):
@@ -37,6 +38,7 @@ def detect(text):
     previous = None
     in_fence = None
     prose_segments = []
+    digit_word = None
 
     for raw in text.split("\n"):
         fence = FENCE.match(raw)
@@ -52,7 +54,18 @@ def detect(text):
             previous = None
             continue
 
+        # Quoted lines are commonly copied commands or source text, not report prose.
+        if raw.lstrip().startswith(">"):
+            previous = None
+            prose_segments.append(None)
+            continue
+
         visible, segments = strip_inline(raw)
+        for segment in segments:
+            for token in WORD.findall(segment):
+                folded_token = token.casefold()
+                if digit_word is None and folded_token in DIGIT_WORDS:
+                    digit_word = folded_token
         normalized = re.sub(r"\s+", " ", visible.strip())
         normalized = LIST.sub("", normalized, count=1).strip()
         folded = normalized.casefold()
@@ -112,6 +125,8 @@ def detect(text):
         absolute_offset += len(run) + 1
     if best:
         return f"repeat-ngram n={best[0]} count=8"
+    if digit_word:
+        return f"digits {digit_word}"
     return None
 
 

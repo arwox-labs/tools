@@ -7,7 +7,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "answer-guard")
-P = lambda count: " ".join(["раз два"] * count)
+P = lambda count: " ".join(["альфа бета"] * count)
 L = lambda count: "Статус.\n" * count
 CASES = [
     ("7 lines", L(7), 0, b""),
@@ -15,7 +15,7 @@ CASES = [
     ("7 phrases", P(7), 0, b""),
     ("8 phrases", P(8), 1, b"ANSWER-GUARD: repeat-ngram n=2 count=8\n"),
     ("competing lengths", P(16), 1, b"ANSWER-GUARD: repeat-ngram n=2 count=8\n"),
-    ("line priority", "раз два\n" * 8, 1, b"ANSWER-GUARD: repeat-line count=8\n"),
+    ("line priority", "альфа бета\n" * 8, 1, b"ANSWER-GUARD: repeat-line count=8\n"),
     ("backtick fence", "```text\n" + (P(8) + "\n") * 40 + "```", 0, b""),
     ("tilde fence", "~~~\n" + (P(8) + "\n") * 8 + "~~~", 0, b""),
     ("inline code", "До `" + P(16) + "` после.", 0, b""),
@@ -25,6 +25,9 @@ CASES = [
     ("prose around inline code", P(4) + " `x` " + P(4), 0, b""),
     ("phrase after inline code", "`x` " + P(8), 1, b"ANSWER-GUARD: repeat-ngram n=2 count=8\n"),
     ("incident phrase", " ".join(["конец, точка, всё"] * 8), 1, b"ANSWER-GUARD: repeat-ngram n=3 count=8\n"),
+    ("word count fails", "В отчёте один файл.", 1, "ANSWER-GUARD: digits один\n".encode("utf-8")),
+    ("digit count passes", "В отчёте 1 файл.", 0, b""),
+    ("word count in code exempt", "Команда `echo один` выполнена.", 0, b""),
 ]
 
 
