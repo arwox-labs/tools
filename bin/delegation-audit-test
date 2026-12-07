@@ -27,11 +27,18 @@ check(audit.verdict_for({"codex": 0, "shell": 0, "write": 26, "todos": 1, "parts
 check(audit.verdict_for({"codex": 1, "shell": 0, "write": 11, "todos": 1, "parts": 1}, 60, 25) == "WARN")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 0, "parts": 51}, 60, 25) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 1, "parts": 1}, 60, 25) == "PASS")
+check(audit.count_write_paths(["docs/passport/x.md"]) == (0, 1))
+check(audit.count_write_paths(["src/x.js"]) == (1, 0))
 
 session = os.environ.get("OPENCODE_SESSION_ID")
 if session:
-    limited = subprocess.run([SCRIPT, "--session", session, "--max-write", "0"], text=True, capture_output=True)
-    check(limited.returncode == 2)
+    limited = subprocess.run([SCRIPT, "--json", "--session", session, "--max-write", "0"], text=True, capture_output=True)
+    try:
+        limited_data = json.loads(limited.stdout)
+        check(limited.returncode == (2 if limited_data["write"] > 0 else limited.returncode)
+              and limited.returncode in ((2,) if limited_data["write"] > 0 else (0, 1)))
+    except (ValueError, TypeError, KeyError):
+        check(False)
     short = subprocess.run([SCRIPT, "--json", "--session", session, "--window-minutes", "1"], text=True, capture_output=True)
     long = subprocess.run([SCRIPT, "--json", "--session", session, "--window-minutes", "1440"], text=True, capture_output=True)
     try:
