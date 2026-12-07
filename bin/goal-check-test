@@ -209,7 +209,7 @@ nr_case() {
 }
 ac_case real-ls-red-fixes "AC1: ls bin/goal-check => goal-check" 0 GOAL=MET 'AC1 PASS rc=0 output=bin/goal-check' "$gr"
 ac_case real-grep-c-i "AC1: grep -c -i goal-check bin/goal-check => >=1" 0 GOAL=MET 'AC1 PASS rc=0 output=[1-9][0-9]*' "$gr"
-nr_case real-gh-pr-view-json "AC1: gh pr view 20 --repo arwoxbx24/incidents --json state => MERGED"
+ac_case real-gh-pr-view-json "AC1: gh pr view 20 --repo arwoxbx24/incidents --json state => MERGED" 0 GOAL=MET 'AC1 PASS'
 ac_case count-tail-1 "AC1: tail -1 bin/goal-check => exit 1" 0 GOAL=MET 'AC1 PASS rc=0 output=exit 1' "$gr"
 ac_case count-head-5 "AC1: head -5 bin/goal-check => #!/usr/bin/env bash" 0 GOAL=MET 'AC1 PASS rc=0 output=#!/usr/bin/env bash' "$gr"
 ac_case count-git-log-3 "AC1: git log -3 --oneline e82bc66 => e82bc66" 0 GOAL=MET 'AC1 PASS rc=0 output=e82bc66 Merge pull request #429' "$gr"
@@ -222,6 +222,14 @@ ac_case gh-web-refused "AC1: gh pr view 20 --web => x" 2 GOAL=REFUSED 'reason=fl
 ac_case gh-pr-merge-refused "AC1: gh pr merge 1 => x" 2 GOAL=REFUSED 'reason=gh-subcmd'
 ac_case bd-close-refused "AC1: bd close x => x" 2 GOAL=REFUSED 'reason=bd-subcmd'
 ac_case tail-bad-count-refused "AC1: tail -1x $d/h.txt => x" 2 GOAL=REFUSED 'reason=flag'
+ac_case git-branch-positional-refused "AC1: git branch gc-pwn => <empty>" 2 GOAL=REFUSED 'REFUSED' "$gr"
+ac_case git-branch-list-allowed "AC1: git branch => main" 0 GOAL=MET 'AC1 PASS' "$gr"
+ac_case list-form-dot-ac "$(printf 'AC1: test -d /tmp => <empty>\n1. AC-2: ls /nonexistent => x')" 2 GOAL=REFUSED 'reason=malformed-ac'
+ac_case list-form-paren-ac "$(printf 'AC1: test -d /tmp => <empty>\n1) AC2) ls /nonexistent => x')" 2 GOAL=REFUSED 'reason=malformed-ac'
+ac_case real-wc-l "AC1: wc -l bin/goal-check => bin/goal-check" 0 GOAL=MET 'AC1 PASS' "$gr"
+ac_case real-grep-ci "AC1: grep -ci goal bin/goal-check => >=1" 0 GOAL=MET 'AC1 PASS' "$gr"
+ac_case real-jq-ladder "AC1: jq -r .ladder[0].id config/code-channel.json => sdk" 0 GOAL=MET 'AC1 PASS' "$gr"
+ac_case real-git-diff-stat "AC1: git diff --stat HEAD~1 HEAD => bin/" 0 GOAL=MET 'AC1 PASS' "$gr"
 echo "goal-check-ac ok=$ok failed=$failed"
 [ "$failed" -eq 0 ] || exit 1
 
