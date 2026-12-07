@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -u
+
+python3 - "$@" <<'PY'
+import json
+import os
+import re
+import sqlite3
+import sys
+import uuid
+from pathlib import Path
+
+DEFAULT_DIR = Path("/root/workspaces/projects/docs/plans/intake")
+DB_URI = "file:/root/.local/share/opencode/opencode.db?mode=ro"
+
+def fail_call():
+    print("usage: task-block new --session <id> --goal <text> | add-acceptance --session <id> <criterion> | check --session <id>", file=sys.stderr)
+    return 2
+
+def valid_session(value):
+    return bool(re.fullmatch(r"[A-Za-z0-9._-]+", value)) and value not in (".", "..")
+
+def card_path(session):
+    root = Path(os.environ.get("TASK_BLOCK_DIR", str(DEFAULT_DIR)))
+    return root / (session + ".json")
+
+def load_card(path):
+    with path.open(encoding="utf-8") as stream:
+        card = json.load(stream)
+    if not isinstance(card, dict):
+        raise ValueError("card must be an object")
+    return card
+
+def has_in_progress(session):
+    override = os.environ.get("TODO_GATE_TODOS_JSON")
+    if override is not None:
+        todos = json.loads(override)
+    else:
+        db = sqlite3.connect(DB_URI, uri=True, timeout=2)
+        try:
+            rows = db.execute(
+                "SELECT data FROM session_part WHERE session_id=? AND type='tool' ORDER BY time_updated DESC, ordinal DESC",
+                (session,),
+            )
+            todos = None
+            for (raw,) in rows:
+                part = json.loads(raw)
+                if part.get("name", "").lower() not in ("todowrite", "todo-write"):
+                    continue
+                candidate = part.get("state", {}).get("input", {}).get("todos")
+                if isinstance(candidate, list):
+                    todos = candidate
+                    break
+        finally:
+            db.close()
+    return isinstance(todos, list) and any(
+        isinstance(item, dict) and item.get("status") == "in_progress" for item in todos
+    )
+
+def unblock(command):
+    print("UNBLOCK: " + command)
+    return 1
+
+def main(args):
+    if not args:
+        return fail_call()
+    action = args[0]
+    if action == "new":
+        if len(args) != 5 or args[1] != "--session" or args[3] != "--goal":
+            return fail_call()
+        session, goal = args[2], args[4]
+        if not valid_session(session) or not goal:
+            return fail_call()
+        path = card_path(session)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            card = load_card(path)
+            if card.get("goal") == goal:
+                return 0
+            card["revision"] = int(card.get("revision", 1)) + 1
+            card["goal"] = goal
+        else:
+            card = {
+                "task_id": str(uuid.uuid4()), "revision": 1, "session": session,
+                "goal": goal, "output": "", "acceptance": [], "constraints": [],
+                "prohibitions": [], "done_proof": [], "sources": [],
+            }
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        temp.replace(path)
+        return 0
+    if action == "add-acceptance":
+        if len(args) != 4 or args[1] != "--session" or not valid_session(args[2]) or not args[3]:
+            return fail_call()
+        path = card_path(args[2])
+        card = load_card(path)
+        if not isinstance(card.get("acceptance"), list):
+            return fail_call()
+        card["acceptance"].append(args[3])
+        path.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return 0
+    if action == "check":
+        if len(args) != 3 or args[1] != "--session" or not valid_session(args[2]):
+            return fail_call()
+        session = args[2]
+        path = card_path(session)
+        if not path.is_file():
+            return unblock(f'task-block new --session {session} --goal "<goal>"')
+        card = load_card(path)
+        if not isinstance(card.get("acceptance"), list) or not card["acceptance"]:
+            return unblock(f'task-block add-acceptance --session {session} "<criterion>"')
+        try:
+            opened = has_in_progress(session)
+        except (OSError, sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
+            opened = False
+        if not opened:
+            return unblock(f'todowrite --todos \'[{{"content":"Continue task","status":"in_progress"}}]\'')
+        print("BLOCK: OK")
+        return 0
+    return fail_call()
+
+try:
+    sys.exit(main(sys.argv[1:]))
+except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, json.JSONDecodeError):
+    sys.exit(2)
+except Exception:
+    sys.exit(2)
+PY
