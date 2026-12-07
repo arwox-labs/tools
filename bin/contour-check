@@ -32,6 +32,8 @@ n=$(ls -d /root/.agents/skills/superpowers-* 2>/dev/null | wc -l); chk "супе
 
 /root/workspaces/tools/bin/skill-add-test >/dev/null 2>&1; chk "шлюз-скиллов-тест" "$?" "0"
 /root/workspaces/tools/bin/delegation-audit-test >/dev/null 2>&1; chk "аудит-делегирования-тест" "$?" "0"
+/root/workspaces/tools/bin/todo-gate-test >/dev/null 2>&1; chk "todo-gate-test" "$?" "0"
+/root/workspaces/tools/bin/delegation-gate-test >/dev/null 2>&1; chk "delegation-gate-test" "$?" "0"
 /root/workspaces/tools/bin/project-inventory --self-test >/dev/null 2>&1; chk "инвентарь-self-test" "$?" "0"
 chk "init-flag-self-test" "$(/root/workspaces/tools/bin/init-flag --self-test >/dev/null 2>&1; echo $?)" "0"
 /root/workspaces/tools/bin/skill-add policy >/dev/null 2>&1; chk "политика-скиллов" "$?" "0"

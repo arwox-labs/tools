@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+import json
+import os
+import sqlite3
+import sys
+
+def emit(message, code=0):
+    print(message)
+    return code
+
+warn_only = "--warn-only" in sys.argv[1:]
+session_id = os.environ.get("OPENCODE_SESSION_ID", "")
+if not session_id:
+    sys.exit(emit("GATE: skip no-session"))
+
+try:
+    db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
+    rows = db.execute(
+        "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
+        "ORDER BY time_updated DESC, ordinal DESC", (session_id,)
+    )
+    todos = None
+    for (raw,) in rows:
+        part = json.loads(raw)
+        if part.get("name", "").lower() not in ("todowrite", "todo-write"):
+            continue
+        candidate = part.get("state", {}).get("input", {}).get("todos")
+        if isinstance(candidate, list):
+            todos = candidate
+            break
+    db.close()
+except (OSError, sqlite3.Error, ValueError, TypeError):
+    sys.exit(emit("GATE: skip unavailable"))
+
+if todos is None:
+    sys.exit(emit("GATE: skip no-todo"))
+
+open_items = [item for item in todos if isinstance(item, dict) and item.get("status") in ("pending", "in_progress")]
+if not open_items:
+    sys.exit(emit("GATE: pass todo open=0"))
+
+print("GATE: block todo open={}".format(len(open_items)))
+for item in open_items[:5]:
+    print("{}: {}".format(item.get("status", "pending"), item.get("content", item.get("text", ""))))
+sys.exit(0 if warn_only else 1)

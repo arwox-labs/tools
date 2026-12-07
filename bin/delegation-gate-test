@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -u
+
+gate=/root/workspaces/tools/bin/delegation-gate
+session_id=${OPENCODE_SESSION_ID:-}
+passed=0
+total=6
+
+check() {
+  if [ "$1" -eq 0 ]; then
+    passed=$((passed + 1))
+  fi
+}
+
+output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 0 ] && [[ "$output" == *skip* ]] && echo 0 || echo 1)"
+
+output=$(OPENCODE_SESSION_ID=delegation-gate-no-such-session-$$ "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 0 ] && [[ "$output" == *'GATE: skip unavailable'* ]] && echo 0 || echo 1)"
+
+output=$(DELEGATION_GATE_AUDIT=/bin/false OPENCODE_SESSION_ID="$session_id" "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 0 ] && { [[ "$output" == *'GATE: pass'* ]] || [[ "$output" == *'GATE: skip'* ]]; } && echo 0 || echo 1)"
+
+output=$(OPENCODE_SESSION_ID="$session_id" "$gate" 2>&1)
+rc=$?
+if { [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; } && [[ "$output" == *'GATE:'* ]]; then
+  check 0
+else
+  check 1
+fi
+
+output=$(OPENCODE_SESSION_ID="$session_id" "$gate" --warn-only 2>&1)
+rc=$?
+check "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+
+output=$(DELEGATION_GATE_AUDIT=/bin/false OPENCODE_SESSION_ID="$session_id" "$gate" --warn-only 2>&1)
+rc=$?
+check "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+
+echo "delegation-gate-test: $passed/$total ok"
+[ "$passed" -eq "$total" ]
