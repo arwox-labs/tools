@@ -1,0 +1,12 @@
+| Проверка | Дословный вывод | PASS или FAIL |
+|---|---|---|
+| 1. `Delegation budget` в `/root/.config/opencode/AGENTS.md` | `1` | PASS |
+| 1. `Delegation budget` в `/root/.codex/AGENTS.md` | `1` | PASS |
+| 2. `delegation-audit-test`, код `0` | `delegation-audit-test: 14/14 ok` | PASS |
+| 3. `delegation-gate-test`, код `1` при `TMPDIR=/dev/null` для соблюдения запрета записи | `mktemp: failed to create directory via template ‘/dev/null/tmp.XXXXXXXXXX’: Not a directory` | FAIL |
+| 3. `todo-gate-test`, код `0` | `todo-gate-test: 4/4 ok` | PASS |
+| 4. `todo-gate`, код `1` при 3 открытых пунктах | `GATE: block todo open=3`<br>`in_progress: Гейт тодо-листа в pre-commit (todo-gate, тест)`<br>`pending: Отчёт аудита сессий в docs/codex-audit (разбить натрое: таймаут 124)`<br>`pending: Независимая приёмка, паспорт, слияние, ворота 0 0` | PASS |
+| 5. Совпадения в `pre-commit` | `4` | PASS |
+| 6. Число строк и совпадение в `delegation-leaks.md` | `78`<br>`99,05` | PASS |
+
+PASSPORT: FAIL: `delegation-gate-test` требует временной записи и завершился с кодом `1` до проверки гейта.

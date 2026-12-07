@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -u
+gate=/root/workspaces/tools/bin/todo-gate
+passed=0
+total=4
+check() { [ "$1" -eq 0 ] && passed=$((passed + 1)); }
+
+output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: skip no-session'* ]] && echo 0 || echo 1 )"
+
+output=$(OPENCODE_SESSION_ID=todo-gate-no-such-session-$$ "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: skip no-todo'* ]] && echo 0 || echo 1 )"
+
+output=$(env -u OPENCODE_SESSION_ID "$gate" --warn-only 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE:'* ]] && echo 0 || echo 1 )"
+
+output=$("$gate" --warn-only 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE:'* ]] && echo 0 || echo 1 )"
+
+echo "todo-gate-test: $passed/$total ok"
+[ "$passed" -eq "$total" ]

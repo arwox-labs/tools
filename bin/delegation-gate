@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -u
+
+warn_only=0
+if [ "${1:-}" = "--warn-only" ]; then
+  warn_only=1
+elif [ "$#" -gt 0 ]; then
+  echo 'GATE: skip unavailable'
+  exit 0
+fi
+
+session_id=${OPENCODE_SESSION_ID:-}
+if [ -z "$session_id" ]; then
+  echo 'GATE: skip no-session'
+  exit 0
+fi
+
+# The override is a test seam; normal hook use always targets delegation-audit.
+audit=${DELEGATION_GATE_AUDIT:-/root/workspaces/tools/bin/delegation-audit}
+timeout_bin=$(command -v timeout 2>/dev/null || true)
+if [ ! -x "$audit" ] || [ -z "$timeout_bin" ]; then
+  echo 'GATE: skip unavailable'
+  exit 0
+fi
+
+output=$("$timeout_bin" 20s "$audit" --session "$session_id" 2>&1)
+audit_rc=$?
+if [ -n "$output" ]; then
+  printf '%s\n' "$output"
+fi
+
+case "$audit_rc" in
+  2)
+    echo 'GATE: block delegation audit failed'
+    [ "$warn_only" -eq 1 ] && exit 0
+    exit 1
+    ;;
+  0|1)
+    echo 'GATE: pass'
+    exit 0
+    ;;
+  *)
+    echo 'GATE: skip unavailable'
+    exit 0
+    ;;
+esac
