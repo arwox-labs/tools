@@ -1,8 +1,40 @@
 import { claimsDone, openTodos } from "./detect.js"
 
-export const LAW = "TODO-GATE (owner 24.11): the todo list is the acceptance record. While any todo is pending or in_progress you may NOT claim done/pass/success/gotovo/vyplneno. Acceptance = every todo completed or cancelled. Close each todo with todowrite before you claim completion. Never drop items from the list silently: a dropped item is an unfinished task."
+export const LAW = "TODO-GATE [owner 07.12, HARD, every agent, every session]: the todo list is the roadmap and the acceptance record of THIS session. Every session keeps its OWN list in its OWN directory — its own roadmap: what I am doing now, what is left, what is already done. Rules the SYSTEM enforces: (1) create a todo list with todowrite BEFORE doing work; (2) an empty list is rejected — fill SMART items, each with a clear, checkable result; (3) while any item is pending or in_progress you may NOT claim done/pass/success/gotovo/vyplneno; (4) a new task starts a NEW list; (5) never drop items silently — a dropped item is unfinished work. Close each item with todowrite and fresh evidence."
+
 export const CORRECTION = "Your reply claims completion while the todo list still has open items: <list>. Either finish them now and update todowrite, or state honestly which are open using exactly one line 'Контрольная точка: <owner action>' per item that truly needs the owner. Do not end with a partial status."
 export const MAX_CORRECTIONS = 5
+
+export const EMPTY_LIST = "TODO-GATE: пустой todo-лист запрещён. Создай дорожную карту через todowrite — что делаю, что осталось, что уже сделано; каждый пункт SMART с проверяемым результатом."
+export const NEED_LIST = "TODO-GATE: работа без todo-листа запрещена. Для этой сессии сначала создай СВОЙ todo-лист через todowrite (дорожная карта: что делаю, что осталось, что сделано), затем продолжай."
+
+// File-mutating tools require a list first. `shell` is deliberately excluded so
+// read-only subagents and codex delegation keep working; the claim-done guard
+// still covers the finishing step.
+const WORK_TOOLS = new Set(["edit", "write", "patch", "multiedit", "apply_patch", "str_replace_editor", "create", "delete_file", "rename"])
+const sessions = new Map()
+
+function stateOf(id) {
+  let s = sessions.get(id)
+  if (!s) {
+    s = { armed: true, todos: [] }
+    sessions.set(id, s)
+  }
+  return s
+}
+
+// Pure gate shared by the tool hook and the tests.
+export function gateTool(sessionID, tool, args) {
+  const s = stateOf(sessionID || "current")
+  if (tool === "todowrite") {
+    const todos = Array.isArray(args?.todos) ? args.todos : []
+    if (todos.length === 0) throw new Error(EMPTY_LIST)
+    s.todos = todos
+    s.armed = false
+    return
+  }
+  if (s.armed && WORK_TOOLS.has(tool)) throw new Error(NEED_LIST)
+}
 
 export async function setup(ctx) {
   let latest = []
@@ -12,18 +44,50 @@ export async function setup(ctx) {
     event.system.push({ type: "text", text: LAW + block })
   })
 
+  // System gate: reject empty lists and block file work before a list exists.
+  try {
+    if (typeof ctx?.tool?.hook === "function") {
+      await ctx.tool.hook("execute.before", (input, output) => {
+        try {
+          const id = input?.sessionID ?? input?.session?.id ?? input?.properties?.sessionID ?? "current"
+          const tool = input?.tool ?? input?.name
+          const args = output?.args ?? input?.args ?? input?.input
+          gateTool(id, tool, args)
+        } catch (error) {
+          if (error && (error.message === EMPTY_LIST || error.message === NEED_LIST)) throw error
+          // Internal errors leave the call untouched.
+        }
+      })
+    }
+  } catch {
+    // Tool hooks unavailable in this build: keep the plugin fail-open.
+  }
+
   const controller = new AbortController()
   void (async () => {
     try {
-      for await (const ev of ctx.event.subscribe({ types: ["session.idle"], signal: controller.signal })) {
+      for await (const ev of ctx.event.subscribe({ types: ["session.idle", "session.message"], signal: controller.signal })) {
         const sessionID = ev.sessionID ?? ev.properties?.sessionID
         if (!sessionID) continue
+
+        const type = ev?.type
+        const role = ev?.properties?.info?.role ?? ev?.info?.role
+        if (type === "session.message") {
+          // Only a new USER message starts a new task: reset the per-turn counter
+          // and re-arm the list requirement.
+          if (role !== "user") continue
+          ctx.storage.set("todo-gate/" + sessionID, 0)
+          stateOf(sessionID).armed = true
+          continue
+        }
 
         const messages = await ctx.session.context({ sessionID })
         latest = messages
         const open = openTodos(messages)
         if (!open.length) {
           ctx.storage.set("todo-gate/" + sessionID, 0)
+          // Task finished: the next action must start a fresh list.
+          if (stateOf(sessionID).todos.length) stateOf(sessionID).armed = true
           continue
         }
         const last = messages.filter((item) => item.info?.role === "assistant").at(-1)
