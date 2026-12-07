@@ -1,0 +1,720 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.171.0
+--------
+workdir: /root/workspaces/projects
+model: gpt-6-luna
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR, /root/workspaces/projects/.agent-work, /root/workspaces/projects/.beads, /root/workspaces/tools/.beads, /root/workspaces/tools/bin, /root/workspaces/tools/config, /root/workspaces/tools/docs, /root/workspaces/tools/state, /root/.local/share/opencode/log] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a24fad-6dfb-7aa1-a955-a780f959cf79
+--------
+user
+ЦЕЛЬ: создать шаблон паспорта инициализации проекта.
+
+ФАЙЛ (один, создать): /root/workspaces/tools/templates/project-init-passport.md
+
+ИСТОЧНИКИ: /root/workspaces/projects/docs/agent-rules/global/logging-and-observability.md (раздел «Тесты логирования» и «Готовые решения по стекам»), /root/workspaces/tools/bin/init-flag, /root/.agents/skills/project-init/SKILL.md.
+
+СТРУКТУРА (120–170 строк, русский, все числа цифрами):
+1. Заголовок «Паспорт инициализации проекта» + поля: проект, путь, дата, стек, версия контракта, автор, флаг `.agent/init.json`.
+2. Раздел «Архитектура доставки»: все агенты работают на сервере Linux; владелец работает с Windows 10 через терминал; сборка и тесты выполняются только на сервере; единственный канал доставки — git-репозиторий, короткие ссылки `share` и `agent-download`; локальная сборка на машине владельца не требуется; артефакты для владельца — файл в репозитории плюс короткая ссылка.
+3. «Стек и команды»: таблица язык → менеджер → тест → запуск → сборка; значения заполняются фактами из репозитория.
+4. «Готовые решения»: таблица задача → выбранный пакет/сервис → версия → источник → что изменено; правило ADOPT/ADAPT/BUILD и порог «своё только если <500 строк и <5 файлов».
+5. «Логирование»: обязательные пункты из стандарта — уровни, JSON-поля, точки записи, путь лога, ротация, корреляция, тесты логирования (5 имён), библиотека по стеку; ссылка на файл стандарта.
+6. «Тесты проекта»: таблица сценарий → команда → ожидаемый результат; минимум 5 строк, включая тест логов.
+7. «Правила агентов»: ссылки на AGENTS.md, docs/agents/AGENT-CONTRACT.md, гейты delegation-gate и todo-gate, запрет прямого пуша в main.
+8. «Известные дефекты и грабли»: таблица симптом → причина → где смотреть; заполняется из истории проекта.
+9. «Состояние инициализации»: `init-flag check .` вывод, `contract`, `contract_sha`, `.agent/needs.json` при отсутствии стека.
+10. «Чек-лист приёмки»: 10 пунктов `- [ ]`, у каждого команда проверки и ожидаемый вывод.
+11. «Как обновлять»: при смене версии контракта — лёгкая доустановка, при смене стека — новый паспорт, старый в git-истории.
+В конце файла строка `ШАБЛОН: заполнить перед коммитом`.
+
+ПРОВЕРКИ (показать): wc -l (120–170); grep -c '^## ' (11); grep -c 'agent-download' (≥1); grep -c 'codex-role' (0).
+ЗАПРЕТЫ: выдуманные имена пакетов; выдуманные команды. Не трогать другие файлы.
+ПРОВАЛ: шаблон без раздела «Архитектура доставки» или без чек-листа с командами.
+
+Назначение: Реализуй согласованное изменение в разрешённых файлах.
+Вход: Атом, план, проект решения и подтверждённые факты.
+Выход: Патч и отчёт о затронутых файлах и выполненных проверках с вердиктом «реализовано» или «заблокировано».
+Границы: Не расширяй объём работ, не выдавай независимый вердикт по своей работе, не пиши паспорт и не коммить.
+
+Книговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+codex
+Сверю 3 заданных источника и существующие правила для разрешённого файла, затем создам только шаблон и покажу запрошенные проверки.
+exec
+/bin/bash -lc "pwd && rg -n \"Тесты логирования|Готовые решения по стекам|\" docs/agent-rules/global/logging-and-observability.md && sed -n '1,240p' docs/agent-rules/global/logging-and-observability.md && sed -n '1,220p' /root/workspaces/tools/bin/init-flag && sed -n '1,260p' /root/.agents/skills/project-init/SKILL.md && ls -ld /root/workspaces/tools/templates 2>/dev/null || true && rg --files /root/workspaces/tools/templates 2>/dev/null | head" in /root/workspaces/projects
+ succeeded in 129ms:
+/root/workspaces/projects
+1:# Глобальный стандарт логирования для агентов
+2:
+3:## Зачем
+4:
+5:Лог — контракт между приложением, оператором и автоматической проверкой.
+6:Имя события и типы полей стабильны между сборками, поэтому поиск переживает изменение текста сообщения.
+7:По записям одной операции должно быть видно, где она началась, чем закончилась и сколько заняла. [12-Factor App](https://12factor.net/logs)
+8:
+9:## Уровни
+10:
+11:В проде по умолчанию видны `info` и выше. Только явный флаг `LOG_DEBUG=1` включает `debug`; очистка данных действует при любом уровне.
+12:Таблица задаёт уровни приложения и их соответствие syslog при экспорте. Числа RFC не передаются в фильтр библиотеки. [RFC 5424, §6.2.1](https://www.rfc-editor.org/rfc/rfc5424#section-6.2.1)
+13:
+14:| level | Когда писать | Что видно в проде |
+15:|---|---|---|
+16:| `debug` (7) | Вход во внутреннюю операцию, детали попытки | Только по флагу |
+17:| `info` (6) | Старт, штатный результат операции или внешнего вызова | Событие и результат |
+18:| `warn` (4) | Повтор после сбоя, превышение порога длительности, переход на резерв | Причина и принятое действие |
+19:| `error` (3) | Операция исчерпала попытки и завершилась ошибкой | Код, тип и контекст ошибки |
+20:| `fatal` (2, Critical) | Процесс потерял возможность продолжать работу | Причина аварийного завершения |
+21:
+22:## Формат
+23:
+24:Прод пишет UTF-8 JSON Lines: 1 объект на физическую строку. Читаемый текст разрешён только в интерактивном терминале.
+25:Каждая запись содержит 8 полей верхнего уровня:
+26:
+27:| Поля | Контракт |
+28:|---|---|
+29:| `ts`, `level` | Время события в UTC в формате ISO 8601 с суффиксом `Z`; строковый уровень из таблицы |
+30:| `event` | Стабильное имя в нижнем регистре, например `app.started`; переменные значения идут в отдельные поля |
+31:| `app`, `version`, `build` | Непустые строки: имя приложения, версия выпуска, идентификатор сборки |
+32:| `pid`, `corr_id` | Положительный целочисленный PID и непустой идентификатор операции |
+33:
+34:Разрешённые поля и значения отбирают до сериализации. Секреты, токены и пути к секретам запрещены в сообщениях, стеке, аргументах, URL и резервном выводе.
+35:Пример серверного старта:
+36:`{"ts":"2026-12-07T09:00:00.000Z","level":"info","event":"app.started","app":"worker","version":"dev","build":"local","pid":42,"corr_id":"boot-42","argv":[],"log_target":"stdout"}`
+37:
+38:## Точки записи
+39:
+40:- При старте записать `app.started` с версией, сборкой, очищенным `argv` и фактическим `log_target`. В `argv` оставлять только разрешённые параметры и проверенные значения.
+41:- На входе в операцию писать `operation.started`, на выходе — `operation.finished` с `operation`, `outcome` и `duration_ms`. Для публичной границы оба события имеют уровень не ниже `info`.
+42:- Для внешнего вызова писать имя зависимости, действие, номер попытки, исход, статус или код и длительность. Для HTTP использовать шаблон маршрута без строки запроса.
+43:- Для долгой операции задавать порог в миллисекундах. При пересечении порога писать `operation.slow` с фактическим временем и порогом, даже если операция ещё выполняется.
+44:- Ошибочный выход содержит тип и код ошибки. На границе процесса `uncaughtException` и необработанный `unhandledRejection` ведут к `process.crashed` и аварийному завершению.
+45:
+46:## Файлы и ротация
+47:
+48:Desktop открывает `userData/logs/app.jsonl` до публикации `app.started`. В Electron базовый каталог даёт `app.getPath('userData')`. Писать логи в каталог проекта запрещено. [Electron app.getPath](https://www.electronjs.org/docs/latest/api/app#appgetpathname)
+49:При старте desktop дублирует запись `app.started` в stdout. В обоих экземплярах `log_target` содержит абсолютный путь к открытому файлу.
+50:По умолчанию предел файла — 10 МиБ, хранение — активный файл и 4 архива. Перед записью, превышающей предел, писатель закрывает файл, сдвигает архивы и открывает новый активный файл.
+51:Размер отдельной записи ограничить до ротации: длинные диагностические поля усекать с признаком `truncated`, сохраняя валидный JSON. Файлом и ротацией управляет 1 писатель.
+52:Сервер пишет поток событий в stdout. Среда запуска отвечает за сбор, хранение и ротацию. [12-Factor App, Logs](https://12factor.net/logs)
+53:
+54:## Корреляция
+55:
+56:На входе HTTP, задания, CLI или IPC принять проверенный `corr_id` из доверенного контекста либо создать новый. На старте процесса создать отдельный идентификатор запуска.
+57:Передавать `corr_id` через контекст запроса, сообщения очереди и дочерние операции, включая повторы. Параллельные запросы не должны перезаписывать общий контекст.
+58:При активном трейсинге OpenTelemetry включать `trace_id` и `span_id` текущего span; дочерний span получает собственный `span_id`. Корреляция по `corr_id` работает локально без бэкенда. [OpenTelemetry Logs](https://opentelemetry.io/docs/concepts/signals/logs/) · [Logs Data Model](https://opentelemetry.io/docs/specs/otel/logs/data-model/#trace-context-fields)
+59:
+60:## Ошибки
+61:
+62:Обработчик обязателен на границе запроса, задания и процесса. Владелец результата пишет ошибку 1 раз и возвращает явный сбой вызывающей стороне либо завершает процесс.
+63:Исключение передаётся объектом `error`: `type`, очищенное `message`, очищенный `stack`, стабильный `code`. При отсутствии стека записать `null`, при отсутствии кода библиотеки использовать код операции.
+64:Пустой catch запрещён. Внутренний слой может дополнить контекст и передать исключение выше; обработанная повторная попытка получает собственный исход.
+65:При фатальном сбое прекратить приём работы, попытаться записать безопасное событие в пределах ограниченного времени и завершиться с ненулевым кодом.
+66:При отказе логирования сохранить исход операции. При доступном stderr вывести туда краткое очищенное событие `logging.write_failed` с кодом сбоя; ограничить частоту и исключить повторный вызов отказавшего писателя.
+67:Для нативных падений Electron main может включить локальные дампы через `crashReporter.start({ uploadToServer: false })`. Дамп хранится отдельно от JSON-лога. [Electron crashReporter](https://www.electronjs.org/docs/latest/api/crash-reporter)
+68:
+69:## Тесты логирования
+70:
+71:1. `test_log_file_created_on_start` — запустить desktop с пустым временным userData; до первой операции файл уже содержит валидный `app.started`.
+72:2. `test_log_path_printed_on_start` — путь в stdout абсолютный и совпадает с реально открытым файлом.
+73:3. `test_log_level_filtered` — выполнить одинаковый сценарий с флагом и без него; `debug` появляется только с флагом, `info` виден в обоих запусках.
+74:4. `test_secret_excluded_from_logs` — внедрить разные контрольные маркеры токена и пути в argv, URL и исключение; проверить файл, архивы, stdout и stderr.
+75:5. `test_log_write_failure_preserves_operation` — вызвать отказ открытия и отказ записи после старта; операция возвращает штатный результат, следующий запрос обслуживается.
+76:
+77:## Готовые решения по стекам
+78:
+79:Ниже — настройка вывода в 3 строки для каждого стека. Общий адаптер проекта добавляет поля контракта, нормализует уровни, очищает значения и обрабатывает отказ записи.
+80:В примерах порог задан для обычного прода. Адаптер выбирает порог по флагу; в desktop он заранее создаёт каталог, управляет ротацией и повторно открывает файл.
+81:
+82:| Стек | Библиотека | Минимальная конфигурация |
+83:|---|---|---|
+84:| Node.js | [pino](https://github.com/pinojs/pino/blob/main/docs/api.md) | `import pino from 'pino';`<br>`const sink = process.stdout;`<br>`const log = pino({ level: 'info' }, sink);` |
+85:| Python | [structlog](https://www.structlog.org/en/stable/api.html) | `import logging, structlog`<br>`structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO), processors=[structlog.processors.JSONRenderer()])`<br>`log = structlog.get_logger()` |
+86:| Go | [slog](https://pkg.go.dev/log/slog) | `opts := &slog.HandlerOptions{Level: slog.LevelInfo}`<br>`handler := slog.NewJSONHandler(os.Stdout, opts)`<br>`log := slog.New(handler)` |
+87:| PHP | [Monolog](https://seldaek.github.io/monolog/doc/01-usage.html) | `$sink = new StreamHandler('php://stdout', Level::Info);`<br>`$sink->setFormatter(new JsonFormatter());`<br>`$log = new Logger('app', [$sink]);` |
+88:| Electron, main | [pino](https://github.com/pinojs/pino/blob/main/docs/api.md#pinodestinationoptions) | `const dir = app.getPath('userData');`<br>`const file = join(dir, 'logs', 'app.jsonl');`<br>`const log = pino({ level: 'info' }, pino.destination(file));` |
+89:
+90:Go использует пакеты `log/slog` и `os`; PHP — `Monolog\Logger`, `Monolog\Level`, `Monolog\Handler\StreamHandler`, `Monolog\Formatter\JsonFormatter`; Electron — `app` из `electron`, `join` из `node:path` и `pino`.
+91:В существующем проекте допустимы JSON-формат и транспорты winston, сериализация Loguru или JSON-кодировщик zap при том же контракте. [winston](https://github.com/winstonjs/winston) · [Loguru](https://loguru.readthedocs.io/en/stable/api/logger.html) · [zap](https://pkg.go.dev/go.uber.org/zap)
+92:
+93:## Чек-лист для агента
+94:
+95:Команды выполняются в Bash по результатам реального тестового запуска. Фикстура предоставляет абсолютный `USER_DATA`, JSONL-файлы `START_STDOUT`, `PROD`, `DEBUG_RUN`, `CHAIN` и каталог `CAPTURE` со всеми перехваченными логами.
+96:`CHAIN` содержит родительскую и дочернюю записи 1 запроса. `TOKEN_MARK` и `PATH_MARK` — непустые синтетические маркеры; `FAULT_EXIT` и `FAULT_RESULT` — фактические код выхода и ответ контрольной операции после отказа записи.
+97:
+98:1. Файл появился при старте — `jq -se 'any(.[]; .event=="app.started")' "$USER_DATA/logs/app.jsonl"`.
+99:2. Путь напечатан в stdout — `jq -se --arg p "$USER_DATA/logs/app.jsonl" 'any(.[]; .event=="app.started" and .log_target==$p)' "$START_STDOUT"`.
+100:3. Обязательные поля заполнены — `jq -se 'length>0 and all(.[]; all(.ts,.level,.event,.app,.version,.build,.corr_id; type=="string" and length>0) and (.pid | type=="number" and .>0 and floor==.))' "$PROD"`.
+101:4. Флаг меняет видимость — `jq -se 'any(.[]; .level=="info") and all(.[]; .level!="debug")' "$PROD" && jq -se 'any(.[]; .level=="info") and any(.[]; .level=="debug")' "$DEBUG_RUN"`.
+102:5. Маркеры отсутствуют во всех перехваченных потоках и файлах — `test -n "$TOKEN_MARK" && test -n "$PATH_MARK" && (rg --hidden --no-ignore -aFl -e "$TOKEN_MARK" -e "$PATH_MARK" "$CAPTURE"; test "$?" -eq 1)`.
+103:6. Дочерняя операция сохранила контекст — `jq -se 'length>=2 and all(.[]; (.corr_id | type=="string" and length>0)) and ([.[].corr_id] | unique | length==1)' "$CHAIN"`.
+104:7. После нагрузки свыше 50 МиБ сохранены 5 файлов в пределах лимита — `(shopt -s nullglob; f=("$USER_DATA"/logs/app.jsonl*); (( ${#f[@]} == 5 )) || exit 1; for file in "${f[@]}"; do size=$(wc -c < "$file") && (( size <= 10485760 )) || exit 1; done)`.
+105:8. Отказ записи сохранил результат контрольной операции — `test "$FAULT_EXIT" = 0 && test "$FAULT_RESULT" = "$EXPECTED_RESULT"`, где `EXPECTED_RESULT` получен в исправном запуске.
+106:
+107:## Где это применяется
+108:
+109:При инициализации проекта агент выбирает серверный или desktop-профиль и проверяет его на штатной точке запуска. Связанные документы: [скилл project-init](/root/.agents/skills/project-init/SKILL.md) и [паспорт инициализации](/root/workspaces/tools/docs/passport/20261206-project-init.md).
+110:В UI-тестах Playwright трейс помогает сопоставить шаг теста, сетевой вызов и ошибку. Для сценария с синтетическими данными архив открывается командой `npx playwright show-trace trace.zip`. [Playwright Trace Viewer](https://playwright.dev/docs/trace-viewer)
+111:
+112:---
+113:
+114:**Дальнейшие шаги**
+115:
+116:- Осталось сохранить стандарт по заданному пути в сессии с правом записи и повторить 3 проверки на файле. Выбор владельца не требуется.
+# Глобальный стандарт логирования для агентов
+
+## Зачем
+
+Лог — контракт между приложением, оператором и автоматической проверкой.
+Имя события и типы полей стабильны между сборками, поэтому поиск переживает изменение текста сообщения.
+По записям одной операции должно быть видно, где она началась, чем закончилась и сколько заняла. [12-Factor App](https://12factor.net/logs)
+
+## Уровни
+
+В проде по умолчанию видны `info` и выше. Только явный флаг `LOG_DEBUG=1` включает `debug`; очистка данных действует при любом уровне.
+Таблица задаёт уровни приложения и их соответствие syslog при экспорте. Числа RFC не передаются в фильтр библиотеки. [RFC 5424, §6.2.1](https://www.rfc-editor.org/rfc/rfc5424#section-6.2.1)
+
+| level | Когда писать | Что видно в проде |
+|---|---|---|
+| `debug` (7) | Вход во внутреннюю операцию, детали попытки | Только по флагу |
+| `info` (6) | Старт, штатный результат операции или внешнего вызова | Событие и результат |
+| `warn` (4) | Повтор после сбоя, превышение порога длительности, переход на резерв | Причина и принятое действие |
+| `error` (3) | Операция исчерпала попытки и завершилась ошибкой | Код, тип и контекст ошибки |
+| `fatal` (2, Critical) | Процесс потерял возможность продолжать работу | Причина аварийного завершения |
+
+## Формат
+
+Прод пишет UTF-8 JSON Lines: 1 объект на физическую строку. Читаемый текст разрешён только в интерактивном терминале.
+Каждая запись содержит 8 полей верхнего уровня:
+
+| Поля | Контракт |
+|---|---|
+| `ts`, `level` | Время события в UTC в формате ISO 8601 с суффиксом `Z`; строковый уровень из таблицы |
+| `event` | Стабильное имя в нижнем регистре, например `app.started`; переменные значения идут в отдельные поля |
+| `app`, `version`, `build` | Непустые строки: имя приложения, версия выпуска, идентификатор сборки |
+| `pid`, `corr_id` | Положительный целочисленный PID и непустой идентификатор операции |
+
+Разрешённые поля и значения отбирают до сериализации. Секреты, токены и пути к секретам запрещены в сообщениях, стеке, аргументах, URL и резервном выводе.
+Пример серверного старта:
+`{"ts":"2026-12-07T09:00:00.000Z","level":"info","event":"app.started","app":"worker","version":"dev","build":"local","pid":42,"corr_id":"boot-42","argv":[],"log_target":"stdout"}`
+
+## Точки записи
+
+- При старте записать `app.started` с версией, сборкой, очищенным `argv` и фактическим `log_target`. В `argv` оставлять только разрешённые параметры и проверенные значения.
+- На входе в операцию писать `operation.started`, на выходе — `operation.finished` с `operation`, `outcome` и `duration_ms`. Для публичной границы оба события имеют уровень не ниже `info`.
+- Для внешнего вызова писать имя зависимости, действие, номер попытки, исход, статус или код и длительность. Для HTTP использовать шаблон маршрута без строки запроса.
+- Для долгой операции задавать порог в миллисекундах. При пересечении порога писать `operation.slow` с фактическим временем и порогом, даже если операция ещё выполняется.
+- Ошибочный выход содержит тип и код ошибки. На границе процесса `uncaughtException` и необработанный `unhandledRejection` ведут к `process.crashed` и аварийному завершению.
+
+## Файлы и ротация
+
+Desktop открывает `userData/logs/app.jsonl` до публикации `app.started`. В Electron базовый каталог даёт `app.getPath('userData')`. Писать логи в каталог проекта запрещено. [Electron app.getPath](https://www.electronjs.org/docs/latest/api/app#appgetpathname)
+При старте desktop дублирует запись `app.started` в stdout. В обоих экземплярах `log_target` содержит абсолютный путь к открытому файлу.
+По умолчанию предел файла — 10 МиБ, хранение — активный файл и 4 архива. Перед записью, превышающей предел, писатель закрывает файл, сдвигает архивы и открывает новый активный файл.
+Размер отдельной записи ограничить до ротации: длинные диагностические поля усекать с признаком `truncated`, сохраняя валидный JSON. Файлом и ротацией управляет 1 писатель.
+Сервер пишет поток событий в stdout. Среда запуска отвечает за сбор, хранение и ротацию. [12-Factor App, Logs](https://12factor.net/logs)
+
+## Корреляция
+
+На входе HTTP, задания, CLI или IPC принять проверенный `corr_id` из доверенного контекста либо создать новый. На старте процесса создать отдельный идентификатор запуска.
+Передавать `corr_id` через контекст запроса, сообщения очереди и дочерние операции, включая повторы. Параллельные запросы не должны перезаписывать общий контекст.
+При активном трейсинге OpenTelemetry включать `trace_id` и `span_id` текущего span; дочерний span получает собственный `span_id`. Корреляция по `corr_id` работает локально без бэкенда. [OpenTelemetry Logs](https://opentelemetry.io/docs/concepts/signals/logs/) · [Logs Data Model](https://opentelemetry.io/docs/specs/otel/logs/data-model/#trace-context-fields)
+
+## Ошибки
+
+Обработчик обязателен на границе запроса, задания и процесса. Владелец результата пишет ошибку 1 раз и возвращает явный сбой вызывающей стороне либо завершает процесс.
+Исключение передаётся объектом `error`: `type`, очищенное `message`, очищенный `stack`, стабильный `code`. При отсутствии стека записать `null`, при отсутствии кода библиотеки использовать код операции.
+Пустой catch запрещён. Внутренний слой может дополнить контекст и передать исключение выше; обработанная повторная попытка получает собственный исход.
+При фатальном сбое прекратить приём работы, попытаться записать безопасное событие в пределах ограниченного времени и завершиться с ненулевым кодом.
+При отказе логирования сохранить исход операции. При доступном stderr вывести туда краткое очищенное событие `logging.write_failed` с кодом сбоя; ограничить частоту и исключить повторный вызов отказавшего писателя.
+Для нативных падений Electron main может включить локальные дампы через `crashReporter.start({ uploadToServer: false })`. Дамп хранится отдельно от JSON-лога. [Electron crashReporter](https://www.electronjs.org/docs/latest/api/crash-reporter)
+
+## Тесты логирования
+
+1. `test_log_file_created_on_start` — запустить desktop с пустым временным userData; до первой операции файл уже содержит валидный `app.started`.
+2. `test_log_path_printed_on_start` — путь в stdout абсолютный и совпадает с реально открытым файлом.
+3. `test_log_level_filtered` — выполнить одинаковый сценарий с флагом и без него; `debug` появляется только с флагом, `info` виден в обоих запусках.
+4. `test_secret_excluded_from_logs` — внедрить разные контрольные маркеры токена и пути в argv, URL и исключение; проверить файл, архивы, stdout и stderr.
+5. `test_log_write_failure_preserves_operation` — вызвать отказ открытия и отказ записи после старта; операция возвращает штатный результат, следующий запрос обслуживается.
+
+## Готовые решения по стекам
+
+Ниже — настройка вывода в 3 строки для каждого стека. Общий адаптер проекта добавляет поля контракта, нормализует уровни, очищает значения и обрабатывает отказ записи.
+В примерах порог задан для обычного прода. Адаптер выбирает порог по флагу; в desktop он заранее создаёт каталог, управляет ротацией и повторно открывает файл.
+
+| Стек | Библиотека | Минимальная конфигурация |
+|---|---|---|
+| Node.js | [pino](https://github.com/pinojs/pino/blob/main/docs/api.md) | `import pino from 'pino';`<br>`const sink = process.stdout;`<br>`const log = pino({ level: 'info' }, sink);` |
+| Python | [structlog](https://www.structlog.org/en/stable/api.html) | `import logging, structlog`<br>`structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO), processors=[structlog.processors.JSONRenderer()])`<br>`log = structlog.get_logger()` |
+| Go | [slog](https://pkg.go.dev/log/slog) | `opts := &slog.HandlerOptions{Level: slog.LevelInfo}`<br>`handler := slog.NewJSONHandler(os.Stdout, opts)`<br>`log := slog.New(handler)` |
+| PHP | [Monolog](https://seldaek.github.io/monolog/doc/01-usage.html) | `$sink = new StreamHandler('php://stdout', Level::Info);`<br>`$sink->setFormatter(new JsonFormatter());`<br>`$log = new Logger('app', [$sink]);` |
+| Electron, main | [pino](https://github.com/pinojs/pino/blob/main/docs/api.md#pinodestinationoptions) | `const dir = app.getPath('userData');`<br>`const file = join(dir, 'logs', 'app.jsonl');`<br>`const log = pino({ level: 'info' }, pino.destination(file));` |
+
+Go использует пакеты `log/slog` и `os`; PHP — `Monolog\Logger`, `Monolog\Level`, `Monolog\Handler\StreamHandler`, `Monolog\Formatter\JsonFormatter`; Electron — `app` из `electron`, `join` из `node:path` и `pino`.
+В существующем проекте допустимы JSON-формат и транспорты winston, сериализация Loguru или JSON-кодировщик zap при том же контракте. [winston](https://github.com/winstonjs/winston) · [Loguru](https://loguru.readthedocs.io/en/stable/api/logger.html) · [zap](https://pkg.go.dev/go.uber.org/zap)
+
+## Чек-лист для агента
+
+Команды выполняются в Bash по результатам реального тестового запуска. Фикстура предоставляет абсолютный `USER_DATA`, JSONL-файлы `START_STDOUT`, `PROD`, `DEBUG_RUN`, `CHAIN` и каталог `CAPTURE` со всеми перехваченными логами.
+`CHAIN` содержит родительскую и дочернюю записи 1 запроса. `TOKEN_MARK` и `PATH_MARK` — непустые синтетические маркеры; `FAULT_EXIT` и `FAULT_RESULT` — фактические код выхода и ответ контрольной операции после отказа записи.
+
+1. Файл появился при старте — `jq -se 'any(.[]; .event=="app.started")' "$USER_DATA/logs/app.jsonl"`.
+2. Путь напечатан в stdout — `jq -se --arg p "$USER_DATA/logs/app.jsonl" 'any(.[]; .event=="app.started" and .log_target==$p)' "$START_STDOUT"`.
+3. Обязательные поля заполнены — `jq -se 'length>0 and all(.[]; all(.ts,.level,.event,.app,.version,.build,.corr_id; type=="string" and length>0) and (.pid | type=="number" and .>0 and floor==.))' "$PROD"`.
+4. Флаг меняет видимость — `jq -se 'any(.[]; .level=="info") and all(.[]; .level!="debug")' "$PROD" && jq -se 'any(.[]; .level=="info") and any(.[]; .level=="debug")' "$DEBUG_RUN"`.
+5. Маркеры отсутствуют во всех перехваченных потоках и файлах — `test -n "$TOKEN_MARK" && test -n "$PATH_MARK" && (rg --hidden --no-ignore -aFl -e "$TOKEN_MARK" -e "$PATH_MARK" "$CAPTURE"; test "$?" -eq 1)`.
+6. Дочерняя операция сохранила контекст — `jq -se 'length>=2 and all(.[]; (.corr_id | type=="string" and length>0)) and ([.[].corr_id] | unique | length==1)' "$CHAIN"`.
+7. После нагрузки свыше 50 МиБ сохранены 5 файлов в пределах лимита — `(shopt -s nullglob; f=("$USER_DATA"/logs/app.jsonl*); (( ${#f[@]} == 5 )) || exit 1; for file in "${f[@]}"; do size=$(wc -c < "$file") && (( size <= 10485760 )) || exit 1; done)`.
+8. Отказ записи сохранил результат контрольной операции — `test "$FAULT_EXIT" = 0 && test "$FAULT_RESULT" = "$EXPECTED_RESULT"`, где `EXPECTED_RESULT` получен в исправном запуске.
+
+## Где это применяется
+
+При инициализации проекта агент выбирает серверный или desktop-профиль и проверяет его на штатной точке запуска. Связанные документы: [скилл project-init](/root/.agents/skills/project-init/SKILL.md) и [паспорт инициализации](/root/workspaces/tools/docs/passport/20261206-project-init.md).
+В UI-тестах Playwright трейс помогает сопоставить шаг теста, сетевой вызов и ошибку. Для сценария с синтетическими данными архив открывается командой `npx playwright show-trace trace.zip`. [Playwright Trace Viewer](https://playwright.dev/docs/trace-viewer)
+
+---
+
+**Дальнейшие шаги**
+
+- Осталось сохранить стандарт по заданному пути в сессии с правом записи и повторить 3 проверки на файле. Выбор владельца не требуется.
+#!/usr/bin/env python3
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+CONTRACT_FILE = Path('/root/workspaces/projects/docs/plans/2026-12-06-init-contract.md')
+
+
+def contract_version():
+    if not CONTRACT_FILE.is_file():
+        return None
+    try:
+        text = CONTRACT_FILE.read_text(encoding='utf-8')
+    except OSError:
+        return None
+    m = re.search(r'Контракт инициализации проекта \(S\d+,\s*\d{4}-\d{2}-\d{2}\).*?сейчас\s+(\d+)', text, re.S)
+    return m.group(1) if m else None
+
+
+def contract_sha():
+    if not CONTRACT_FILE.is_file():
+        return None
+    try:
+        return hashlib.sha256(CONTRACT_FILE.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix='.' + path.name + '.', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(value, f, ensure_ascii=False, indent=2)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+    except BaseException:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+        raise
+
+
+def check(directory):
+    agent_dir = Path(directory) / '.agent'
+    if (agent_dir / 'init.off').exists():
+        print('STATE=off')
+        return 0
+    path = agent_dir / 'init.json'
+    if not path.exists():
+        print('STATE=missing')
+        return 10
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        print('STATE=invalid REASON=corrupt')
+        return 12
+    if not isinstance(data, dict):
+        print('STATE=invalid REASON=corrupt')
+        return 12
+    legacy = ('contract', 'hash', 'stack', 'init_at', 'files', 'skills')
+    if all(k in data for k in legacy) and 'version' not in data and 'by' not in data:
+        print('STATE=legacy')
+        return 12
+    required = ('contract', 'hash', 'stack', 'version', 'files', 'init_at', 'by', 'skills')
+    types = {'contract': str, 'hash': str, 'stack': list, 'version': int,
+             'files': list, 'init_at': str, 'by': str, 'skills': list}
+    for key in required:
+        if key not in data or not isinstance(data[key], types[key]) or (key == 'version' and isinstance(data[key], bool)):
+            print('STATE=invalid REASON=' + key)
+            return 12
+    if any(not isinstance(x, str) for x in data['stack']):
+        print('STATE=invalid REASON=stack')
+        return 12
+    try:
+        datetime.datetime.fromisoformat(data['init_at'].replace('Z', '+00:00'))
+    except ValueError:
+        print('STATE=invalid REASON=init_at')
+        return 12
+    version = contract_version()
+    if version is not None and str(data['contract']) == version:
+        print('STATE=ready')
+        return 0
+    print('STATE=resync')
+    return 11
+
+
+def write_flag(args):
+    target = Path(args.directory) / '.agent' / 'init.json'
+    try:
+        stack = [x.strip() for x in args.stack.split(',') if x.strip()]
+        skills = json.loads(args.skills) if args.skills is not None else []
+        if not isinstance(skills, list):
+            return 2
+        existing = {}
+        if target.is_file():
+            try:
+                candidate = json.loads(target.read_text(encoding='utf-8'))
+                if isinstance(candidate, dict):
+                    existing = candidate
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                pass
+        old_skills = existing.get('skills', [])
+        if not isinstance(old_skills, list):
+            old_skills = []
+        merged_skills = []
+        seen = set()
+        for skill in old_skills + skills:
+            slug = skill.get('slug') if isinstance(skill, dict) else None
+            key = ('slug', slug) if slug is not None else ('value', json.dumps(skill, sort_keys=True, ensure_ascii=False))
+            if key not in seen:
+                seen.add(key)
+                merged_skills.append(skill)
+        payload = dict(existing)
+        payload.update({
+            'contract': args.contract,
+            'contract_sha': contract_sha(),
+            'hash': args.hash if args.hash is not None else '',
+            'stack': stack,
+            'version': existing.get('version', int(args.contract) if args.contract.isdigit() else 1),
+            'files': existing.get('files', []),
+            'skills': merged_skills,
+            'init_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            'by': 'init-flag',
+        })
+        comparable = dict(existing); comparable.pop('init_at', None)
+        desired = dict(payload); desired.pop('init_at', None)
+        if target.is_file() and comparable == desired:
+            return 0
+        atomic_json(target, payload)
+        return 0
+    except (OSError, TypeError, ValueError):
+        return 2
+
+
+def needs(args):
+    path = Path(args.directory) / '.agent' / 'needs.json'
+    try:
+        entries = []
+        if path.exists():
+            entries = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(entries, list):
+                return 2
+        matches = [i for i, x in enumerate(entries) if isinstance(x, dict) and x.get('stack') == args.stack and x.get('why') == args.why]
+        entry = {'stack': args.stack, 'why': args.why, 'bd_id': args.bd}
+        if matches:
+            index = matches[0]
+            entries[index] = entry
+            entries = [x for i, x in enumerate(entries) if i == index or i not in matches]
+        else:
+            entries.append(entry)
+        atomic_json(path, entries)
+        return 0
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
+        return 2
+
+
+def self_test():
+    import subprocess
+    import tempfile as tmpmod
+    with tmpmod.TemporaryDirectory() as d:
+        def run(*argv):
+            return subprocess.run([sys.executable, __file__, *argv], capture_output=True, text=True)
+        if run('check', d).returncode != 10:
+            return 1
+        if run('write', d, '--contract', '1', '--stack', 'python').returncode != 0:
+            return 1
+        p = Path(d) / '.agent' / 'init.json'
+        before = hashlib.sha256(p.read_bytes()).digest()
+        if run('write', d, '--contract', '1', '--stack', 'python').returncode != 0 or hashlib.sha256(p.read_bytes()).digest() != before:
+            return 1
+        if run('check', d).returncode != 0:
+            return 1
+        dct = json.loads(p.read_text(encoding='utf-8'))
+        dct['contract'] = 'other'
+        p.write_text(json.dumps(dct), encoding='utf-8')
+        if run('check', d).returncode != 11:
+            return 1
+        p.write_text('{', encoding='utf-8')
+        if run('check', d).returncode != 12:
+            return 1
+        if run('needs', d, '--stack', 'python', '--why', 'compiler').returncode != 0 or run('needs', d, '--stack', 'python', '--why', 'compiler').returncode != 0:
+            return 1
+        if len(json.loads((Path(d) / '.agent' / 'needs.json').read_text(encoding='utf-8'))) != 1:
+            return 1
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=True)
+    subs = parser.add_subparsers(dest='command')
+    c = subs.add_parser('check'); c.add_argument('directory')
+    w = subs.add_parser('write'); w.add_argument('directory'); w.add_argument('--contract', required=True); w.add_argument('--stack', required=True); w.add_argument('--skills'); w.add_argument('--hash')
+    n = subs.add_parser('needs'); n.add_argument('directory'); n.add_argument('--stack', required=True); n.add_argument('--why', required=True); n.add_argument('--bd')
+    parser.add_argument('--self-test', action='store_true')
+    try:
+        args = parser.parse_args()
+    except SystemExit as exc:
+        return 2 if exc.code else 0
+    if args.self_test:
+        if args.command is not None:
+            return 2
+        return self_test()
+    if args.command == 'check':
+        return check(args.directory)
+    if args.command == 'write':
+        return write_flag(args)
+    if args.command == 'needs':
+        return needs(args)
+    return 2
+
+---
+name: project-init
+description: Use when при входе в проект отсутствует `.agent/init.json` или изменилась версия контракта; применяется по запросам «инициализируй проект», «настрой проект» или «project init».
+---
+
+# Инициализация проекта
+
+## Когда применять
+
+При входе проверяй только текущий проект (`.`). Не запускай массовую инициализацию.
+Если существует `.agent/init.off`, прекрати запуск без вопросов и изменений.
+
+## Вход и аргументы
+
+Поддерживай `--stack <список>`, `--mode <greenfield|fork|audit>`, `--only <блоки>`, `--dry-run` и `--force`.
+`--mode audit` и любой выбранный режим `audit` являются только чтением: потребности укажи в отчёте; не создавай `.agent/needs.json` и атом bd. Допустимы только записи флага и отчёта.
+Без `--force` обычный вход сравнивает только поле `contract`. Значение `0` означает актуальную версию контракта; манифесты и их хеш на обычном входе не пересчитывай.
+Хеш манифестов сравнивай только при явном полном проходе `--force`; найденную разницу включи в отчёт.
+`--dry-run` запрещает любые записи.
+
+## Быстрая проверка
+
+Выполни `tools/bin/init-flag check .` и используй текст состояния вместе с кодом:
+
+- `STATE=off`, код `0` — прекрати работу без изменений.
+- `10` и `11` разбирай по тексту `STATE` и `REASON`, не только по коду.
+- `STATE=invalid REASON=<поле>` — включи причину в отчёт, флаг не исправляй.
+- `0` — контракт актуален; ничего не меняй, сообщи «уже инициализирован».
+- `10` с `STATE=missing` — требуется инициализация.
+- `11` с причиной смены контракта — установи только недостающие блоки, сохрани готовую конфигурацию.
+- `12` — сохрани файлы и выведи диагностику для исправления.
+
+Только `--force` запускает полный проход независимо от состояния флага. При `--dry-run` не записывай файлы ни при каком состоянии.
+
+## Полный проход
+
+1. Определи стек и версии по манифестам и точкам входа; учитывай заданный `--stack`.
+2. При обычном входе сверяй только `contract`. При `--force` вычисли и сравни хеш манифестов, разницу зафиксируй в отчёте.
+3. Опиши структуру каталогов, точки входа, границы и назначение модулей в `docs/architecture.md`.
+4. Создай или обнови `AGENTS.md` по подходящему шаблону; используй подтверждённые стеки, версии и команды. Ограничь файл 120 строками.
+5. Создай или обнови `.agent/init.json` с версией контракта, стеком, файлами, хешем, навыками, недостающим, временем и исполнителем.
+6. Подбери 2–3 навыка через `tools/bin/skill-add search <задача или стек>`; перед установкой проверь каждый через `tools/bin/skill-add gate <каталог>`. Устанавливай только PASS без находок.
+7. Подготовь отчёт с ровно 5 разделами: архитектура; стек и зависимости; команды; границы; скиллы. Укажи источники и версии решений.
+8. Повторно проверь флаг и проект. Последняя строка отчёта должна быть `PASSPORT: PASS` либо `PASSPORT: FAIL: <блок>`.
+
+## Проверка разделов отчёта
+
+- Архитектура: структура, точки входа, границы и назначение модулей сверены с деревом.
+- Стек и зависимости: языки, фреймворки, версии, менеджер и lock-файл подтверждены источниками.
+- Команды: сборка, тесты, запуск и проверка типов сверены с конфигурацией.
+- Границы: `AGENTS.md` содержит 3–7 подтверждённых ограничений и не превышает 120 строк.
+- Скиллы: 2–3 кандидата имеют PASS от `skill-add gate`; для каждого указаны `sec=` и `sha=`, находки исключают установку.
+
+## Недостающий стек
+
+Сначала выполни `tools/bin/init-flag needs . --stack <имя> --why <причина>`.
+Затем найди открытый атом bd по этой потребности. Создавай новый атом только после подтверждения, что открытого нет.
+После подтверждения ID запиши его повторной командой `tools/bin/init-flag needs . --stack <имя> --why <причина> --bd <id>`.
+Если ответ bd неопределён, повтори поиск и не создавай второй атом. В отчёте укажи потребность и подтверждённый `bd_id`.
+
+## Запреты
+
+- Сначала ищи готовый пакет, шаблон или генератор; своё решение допустимо, только если готового нет или объём меньше 500 строк и 5 файлов.
+- Секреты ищи только через `tools/bin/cred-find <сервис>`; значения не читай и не печатай.
+- Не переписывай глобальные инструкции; следуй им и ссылайся на них.
+- При `0` не меняй файлы; при `11` доустанавливай только недостающие блоки; при invalid сохраняй флаг и сообщай `REASON`.
+drwxr-xr-x 2 root root 4096 Dec  2 21:31 /root/workspaces/tools/templates
+/root/workspaces/tools/templates/gitignore.baseline
+
+exec
+/bin/bash -lc "cat > /root/workspaces/tools/templates/project-init-passport.md <<'EOF'
+# Паспорт инициализации проекта
+
+| Поле | Значение |
+|---|---|
+| Проект | "'`<заполнить по репозиторию>` |
+| Путь | `<абсолютный путь проекта>` |
+| Дата | `<ГГГГ-ММ-ДД>` |
+| Стек | `<подтверждённые языки и платформы>` |
+| Версия контракта | `<значение из актуального контракта>` |
+| Автор | `<исполнитель и источник значения>` |
+| Флаг `.agent/init.json` | `<есть / отсутствует / исключён правилом init.off>` |
+
+## Архитектура доставки
+
+- Все агенты работают на сервере Linux.
+- Владелец работает с Windows 10 через терминал.
+- Сборка и тесты выполняются только на сервере.
+- Единственный канал доставки изменений — git-репозиторий.
+- Для передачи используются короткие ссылки `share` и `agent-download`.
+- Локальная сборка на машине владельца не требуется.
+- Артефакты для владельца: файл в репозитории и короткая ссылка.
+- Указать фактический путь к итоговому файлу: `<путь в репозитории>`.
+- Указать созданную короткую ссылку: `<share или agent-download>`.
+
+## Стек и команды
+
+Заполнить только командами, подтверждёнными файлами проекта и успешным запуском на сервере. Не придумывать отсутствующие команды; для неподтверждённого значения указать «не найдено» и источник проверки.
+
+| Язык | Менеджер | Тест | Запуск | Сборка |
+|---|---|---|---|---|
+| `<язык из файлов проекта>` | `<манифест/lock-файл и менеджер>` | `<команда из конфигурации>` | `<команда из конфигурации>` | `<команда из конфигурации или не предусмотрена>` |
+| `<добавить язык при наличии>` | `<подтверждённый менеджер>` | `<подтверждённая команда>` | `<подтверждённая команда>` | `<подтверждённая команда или не предусмотрена>` |
+
+Источники фактов: `<пути к манифестам, конфигурации и точкам входа>`.
+
+## Готовые решения
+
+Сначала выбрать готовый пакет, шаблон, генератор или сервис. ADOPT — принять без изменений; ADAPT — настроить под проект; BUILD — разрабатывать своё, только если готового решения нет либо решение укладывается в порог менее 500 строк и менее 5 файлов.
+
+| Задача | Выбранный пакет/сервис | Версия | Источник | Что изменено |
+|---|---|---|---|---|
+| `<задача из проекта>` | `<подтверждённое решение или не найдено>` | `<версия по lock-файлу/источнику>` | `<файл проекта или официальный источник>` | `<ADOPT / ADAPT / BUILD и фактические изменения>` |
+| `<следующая задача>` | `<подтверждённое решение>` | `<версия>` | `<источник>` | `<что изменено>` |
+
+При выборе BUILD указать проверенные готовые варианты и основание выбора своего решения.
+
+## Логирование
+
+Стандарт: [logging-and-observability.md](/root/workspaces/projects/docs/agent-rules/global/logging-and-observability.md). Зафиксировать профиль проекта и подтвердить реализацию по этому стандарту.
+
+| Обязательный пункт | Решение проекта / проверяемое место |
+|---|---|
+| Уровни: `debug`, `info`, `warn`, `error`, `fatal`; `debug` включается только явным `LOG_DEBUG=1` | `<конфигурация и поведение>` |
+| UTF-8 JSON Lines; поля `ts`, `level`, `event`, `app`, `version`, `build`, `pid`, `corr_id` | `<писатель и формат>` |
+| Точки записи: старт, начало/завершение операции, внешние вызовы, медленные операции, ошибки и падение процесса | `<события и места в коде>` |
+| Путь лога | `<stdout для сервера либо userData/logs/app.jsonl для desktop>` |
+| Ротация | `<кто выполняет и подтверждённые пределы; для сервера — ответственность среды>` |
+| Корреляция | `<создание/передача corr_id; trace_id и span_id при активном трейсинге>` |
+| Тесты логирования: `test_log_file_created_on_start`, `test_log_path_printed_on_start`, `test_log_level_filtered`, `test_secret_excluded_from_logs`, `test_log_write_failure_preserves_operation` | `<соответствующие тесты проекта либо явно указать отсутствующие>` |
+| Библиотека по стеку | `<Node.js: pino; Python: structlog; Go: slog; PHP: Monolog; Electron main: pino — сверить со стандартом и репозиторием>` |
+
+## Тесты проекта
+
+Команды указывать только после сверки с конфигурацией. Ожидаемые результаты должны быть наблюдаемыми; тест логов обязателен.
+
+| Сценарий | Команда | Ожидаемый результат |
+|---|---|---|
+| Основной набор тестов | `<подтверждённая команда>` | `<код 0 и фактический критерий>` |
+| Проверка сборки | `<подтверждённая команда>` | `<код 0 / артефакт, если сборка предусмотрена>` |
+| Проверка запуска | `<подтверждённая команда>` | `<успешный запуск или документированный ответ>` |
+| Проверка типов или статический анализ | `<если настроено в репозитории>` | `<код 0 и критерий>` |
+| Проверка логирования | `<команда теста логов из репозитория>` | `<валидный app.started, обязательные поля и отсутствие секретов>` |
+
+Добавить отдельные строки для критических сценариев проекта и сохранить фактический результат последнего прогона: `<дата, команда, вывод>`.
+
+## Правила агентов
+
+- Основные ограничения проекта: [AGENTS.md](../../AGENTS.md) — заполнить ссылку фактическим путём и подтвердить наличие файла.
+- Контракт агентов: [docs/agents/AGENT-CONTRACT.md](../../docs/agents/AGENT-CONTRACT.md) — подтвердить наличие и применимость.
+- Перед работой проверить гейты `delegation-gate` и `todo-gate` согласно действующим инструкциям проекта; записать фактические команды и результаты: `<команды и выводы>`.
+- Прямой push в `main` запрещён.
+- Для отсутствующей инструкции указать «не найдено»; не создавать ссылку на вымышленный файл.
+
+## Известные дефекты и грабли
+
+Заполнять по истории проекта, журналу изменений и подтверждённым сообщениям об ошибках. Если сведений нет, указать «не выявлены при просмотре `<источники>`», не выдумывать причины.
+
+| Симптом | Причина | Где смотреть |
+|---|---|---|
+| `<наблюдавшийся симптом>` | `<установленная причина либо неизвестно>` | `<путь, задача, лог или запись истории>` |
+| `<следующий подтверждённый симптом>` | `<причина>` | `<место проверки>` |
+
+## Состояние инициализации
+
+- Команда проверки: `tools/bin/init-flag check .`.
+- Вывод и код возврата: `<вставить фактический результат; STATE=missing, STATE=ready или иной вывод>`.
+- `contract`: `<значение из .agent/init.json либо отсутствует>`.
+- `contract_sha`: `<значение из .agent/init.json либо отсутствует>`.
+- Если стек не поддерживается, указать запись `.agent/needs.json`: `<подтверждённые stack, why и bd_id при наличии>`.
+- Не подменять фактический вывод ожидаемым; для отсутствующего флага указать `STATE=missing` только после запуска команды.
+
+## Чек-лист приёмки
+
+Для каждого пункта сохранить фактический вывод. Все команды должны соответствовать репозиторию; если команда ниже содержит заполнитель, перед запуском заменить его подтверждённой командой из конфигурации.
+
+- [ ] Флаг проверен: `tools/bin/init-flag check .` — ожидается фактический `STATE=ready` либо объяснённое состояние новой инициализации.
+- [ ] Контракт указан: `python -c '"'import json; print(json.load(open(\".agent/init.json\"))[\"contract\"])'"'` — ожидается совпадение с актуальной версией контракта.
+- [ ] Хеш контракта записан: `python -c '"'import json; print(json.load(open(\".agent/init.json\"))[\"contract_sha\"])'"'` — ожидается непустая строка, если поле присутствует в формате проекта.
+- [ ] Стек подтверждён: `<команда чтения обнаруженного манифеста>` — ожидается совпадение с таблицей паспорта.
+- [ ] Тесты запущены: `<подтверждённая команда тестов>` — ожидается код 0.
+- [ ] Сборка проверена: `<подтверждённая команда сборки либо документированное отсутствие сборки>` — ожидается успешный код либо «не предусмотрена».
+- [ ] Запуск проверен: `<подтверждённая команда запуска>` — ожидается штатный запуск по критерию проекта.
+- [ ] Логи имеют формат JSON Lines: `<команда проверки из проекта>` — ожидаются валидные записи с обязательными полями стандарта.
+- [ ] Тесты логирования выполнены: `<подтверждённая команда тестов логирования>` — ожидается успешная проверка 5 сценариев из раздела «Логирование».
+- [ ] Гейты проверены: `<команды delegation-gate и todo-gate из проекта>` — ожидаются успешные результаты согласно правилам проекта.
+
+## Как обновлять
+
+При смене версии контракта выполнить лёгкую доустановку только недостающих блоков по действующему скиллу и сохранить существующую конфигурацию. Проверить обновлённое состояние `tools/bin/init-flag check .` и зафиксировать результат.
+
+При смене стека создать новый паспорт с фактами нового стека. Старый паспорт сохраняется в git-истории; не заменять его так, чтобы потерять историю изменений.
+
+ШАБЛОН: заполнить перед коммитом
+EOF
+wc -l /root/workspaces/tools/templates/project-init-passport.md
+printf '"'## sections: '; grep -c '"'^## '"' /root/workspaces/tools/templates/project-init-passport.md
+printf 'agent-download: '; grep -c 'agent-download' /root/workspaces/tools/templates/project-init-passport.md
+printf 'codex-role: '; grep -c 'codex-role' /root/workspaces/tools/templates/project-init-passport.md
+" in /root/workspaces/projects
+ exited 2 in 82ms:
+/bin/bash: line 1: /root/workspaces/tools/templates/project-init-passport.md: Read-only file system
+wc: /root/workspaces/tools/templates/project-init-passport.md: No such file or directory
+## sections: grep: /root/workspaces/tools/templates/project-init-passport.md: No such file or directory
+agent-download: grep: /root/workspaces/tools/templates/project-init-passport.md: No such file or directory
+codex-role: grep: /root/workspaces/tools/templates/project-init-passport.md: No such file or directory
+
+codex
+**Вердикт: заблокировано.** Файл не создан: `/root/workspaces/tools/templates` недоступен для записи в текущей сессии. Запрошенные проверки `wc -l` и `grep` не выполнены, поскольку файла нет. Другие файлы не затронуты.
+
+Дальнейшие шаги:
+
+- Нужна сессия с правом записи в `/root/workspaces/tools/templates`.
+- После появления доступа создать шаблон и выполнить 4 заданные проверки.
+tokens used
+41,609
