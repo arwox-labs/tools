@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -u
+
+init_flag=/root/workspaces/tools/bin/init-flag
+template=/root/workspaces/tools/templates/project-init-passport.md
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+ok=0
+total=8
+
+pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
+fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
+check_state() {
+  local dir=$1 state=$2 expected_rc=$3 output rc
+  output=$("$init_flag" check "$dir" 2>&1); rc=$?
+  [[ "$output" == "STATE=$state" && $rc -eq $expected_rc ]]
+}
+passport() {
+  mkdir -p "$1/docs/passport" || return 1
+  cp "$template" "$1/docs/passport/init.md" || return 1
+  [[ $(grep -c '^## ' "$1/docs/passport/init.md") -eq 11 ]]
+}
+
+first="$tmp/first_entry_without_git"
+mkdir -p "$first"
+if [[ ! -e "$first/.git" ]] && check_state "$first" missing 10; then
+  if "$init_flag" write "$first" --contract 1 --stack node.js && check_state "$first" ready 0; then
+    if passport "$first" && check_state "$first" ready 0; then
+      pass first_entry_without_git
+    else fail first_entry_without_git 'паспорт или повторная проверка не прошли'; fi
+  else fail first_entry_without_git 'write или ready после write не прошли'; fi
+else fail first_entry_without_git 'пустой каталог не дал STATE=missing (10)'; fi
+
+fork="$tmp/fork_first_entry"
+if command -v git >/dev/null 2>&1; then
+  mkdir -p "$fork/source"
+  if git -C "$fork/source" init -q && printf '\357\273\277seed\n' > "$fork/source/seed.md" && git -C "$fork/source" add -f seed.md && git -C "$fork/source" -c core.hooksPath=/dev/null -c user.name=test -c user.email=test@example.invalid commit -qm seed && git clone -q --no-hardlinks "$fork/source" "$fork/clone"; then
+    if check_state "$fork/clone" missing 10; then pass fork_clone_starts_missing; else fail fork_clone_starts_missing 'ожидалось STATE=missing (10)'; fi
+    if "$init_flag" write "$fork/clone" --contract 1 --stack node.js && check_state "$fork/clone" ready 0; then pass fork_write_ready; else fail fork_write_ready 'ожидалось STATE=ready (0)'; fi
+    if passport "$fork/clone"; then pass fork_passport_created; else fail fork_passport_created 'паспорт не создан или число заголовков не равно 11'; fi
+    if [[ -f "$fork/clone/.agent/init.json" ]]; then
+      before=$(sha256sum "$fork/clone/.agent/init.json" | cut -d' ' -f1)
+      if "$init_flag" write "$fork/clone" --contract 1 --stack node.js; then
+        after=$(sha256sum "$fork/clone/.agent/init.json" | cut -d' ' -f1)
+        if [[ "$before" == "$after" ]]; then pass fork_repeat_write_hash; else fail fork_repeat_write_hash 'повторный write изменил хеш'; fi
+      else fail fork_repeat_write_hash 'повторный write завершился ошибкой'; fi
+    else fail fork_repeat_write_hash 'флаг инициализации отсутствует'; fi
+  else fail fork_first_entry 'не удалось создать репозиторий и клон'; fi
+else
+  printf 'skip no-git\n'
+  pass fork_first_entry
+fi
+
+repeat="$tmp/repeat_and_changed_manifest"
+mkdir -p "$repeat"
+if "$init_flag" write "$repeat" --contract 1 --stack node.js && check_state "$repeat" ready 0 && passport "$repeat"; then
+  if "$init_flag" write "$repeat" --contract 2 --stack node.js && check_state "$repeat" resync 11; then
+    pass changed_manifest_resync
+    before=$(sha256sum "$repeat/docs/passport/init.md" | cut -d' ' -f1)
+    if "$init_flag" write "$repeat" --contract 2 --stack node.js; then
+      after=$(sha256sum "$repeat/docs/passport/init.md" | cut -d' ' -f1)
+      if [[ "$before" == "$after" ]]; then pass repeat_passport_hash_preserved; else fail repeat_passport_hash_preserved 'повторная запись изменила паспорт'; fi
+      if check_state "$repeat" resync 11 && [[ "$before" == "$after" ]]; then pass resync_stable; else fail resync_stable 'ожидалось STATE=resync (11) после повторного write и неизменный хеш паспорта'; fi
+    else fail repeat_passport_hash_preserved 'повторный write завершился ошибкой'; fail resync_stable 'повторный write завершился ошибкой'; fi
+  else fail changed_manifest_resync 'изменённый контракт не дал resync (11)'; fail repeat_passport_hash_preserved 'предыдущая проверка не прошла'; fail resync_stable 'предыдущая проверка не прошла'; fi
+else fail changed_manifest_resync 'не удалось подготовить контракт 1 и паспорт'; fail repeat_passport_hash_preserved 'подготовка не прошла'; fail resync_stable 'подготовка не прошла'; fi
+
+printf 'project-init-test: %s/%s ok\n' "$ok" "$total"
+[[ $ok -eq $total ]]
