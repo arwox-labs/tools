@@ -48,6 +48,7 @@ sdk-agent/runs.jsonl
 /scripts/.compound-engineering/
 docs/codex-audit/**/*.err
 docs/codex-audit/**/.runner-*.sh
+docs/codex-audit/**/.runner-*.sh.sessions
 
 # машинные транскрипты ролей: воспроизводимы, в git не нужны (ложное срабатывание secret-gate 06.12)
 docs/codex-audit/**/*.transcript.jsonl
