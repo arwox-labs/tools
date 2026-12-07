@@ -8,10 +8,8 @@ export const MAX_CORRECTIONS = 5
 export const EMPTY_LIST = "GATE[session]: пустой todo-лист запрещён. Создай дорожную карту через todowrite — что делаю, что осталось, что уже сделано; каждый пункт SMART с проверяемым результатом."
 export const NEED_LIST = "GATE[session]: работа без todo-листа запрещена. Для этой сессии сначала создай СВОЙ todo-лист через todowrite (дорожная карта: что делаю, что осталось, что сделано), затем продолжай."
 
-// File-mutating tools require a list first. `shell` is deliberately excluded so
-// read-only subagents and codex delegation keep working; the claim-done guard
-// still covers the finishing step.
-const WORK_TOOLS = new Set(["edit", "write", "patch", "multiedit", "apply_patch", "str_replace_editor", "create", "delete_file", "rename"])
+// Work tools require a list first, including command execution and delegation.
+const WORK_TOOLS = new Set(["edit", "write", "patch", "multiedit", "apply_patch", "str_replace_editor", "create", "delete_file", "rename", "shell", "task"])
 const sessions = new Map()
 
 function stateOf(id) {
