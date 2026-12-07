@@ -140,8 +140,18 @@ test("gate: file edit before any list is blocked", () => {
   assert.throws(() => gateTool("g-block", "write", {}), (e) => e.message === NEED_LIST)
 })
 
-test("gate: shell stays open (delegation/read agents not bricked)", () => {
-  assert.doesNotThrow(() => gateTool("g-shell", "shell", { command: "ls" }))
+test("gate: shell denied without a list", () => {
+  assert.throws(
+    () => gateTool("g-shell-blocked", "shell", { command: "ls" }),
+    (error) => error.message.startsWith("GATE[session]:"),
+  )
+})
+
+test("gate: shell allowed with in_progress item", () => {
+  gateTool("g-shell-allowed", "todowrite", {
+    todos: [{ content: "run a check", status: "in_progress" }],
+  })
+  assert.doesNotThrow(() => gateTool("g-shell-allowed", "shell", { command: "ls" }))
 })
 
 test("gate: a non-empty list unlocks file edits for that session", () => {
