@@ -1,0 +1,114 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.171.0
+--------
+workdir: /root/workspaces/tools/docs/codex-audit/20261207
+model: gpt-6.2-astra
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a250e0-5c8b-7063-87f8-581bae3a75ed
+--------
+user
+# Atom: паспорт на единый блок, карточку поручения и разблокировку
+
+Проверь независимо, перезапустив команды сам, и запиши паспорт.
+
+Проверки (каждую запусти лично, вывод цитируй):
+1. `cd /root/workspaces/tools && bin/task-block-test | tail -1` — ожидается `RESULT: 7 passed, 0 failed`.
+2. `cd /root/workspaces/tools && bin/todo-gate-test | tail -1` — ожидается `todo-gate-test: 14/14 ok`.
+3. `cd /root/workspaces/tools/opencode-plugins/intake-card && node --test 2>&1 | grep -E 'ℹ (pass|fail)'` — ожидается `fail 0`.
+4. `ls -l /root/.config/opencode/plugins/intake-card` — симлинк существует.
+5. `grep -c 'task-block' /root/.config/opencode/AGENTS.md` — не менее 2.
+6. `cd /root/workspaces/tools && bin/task-block check --session test-none; echo rc=$?` — `UNBLOCK:` и `rc=1`.
+7. `for d in /root/workspaces/projects /root/workspaces/tools; do git -C $d status --porcelain | wc -l; git -C $d rev-list --left-right --count origin/main...HEAD; done` — все нули.
+
+Файл паспорта (единственный, который пишешь): /root/workspaces/projects/docs/passport/20261207-task-block-intake.md
+Последняя строка: `PASSPORT: PASS` если все 7 прошли, иначе `PASSPORT: FAIL: <причина>`.
+
+Запреты: ничего не править кроме паспорта; без git; без секретов.
+Провал: любая проверка не прошла или паспорт без последней строки PASSPORT.
+
+Открытые атомы Beads: /root/workspaces/tools/docs/codex-audit/20261207/bd-open.json (снимок, только чтение)
+
+Назначение: Независимо проверь результат по каждому критерию приёмки атома.
+Вход: Атом, итоговые изменения и фактические результаты проверок.
+Выход: Отчёт по критериям со свежими доказательствами, вердиктом PASS, FAIL или BLOCKED и последней строкой `PASSPORT: PASS` или `PASSPORT: FAIL: причина` — её копирует в паспорт лид.
+Границы: Не проверяй свою реализацию, не правь код, не коммить; сам файл паспорта не создаёшь (sandbox read-only), пишешь строку вердикта в свой артефакт.
+
+Книговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+
+Файлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.
+codex
+Запущу все 7 проверок лично и передам лиду текст паспорта с фактическим выводом и итоговой строкой.
+exec
+/bin/bash -lc 'set -o pipefail
+cd /root/workspaces/tools && bin/todo-gate-test | tail -1' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc "set -o pipefail
+cd /root/workspaces/tools/opencode-plugins/intake-card && node --test 2>&1 | grep -E 'ℹ (pass|fail)'" in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'set -o pipefail
+cd /root/workspaces/tools && bin/task-block-test | tail -1' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc "set -o pipefail
+grep -c 'task-block' /root/.config/opencode/AGENTS.md" in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'set -o pipefail
+ls -l /root/.config/opencode/plugins/intake-card' in /root/workspaces/tools/docs/codex-audit/20261207
+ succeeded in 137ms:
+lrwxrwxrwx 1 root root 51 Dec  7 17:16 /root/.config/opencode/plugins/intake-card -> /root/workspaces/tools/opencode-plugins/intake-card
+
+ succeeded in 142ms:
+2
+
+ succeeded in 290ms:
+ℹ pass 4
+ℹ fail 0
+
+ exited 1 in 549ms:
+todo-gate-test: 11/14 ok
+
+ succeeded in 699ms:
+RESULT: 7 passed, 0 failed
+
+exec
+/bin/bash -lc 'set -o pipefail
+cd /root/workspaces/tools && bin/task-block check --session test-none; echo rc=$?' in /root/workspaces/tools/docs/codex-audit/20261207
+exec
+/bin/bash -lc 'set -o pipefail
+for d in /root/workspaces/projects /root/workspaces/tools; do git -C $d status --porcelain | wc -l; git -C $d rev-list --left-right --count origin/main...HEAD; done' in /root/workspaces/tools/docs/codex-audit/20261207
+ succeeded in 59ms:
+UNBLOCK: task-block new --session test-none --goal "<goal>"
+rc=1
+
+ succeeded in 75ms:
+0
+0	0
+1
+0	0
+
+codex
+**Итог — FAIL.** Прошли 5 из 7 проверок. В проверке 2 прошли 11 из 14 тестов. В проверке 7 команда `git status --porcelain` вернула 1 строку для `/root/workspaces/tools`, ожидалось 0.
+
+| № | Критерий | Фактический вывод | Вердикт |
+|---|---|---|---|
+| 1 | Тесты `task-block` | `RESULT: 7 passed, 0 failed` | PASS |
+| 2 | Тесты `todo-gate` | `todo-gate-test: 11/14 ok` | FAIL |
+| 3 | Тесты `intake-card` | `ℹ pass 4`<br>`ℹ fail 0` | PASS |
+| 4 | Симлинк `intake-card` | `lrwxrwxrwx 1 root root 51 Dec  7 17:16 /root/.config/opencode/plugins/intake-card -> /root/workspaces/tools/opencode-plugins/intake-card` | PASS |
+| 5 | Не менее 2 строк с `task-block` в `AGENTS.md` | `2` | PASS |
+| 6 | Подсказка разблокировки и код возврата | `UNBLOCK: task-block new --session test-none --goal "<goal>"`<br>`rc=1` | PASS |
+| 7 | Чистые рабочие деревья и совпадение `HEAD` с `origin/main` | `projects` — `0`, затем `0	0`<br>`tools` — `1`, затем `0	0` | FAIL |
+
+**Дальнейшие шаги**
+
+- Лид переносит отчёт в `20261207-task-block-intake.md`. По условиям роли проверяющего файл паспорта не создан. Решение владельца не требуется.
+
+PASSPORT: FAIL: проверка 2 — todo-gate-test: 11/14 ok; проверка 7 — git status --porcelain в /root/workspaces/tools вернул 1 строку вместо 0.
+tokens used
+18,637
