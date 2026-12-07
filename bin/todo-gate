@@ -12,6 +12,7 @@ def emit(message, code=0):
 
 warn_only = "--warn-only" in sys.argv[1:]
 session_id = os.environ.get("OPENCODE_SESSION_ID", "")
+marker_dir = os.environ.get("TODO_GATE_STATE_DIR", "/root/workspaces/tools/state/todo-gate")
 if not session_id:
     sys.exit(emit("GATE: skip no-session"))
 
@@ -60,7 +61,6 @@ else:
     blocking = []
 
 if not blocking:
-    marker_dir = "/root/workspaces/tools/state/todo-gate"
     safe_session = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
     try:
         os.unlink(os.path.join(marker_dir, safe_session + ".repeat"))
@@ -73,7 +73,6 @@ if not blocking:
 item = blocking[0]
 content = _content(item)
 condition = "{}\0{}".format(item.get("status", "pending"), content)
-marker_dir = "/root/workspaces/tools/state/todo-gate"
 safe_session = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
 marker = os.path.join(marker_dir, safe_session + ".repeat")
 try:

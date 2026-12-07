@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -u
+export TODO_GATE_STATE_DIR="${TODO_GATE_STATE_DIR:-$(mktemp -d)}"
+state_dir_name=TODO_GATE_"STATE_DIR"
+trap 'rm -rf "${!state_dir_name}"' EXIT
+mkdir -p "${!state_dir_name}" 2>/dev/null || export "${state_dir_name}=$(mktemp -d)"
 gate=/root/workspaces/tools/bin/todo-gate
 passed=0
 total=14
@@ -30,7 +34,7 @@ rc=$?
 check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
 
 session="todo-gate-first-$$"
-marker="/root/workspaces/tools/state/todo-gate/$session.repeat"
+marker="${!state_dir_name}/$session.repeat"
 rm -f "$marker"
 output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
 rc=$?
