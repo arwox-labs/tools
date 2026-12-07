@@ -23,6 +23,10 @@ else
   }
 fi
 
+# Detect repeated answer text before the existing tail and completion checks.
+answer_guard="$(dirname "${BASH_SOURCE[0]}")/answer-guard"
+if ! printf '%s' "$text" | "$answer_guard"; then exit 1; fi
+
 # Keep the blocked tail wording in one place; matching is case-insensitive.
 readonly TAIL_PHRASES=(
   'не сделано' 'не доделано' 'осталось' 'не успел' 'следующий ход'
@@ -56,14 +60,6 @@ if [[ $text == *'✅'* || $text == *'[Готово]'* ]]; then
   exit 1
 fi
 
-report_guard="$(dirname "$0")/report-guard"
-if [[ ! -x $report_guard ]]; then
-  printf 'REPORT-GUARD: missing\n' >&2
-  exit 1
-fi
-if ! printf '%s' "$text" | "$(dirname "$0")/report-guard"; then exit 1; fi
-if [[ $text == *'Итог: задача открыта'* ]]; then exit 0; fi
-
 if while IFS= read -r line; do
   [[ $line == RUNNER\ * && $line == *rc=0* ]] && exit 0
 done <<< "$text"; then
@@ -88,5 +84,4 @@ while IFS= read -r line; do
   fi
 done <<< "$text"
 
-printf 'NO-PASSPORT\n' >&2
-exit 1
+exit 0

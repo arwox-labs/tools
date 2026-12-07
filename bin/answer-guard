@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Reject consecutive repeated prose lines and repeated short phrases."""
+import re
+import sys
+
+
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+INLINE = re.compile(r"(`+)(.*?)\1")
+LIST = re.compile(r"^(?:[-+*]|\d+[.)])\s+")
+WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def fail(message):
+    print(f"ANSWER-GUARD: {message}", file=sys.stderr)
+    return 1
+
+
+def strip_inline(line):
+    # Keep unmatched code markers as prose. Only paired equal-length spans hide text.
+    segments = []
+    position = 0
+    for match in INLINE.finditer(line):
+        segments.append(line[position:match.start()])
+        position = match.end()
+    segments.append(line[position:])
+    visible = INLINE.sub("", line)
+    return visible, segments
+
+
+def is_path(line):
+    return (line.startswith("/") or re.search(r"[^/\s]+/[^/\s]+", line)) and not any(ch.isspace() for ch in line)
+
+
+def detect(text):
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    line_count = 0
+    previous = None
+    in_fence = None
+    prose_segments = []
+
+    for raw in text.split("\n"):
+        fence = FENCE.match(raw)
+        if in_fence:
+            if (fence and fence.group(1)[0] == in_fence[0]
+                    and len(fence.group(1)) >= len(in_fence)
+                    and not fence.group(2).strip(" \t")):
+                in_fence = None
+            previous = None
+            continue
+        if fence and (fence.group(1)[0] == "~" or "`" not in fence.group(2)):
+            in_fence = fence.group(1)
+            previous = None
+            continue
+
+        visible, segments = strip_inline(raw)
+        normalized = re.sub(r"\s+", " ", visible.strip())
+        normalized = LIST.sub("", normalized, count=1).strip()
+        folded = normalized.casefold()
+        if not folded or is_path(normalized):
+            line_count = 0
+            previous = None
+        elif folded == previous:
+            line_count += 1
+            if line_count >= 8:
+                return "repeat-line count=8"
+        else:
+            previous = folded
+            line_count = 1
+
+        # A blank or a path splits phrase runs; ordinary newlines separate words.
+        if not normalized or is_path(normalized):
+            prose_segments.append(None)
+            continue
+        # Unmatched backtick markers remain visible; paired spans split prose.
+        parts = []
+        cursor = 0
+        for match in INLINE.finditer(raw):
+            parts.append(raw[cursor:match.start()])
+            cursor = match.end()
+        parts.append(raw[cursor:])
+        for index, part in enumerate(parts):
+            if index:
+                prose_segments.append(None)
+            words = [word.casefold() for word in WORD.findall(LIST.sub("", part, count=1))]
+            if words:
+                prose_segments.append(words)
+
+    # Join adjacent line token lists; None entries mark hard boundaries.
+    runs = []
+    current = []
+    for item in prose_segments:
+        if item is None:
+            if current:
+                runs.append(current)
+                current = []
+        else:
+            current.extend(item)
+    if current:
+        runs.append(current)
+
+    best = None
+    absolute_offset = 0
+    for run in runs:
+        for n in range(2, 9):
+            width = 8 * n
+            for start in range(0, len(run) - width + 1):
+                phrase = run[start:start + n]
+                if all(run[start + offset * n:start + (offset + 1) * n] == phrase for offset in range(1, 8)):
+                    candidate = (n, absolute_offset + start)
+                    if best is None or candidate < best:
+                        best = candidate
+        absolute_offset += len(run) + 1
+    if best:
+        return f"repeat-ngram n={best[0]} count=8"
+    return None
+
+
+def main():
+    if len(sys.argv) != 1:
+        print("usage: answer-guard", file=sys.stderr)
+        return 2
+    try:
+        data = sys.stdin.buffer.read().decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        print(f"ANSWER-GUARD: input error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        repeated = detect(data)
+    except Exception as exc:
+        print(f"ANSWER-GUARD: processing error: {exc}", file=sys.stderr)
+        return 2
+    return fail(repeated) if repeated else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -u
 
+if [[ $# -ne 0 ]]; then
+    if [[ $# -eq 2 && $1 == --emit-open && $2 =~ ^[1-9][0-9]*$ ]]; then
+        count=$2
+        printf '## Сводка\n\n## Блок 1. Что сделано\n'
+        for ((i=0; i<count; i++)); do printf '%s\n' '- Факт — результат'; done
+        printf '\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n1. Шаг 1\n\nИтог: задача открыта\n'
+        exit 0
+    fi
+    printf 'usage: report-guard-test [--emit-open N]\n' >&2
+    exit 2
+fi
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 guard="$(dirname "$0")/report-guard"
@@ -45,5 +57,41 @@ check 'open with empty block 3' 1 $'## Сводка\n\n## Блок 1. Что с�
 check 'line after final' 1 "$closed"$'\n2. Обновить пакет'
 check 'plain discussion' 0 'Живой текст без маркеров.'
 
-printf 'report-guard-test: %s/%s ok\n' "$passed" "$total"
-[[ $passed -eq $total ]]
+if [[ $passed -ne $total ]]; then exit 1; fi
+
+answer_test="$(dirname "$0")/answer-guard-test"
+total=$((total + 1))
+if "$answer_test" >"$tmp/out" 2>"$tmp/err"; then passed=$((passed + 1)); else printf 'FAIL answer-guard-test\n'; fi
+
+report_check() {
+    name=$1
+    input=$2
+    expected=$3
+    total=$((total + 1))
+    printf '%s' "$input" | "$guard" >"$tmp/out" 2>"$tmp/err"
+    rc=$?
+    if [[ $rc -eq $expected && ! -s $tmp/out ]]; then passed=$((passed + 1)); else printf 'FAIL %s\n' "$name"; fi
+}
+repeat_phrase=$(python3 -c 'print("раз два " * 8, end="")')
+report_check 'report repeat before marker early exit' "$repeat_phrase" 1
+report_check 'generated open report' "$("$0" --emit-open 1)" 0
+
+tail_guard="$(dirname "$0")/tail-guard"
+repeat_lines=$(python3 -c 'print("Статус.\n" * 8, end="")')
+tail_check() {
+    name=$1
+    input=$2
+    total=$((total + 1))
+    printf '%s' "$input" | "$tail_guard" - >"$tmp/out" 2>"$tmp/err"
+    rc=$?
+    if [[ $rc -eq 1 && ! -s $tmp/out && $(cat "$tmp/err") == 'ANSWER-GUARD: repeat-line count=8' ]]; then
+        passed=$((passed + 1))
+    else
+        printf 'FAIL %s\n' "$name"
+    fi
+}
+tail_check 'tail detects phrase list before phrase checks' "$repeat_lines"$'\nне сделано'
+tail_check 'tail detects repeats before runner exit' $'RUNNER test rc=0\n'"$repeat_lines"
+
+if [[ $passed -ne $total ]]; then exit 1; fi
+printf 'PASS %s/%s\n' "$passed" "$total"
