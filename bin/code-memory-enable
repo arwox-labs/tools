@@ -190,10 +190,15 @@ if [ "$path" = "$CME_PROJECTS_ROOT" ] && [ "$untrack" -eq 0 ]; then
   exit 0
 fi
 
-if [ "$(dirname "$path")" != "$CME_PROJECTS_ROOT" ] && [ "$(dirname "$path")" != "$CME_CLIENTS_ROOT" ] && [ "$path" != "$CME_TOOLS_ROOT" ]; then
-  echo "skip: $path"
-  exit 2
-fi
+case "$path" in
+  "$CME_CLIENTS_ROOT"/*) : ;;  # nested client projects (clients/<client>/<repo>) are tracked too
+  *)
+    if [ "$(dirname "$path")" != "$CME_PROJECTS_ROOT" ] && [ "$(dirname "$path")" != "$CME_CLIENTS_ROOT" ] && [ "$path" != "$CME_TOOLS_ROOT" ]; then
+      echo "skip: $path"
+      exit 2
+    fi
+    ;;
+esac
 if [ -f "$CME_DENY" ] && grep -xq "$base" "$CME_DENY"; then
   echo "skip: denied"
   exit 2
