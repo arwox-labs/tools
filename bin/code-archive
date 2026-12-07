@@ -49,6 +49,7 @@ CA_GITLAB_BASE="${CA_GITLAB_BASE:-https://gitlab.com/arwox24-group}"
 CA_REPOS_DIR="${CA_REPOS_DIR:-/home/gitmirror/repos}"
 CA_LOG="${CA_LOG:-/root/workspaces/system/services/gitmirror/code-archive.log}"
 CA_STATE_DIR="${CA_STATE_DIR:-/home/gitmirror/state}"
+CA_PUSH_HOOKS_DIR="${CA_PUSH_HOOKS_DIR:-/home/gitmirror/push-hooks}"
 CA_NOTIFY_ENV="${CA_NOTIFY_ENV:-/root/workspaces/secrets/services/pm2-notify.env}"
 mask(){ sed -E 's#(ghp_|gho_|github_pat_|glpat-|oauth2:)[^@ ]*#***#g'; }
 reason(){
@@ -474,7 +475,7 @@ run_gl_push(){
   local repo="$1" blocked; shift
   push_attempt=$((push_attempt+1))
   push_rc=0
-  timeout 1800 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$repo" push --porcelain "$gl_dest" "$@" \
+  timeout 1800 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 --git-dir="$repo" -c core.hooksPath="$CA_PUSH_HOOKS_DIR" push --porcelain "$gl_dest" "$@" \
     > "$push_tmp/stdout" 2> "$push_tmp/stderr" || push_rc=$?
   (( push_rc != 0 )) || return 0
   push_log_failure || printf '%s: cannot append failed push to %s\n' "$name" "${CA_LOG}.push" >&2
@@ -690,7 +691,7 @@ process_one(){
   journal_local
   exec {lockfd}>&-
 }
-mkdir -p "$CA_REPOS_DIR" "$(dirname "$CA_LOG")" "$CA_STATE_DIR"
+mkdir -p "$CA_REPOS_DIR" "$(dirname "$CA_LOG")" "$CA_STATE_DIR" "$CA_PUSH_HOOKS_DIR"
 if [[ "${1:-}" == "--changed" || "${1:-}" == "--protect-all" ]]; then
   exec {passfd}>"${CA_STATE_DIR}/pass.lock"
   if ! flock -n "$passfd"; then
