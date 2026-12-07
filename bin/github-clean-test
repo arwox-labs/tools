@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -u
+
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+tmp_root=$(mktemp -d /tmp/opencode/github-clean-test.XXXXXX) || exit 1
+trap 'rm -rf -- "$tmp_root"' EXIT
+work=$tmp_root/work
+mkdir -p "$work"
+remote=$tmp_root/remote.git
+repo=$work/repo
+mkdir -p "$tmp_root/empty-hooks"
+git init --bare "$remote" >/dev/null
+git init -b main "$repo" >/dev/null
+git -C "$repo" config user.name test
+git -C "$repo" config user.email test@example.invalid
+git -C "$repo" config core.hooksPath "$tmp_root/empty-hooks"
+git -C "$repo" remote add origin "$remote"
+printf '\357\273\277initial\n' > "$repo/tracked.txt"
+git -C "$repo" add tracked.txt
+git -C "$repo" commit -m initial >/dev/null
+git -C "$repo" push -u origin main >/dev/null 2>&1
+
+checks=0
+passed=0
+check() {
+  name=$1
+  shift
+  ((checks+=1))
+  if "$@"; then
+    ((passed+=1)); printf 'ok: %s\n' "$name"
+  else
+    printf 'not ok: %s\n' "$name"
+  fi
+}
+has_result() { grep -q '^RESULT: repos=' "$1"; }
+
+"$script_dir/github-clean" --root "$work" > "$tmp_root/clean.out"
+check 'clean repo skip' grep -q "repo=$repo status=clean" "$tmp_root/clean.out"
+check 'clean RESULT line' has_result "$tmp_root/clean.out"
+
+printf '\357\273\277untracked payload\n' > "$repo/new.txt"
+"$script_dir/github-clean" --root "$work" > "$tmp_root/dirty.out"
+branch="claude/wip-snapshot-$(date -u +%Y%m%d)"
+check 'dirty commit exists' git -C "$repo" log -1 --format=%s "$branch"
+check 'remote has snapshot branch' git --git-dir="$remote" show-ref --verify --quiet "refs/heads/$branch"
+check 'dirty repo is clean after sweep' test -z "$(git -C "$repo" status --porcelain)"
+check 'dirty RESULT line' has_result "$tmp_root/dirty.out"
+
+printf '\357\273\277dry run payload\n' > "$repo/dry.txt"
+before_head=$(git -C "$repo" rev-parse HEAD)
+"$script_dir/github-clean" --root "$work" --dry-run > "$tmp_root/dry.out" || true
+after_head=$(git -C "$repo" rev-parse HEAD)
+check 'dry-run leaves head unchanged' test "$before_head" = "$after_head"
+check 'dry-run leaves file untracked' test -n "$(git -C "$repo" status --porcelain)"
+check 'dry-run prints RESULT' has_result "$tmp_root/dry.out"
+
+no_remote=$work/no-remote
+git init -b main "$no_remote" >/dev/null
+git -C "$no_remote" config user.name test
+git -C "$no_remote" config user.email test@example.invalid
+git -C "$no_remote" config core.hooksPath "$tmp_root/empty-hooks"
+printf '\357\273\277dirty\n' > "$no_remote/file.txt"
+"$script_dir/github-clean" --root "$work" > "$tmp_root/no-remote.out" || true
+check 'no-remote skip' grep -q "repo=$no_remote status=skip reason=no-remote" "$tmp_root/no-remote.out"
+
+printf '%s: %d/%d ok\n' github-clean-test "$passed" "$checks"
+((passed == checks))

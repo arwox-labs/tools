@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -u
+
+root=/root/workspaces
+dry_run=0
+agent=claude
+while (($#)); do
+  case "$1" in
+    --root)
+      (($# >= 2)) || { printf 'error: --root requires a directory\n' >&2; exit 2; }
+      root=$2; shift 2 ;;
+    --dry-run) dry_run=1; shift ;;
+    --agent)
+      (($# >= 2)) || { printf 'error: --agent requires a name\n' >&2; exit 2; }
+      agent=$2; shift 2 ;;
+    *) printf 'error: unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ ! -d $root ]]; then
+  printf 'error: root is not a directory: %s\n' "$root" >&2
+  printf 'RESULT: repos=0 dirty=0 committed=0 pushed=0 fail=1\n'
+  exit 1
+fi
+
+repos=0
+dirty=0
+committed=0
+pushed=0
+fail=0
+utc_stamp=$(date -u +%Y%m%dT%H%M%SZ)
+branch="${agent}/wip-snapshot-$(date -u +%Y%m%d)"
+
+while IFS= read -r -d '' repo; do
+  rel=${repo#"$root"/}
+  case "/$rel/" in
+    */secrets/*|*/node_modules/*|*/*-wt-*/*) continue ;;
+  esac
+  base=${repo##*/}
+  [[ $base == *.git ]] && continue
+  [[ -d $repo/.git || -f $repo/.git ]] || continue
+
+  ((repos+=1))
+  if ! status=$(git -C "$repo" status --porcelain 2>/dev/null); then
+    printf 'repo=%s status=skip reason=git-error\n' "$repo"
+    ((fail+=1)); continue
+  fi
+  if [[ -z $status ]]; then
+    printf 'repo=%s status=clean\n' "$repo"
+    continue
+  fi
+  ((dirty+=1))
+  if ((dry_run)); then
+    printf 'repo=%s status=dirty dry-run=yes\n' "$repo"
+    continue
+  fi
+  index_lock=$(git -C "$repo" rev-parse --git-path index.lock 2>/dev/null || true)
+  if [[ -n $index_lock && -e $index_lock ]]; then
+    printf 'repo=%s status=skip reason=locked\n' "$repo"
+    ((fail+=1)); continue
+  fi
+  remote=$(git -C "$repo" remote 2>/dev/null | head -n 1)
+  if [[ -z $remote ]]; then
+    printf 'repo=%s status=skip reason=no-remote\n' "$repo"
+    ((fail+=1)); continue
+  fi
+
+  if ! git -C "$repo" add -A; then
+    printf 'repo=%s status=skip reason=add-failed\n' "$repo"
+    ((fail+=1)); continue
+  fi
+  if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+    if ! git -C "$repo" switch "$branch" >/dev/null 2>&1; then
+      printf 'repo=%s status=skip reason=switch-failed\n' "$repo"
+      ((fail+=1)); continue
+    fi
+  else
+    if ! git -C "$repo" switch -c "$branch" >/dev/null 2>&1; then
+      printf 'repo=%s status=skip reason=switch-failed\n' "$repo"
+      ((fail+=1)); continue
+    fi
+  fi
+  if ! git -C "$repo" diff --cached --quiet; then
+    if ! git -C "$repo" commit -m "chore(wip): snapshot $utc_stamp" >/dev/null; then
+      printf 'repo=%s status=skip reason=commit-failed\n' "$repo"
+      ((fail+=1)); continue
+    fi
+  else
+    printf 'repo=%s status=skip reason=nothing-to-commit\n' "$repo"
+    ((fail+=1)); continue
+  fi
+  ((committed+=1))
+  if git -C "$repo" push -u "$remote" HEAD >/dev/null 2>&1; then
+    ((pushed+=1))
+    printf 'repo=%s status=committed pushed=yes\n' "$repo"
+  else
+    printf 'repo=%s status=committed pushed=no\n' "$repo"
+    ((fail+=1))
+  fi
+done < <(find "$root" -mindepth 1 -maxdepth 4 -type d -print0 2>/dev/null)
+
+printf 'RESULT: repos=%d dirty=%d committed=%d pushed=%d fail=%d\n' "$repos" "$dirty" "$committed" "$pushed" "$fail"
+if ((fail == 0)) && { ((dry_run)) || ((dirty == committed && committed == pushed)); }; then
+  exit 0
+fi
+exit 1
