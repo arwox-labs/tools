@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -u
+
+if [[ $# -eq 2 && $1 == check ]]; then
+  mode=check
+  file=$2
+elif [[ $# -eq 2 && $1 == --stats ]]; then
+  mode=stats
+  file=$2
+else
+  printf 'CLAIM-GUARD: usage error\n' >&2
+  exit 2
+fi
+
+exec python3 - "$mode" "$file" <<'PY'
+import re
+import sys
+
+mode, path = sys.argv[1:]
+terms = re.compile(r'порог|ориентир|не более|не менее|максимум|минимум|лимит|\b(?:threshold|max|min|budget)\b', re.I)
+number = re.compile(r'\d')
+source = re.compile(r'SRC:\s*(?:[^\s:]+:\d+|https?://\S+|\S+)', re.I)
+
+try:
+    with open(path, 'r', encoding='utf-8') as stream:
+        lines = stream.read().splitlines()
+except (OSError, UnicodeError):
+    print('CLAIM-GUARD: input error', file=sys.stderr)
+    sys.exit(2)
+
+checked = []
+in_code = False
+for index, line in enumerate(lines):
+    if re.match(r'^\s*```', line):
+        in_code = not in_code
+        continue
+    if in_code or line.lstrip().startswith('#'):
+        continue
+    if number.search(line) and terms.search(line):
+        checked.append(index)
+
+sourced = 0
+violations = []
+for index in checked:
+    end = min(index + 3, len(lines))
+    if any(source.search(lines[pos]) for pos in range(index, end)):
+        sourced += 1
+    else:
+        violations.append(index)
+
+if mode == 'stats':
+    print(f'numbers={len(checked)} sourced={sourced}')
+    sys.exit(0)
+
+if violations:
+    for index in violations:
+        print(f'CLAIM-GUARD: unchecked-number {index + 1}: {lines[index]}')
+    sys.exit(1)
+print('CLAIM-GUARD: ok')
+sys.exit(0)
+PY
