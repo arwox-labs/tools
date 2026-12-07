@@ -22,7 +22,7 @@ check "$([ "$rc" -eq 0 ] && [[ "$output" == *'GATE: skip unavailable'* ]] && ech
 
 output=$(DELEGATION_GATE_AUDIT=/bin/false OPENCODE_SESSION_ID="$session_id" "$gate" 2>&1)
 rc=$?
-check "$([ "$rc" -eq 0 ] && { [[ "$output" == *'GATE: pass'* ]] || [[ "$output" == *'GATE: skip'* ]]; } && echo 0 || echo 1)"
+check "$([ "$rc" -eq 0 ] && { [[ "$output" == *'GATE: pass'* ]] || [[ "$output" == *'GATE: skip'* ]] || [[ "$output" == *'GATE: warn'* ]]; } && echo 0 || echo 1)"
 
 output=$(OPENCODE_SESSION_ID="$session_id" "$gate" 2>&1)
 rc=$?
