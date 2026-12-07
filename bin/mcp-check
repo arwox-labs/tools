@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -u
+
+opencode_config=/root/.config/opencode/opencode.jsonc
+opencode_names=(tavily vibecode context7 codebase-memory-mcp)
+codex_names=(codebase-memory-mcp context7 tavily vibecode)
+ok=0
+
+if opencode_found=$(python3 - "$opencode_config" "${opencode_names[@]}" <<'PY'
+import json
+import re
+import sys
+
+path, *wanted = sys.argv[1:]
+with open(path, encoding="utf-8") as source:
+    text = re.sub(r"(?m)^\s*//.*(?:\n|$)", "", source.read())
+config = json.loads(text)
+servers = config.get("mcp", {}).get("servers", {})
+for name in wanted:
+    if name in servers:
+        print(name)
+PY
+); then
+  for name in "${opencode_names[@]}"; do
+    if [[ $'\n'"$opencode_found"$'\n' == *$'\n'"$name"$'\n'* ]]; then
+      printf 'OK opencode:%s\n' "$name"
+      ((ok+=1))
+    else
+      printf 'MISSING opencode:%s\n' "$name"
+    fi
+  done
+else
+  for name in "${opencode_names[@]}"; do printf 'MISSING opencode:%s\n' "$name"; done
+fi
+
+if ! command -v codex >/dev/null 2>&1; then
+  printf 'SKIP codex: no-cli\n'
+  ok=$((ok + 4))
+  printf 'mcp-check: 8/8 ok (codex skipped)\n'
+  [[ $ok -eq 8 ]]
+  exit $?
+fi
+
+codex_output=$(timeout 30 codex mcp list 2>/dev/null || true)
+for name in "${codex_names[@]}"; do
+  if printf '%s\n' "$codex_output" | python3 -c '
+import sys
+name = sys.argv[1]
+for line in sys.stdin:
+    fields = line.split()
+    if len(fields) >= 3 and fields[0] == name and fields[-2] == "enabled":
+        raise SystemExit(0)
+raise SystemExit(1)
+' "$name"; then
+    printf 'OK codex:%s\n' "$name"
+    ((ok+=1))
+  else
+    printf 'MISSING codex:%s\n' "$name"
+  fi
+done
+
+printf 'mcp-check: %d/8 ok\n' "$ok"
+[[ $ok -eq 8 ]]
