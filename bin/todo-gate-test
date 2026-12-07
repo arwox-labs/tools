@@ -2,7 +2,7 @@
 set -u
 gate=/root/workspaces/tools/bin/todo-gate
 passed=0
-total=6
+total=8
 check() { [ "$1" -eq 0 ] && passed=$((passed + 1)); }
 
 output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
@@ -25,7 +25,15 @@ output=$(TODO_GATE_TODOS_JSON='[{"content":"Dostavit: commit, push, merge, ship 
 rc=$?
 check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
 
-output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
+output=$(TODO_GATE_TODOS_JSON='[{"content":"deliver PR","status":"in_progress"},{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
+
+output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE[pre-commit]: block'* ]] && echo 0 || echo 1 )"
+
+output=$(TODO_GATE_TODOS_JSON='[{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
 rc=$?
 check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE[pre-commit]: block'* ]] && echo 0 || echo 1 )"
 

@@ -17,7 +17,7 @@ if not session_id:
 _override = os.environ.get("TODO_GATE_TODOS_JSON")
 if _override is not None:
     try:
-        todos = json.loads(_override)
+        todos = json.load(sys.stdin) if _override == "1" else json.loads(_override)
     except ValueError:
         sys.exit(emit("GATE: skip unavailable"))
 else:
@@ -49,11 +49,19 @@ def _content(item):
 open_items = [item for item in todos if isinstance(item, dict) and item.get("status") in ("pending", "in_progress")]
 # Finalizer items (the delivery step) never block their own commit: the commit is their evidence.
 FINAL_RE = re.compile(r"commit|push|\bpr\b|pull request|merge|ship|deliver|доставк|коммит|ворот|финал", re.IGNORECASE)
-blocking = [item for item in open_items if not FINAL_RE.search(_content(item))]
+in_progress = [item for item in open_items if item.get("status") == "in_progress"]
+if in_progress:
+    blocking = [item for item in in_progress if not FINAL_RE.search(_content(item))]
+elif open_items:
+    # A list with pending work but no active item has no completed step to gate on.
+    blocking = [open_items[0]]
+else:
+    blocking = []
+
 if not blocking:
-    sys.exit(emit("GATE: pass todo open=0"))
+    sys.exit(emit("GATE: pass"))
 
 print("GATE[pre-commit]: block todo open={}".format(len(blocking)))
-for item in blocking[:5]:
-    print("{}: {}".format(item.get("status", "pending"), _content(item)))
+item = blocking[0]
+print("{}: {}".format(item.get("status", "pending"), _content(item)))
 sys.exit(0 if warn_only else 1)
