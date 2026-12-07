@@ -5,8 +5,8 @@ export const LAW = "TODO-GATE [owner 07.12, HARD, every agent, every session]: t
 export const CORRECTION = "Your reply claims completion while the todo list still has open items: <list>. Either finish them now and update todowrite, or state honestly which are open using exactly one line 'Контрольная точка: <owner action>' per item that truly needs the owner. Do not end with a partial status."
 export const MAX_CORRECTIONS = 5
 
-export const EMPTY_LIST = "TODO-GATE: пустой todo-лист запрещён. Создай дорожную карту через todowrite — что делаю, что осталось, что уже сделано; каждый пункт SMART с проверяемым результатом."
-export const NEED_LIST = "TODO-GATE: работа без todo-листа запрещена. Для этой сессии сначала создай СВОЙ todo-лист через todowrite (дорожная карта: что делаю, что осталось, что сделано), затем продолжай."
+export const EMPTY_LIST = "GATE[session]: пустой todo-лист запрещён. Создай дорожную карту через todowrite — что делаю, что осталось, что уже сделано; каждый пункт SMART с проверяемым результатом."
+export const NEED_LIST = "GATE[session]: работа без todo-листа запрещена. Для этой сессии сначала создай СВОЙ todo-лист через todowrite (дорожная карта: что делаю, что осталось, что сделано), затем продолжай."
 
 // File-mutating tools require a list first. `shell` is deliberately excluded so
 // read-only subagents and codex delegation keep working; the claim-done guard
