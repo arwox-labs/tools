@@ -31,6 +31,7 @@ repos=0
 dirty=0
 committed=0
 pushed=0
+fallback=0
 fail=0
 utc_stamp=$(date -u +%Y%m%dT%H%M%SZ)
 branch="${agent}/wip-snapshot-$(date -u +%Y%m%d)"
@@ -73,16 +74,25 @@ while IFS= read -r -d '' repo; do
     printf 'repo=%s status=skip reason=add-failed\n' "$repo"
     ((fail+=1)); continue
   fi
-  if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
-    if ! git -C "$repo" switch "$branch" >/dev/null 2>&1; then
-      printf 'repo=%s status=skip reason=switch-failed\n' "$repo"
+  if ! git -C "$repo" switch -c "$branch" >/dev/null 2>&1; then
+    current_branch=$(git -C "$repo" branch --show-current 2>/dev/null || true)
+    commit_output=$(git -C "$repo" commit -m "chore(wip): snapshot $utc_stamp @ $current_branch" 2>&1)
+    commit_rc=$?
+    if ((commit_rc != 0)); then
+      gate_line=$(printf '%s\n' "$commit_output" | sed -n '/^GATE\[/p; /^GATE:/p' | head -n 1)
+      [[ -n $gate_line ]] || gate_line=$(printf '%s\n' "$commit_output" | tail -n 1)
+      printf 'repo=%s status=skip reason=commit-blocked detail=%s\n' "$repo" "$gate_line"
       ((fail+=1)); continue
     fi
-  else
-    if ! git -C "$repo" switch -c "$branch" >/dev/null 2>&1; then
-      printf 'repo=%s status=skip reason=switch-failed\n' "$repo"
-      ((fail+=1)); continue
+    ((committed+=1)); ((fallback+=1))
+    if git -C "$repo" push -u origin "$current_branch" >/dev/null 2>&1; then
+      ((pushed+=1))
+      printf 'repo=%s status=committed pushed=yes reason=committed-on-current-branch\n' "$repo"
+    else
+      printf 'repo=%s status=committed pushed=no reason=committed-on-current-branch\n' "$repo"
+      ((fail+=1))
     fi
+    continue
   fi
   if ! git -C "$repo" diff --cached --quiet; then
     commit_output=$(git -C "$repo" commit -m "chore(wip): snapshot $utc_stamp" 2>&1)
@@ -107,7 +117,7 @@ while IFS= read -r -d '' repo; do
   fi
 done < <(find "$root" -mindepth 1 -maxdepth 4 -type d -print0 2>/dev/null)
 
-printf 'RESULT: repos=%d dirty=%d committed=%d pushed=%d fail=%d\n' "$repos" "$dirty" "$committed" "$pushed" "$fail"
+printf 'RESULT: repos=%d dirty=%d committed=%d pushed=%d fail=%d fallback=%d\n' "$repos" "$dirty" "$committed" "$pushed" "$fail" "$fallback"
 if ((fail == 0)) && { ((dry_run)) || ((dirty == committed && committed == pushed)); }; then
   exit 0
 fi
