@@ -78,5 +78,28 @@ printf '\357\273\277dirty\n' > "$no_remote/file.txt"
 "$script_dir/github-clean" --root "$work" > "$tmp_root/no-remote.out" || true
 check 'no-remote skip' grep -q "repo=$no_remote status=skip reason=no-remote" "$tmp_root/no-remote.out"
 
+fallback_repo=$work/fallback
+fallback_remote=$tmp_root/fallback-remote.git
+git init --bare "$fallback_remote" >/dev/null
+git init -b main "$fallback_repo" >/dev/null
+git -C "$fallback_repo" config user.name test
+git -C "$fallback_repo" config user.email test@example.invalid
+git -C "$fallback_repo" config core.hooksPath "$tmp_root/empty-hooks"
+git -C "$fallback_repo" remote add origin "$fallback_remote"
+printf 'initial\n' > "$fallback_repo/tracked.txt"
+git -C "$fallback_repo" add tracked.txt
+git -C "$fallback_repo" commit -m initial >/dev/null
+git -C "$fallback_repo" push -u origin main >/dev/null 2>&1
+git -C "$fallback_repo" switch -c wip-test >/dev/null
+fallback_branch="claude/wip-snapshot-$(date -u +%Y%m%d)"
+git -C "$fallback_repo" branch "$fallback_branch"
+printf 'fallback payload\n' > "$fallback_repo/fallback.txt"
+"$script_dir/github-clean" --root "$work" > "$tmp_root/fallback.out" || true
+check 'fallback commit is on current branch' grep -Eq '^chore\(wip\): snapshot [0-9]{8}T[0-9]{6}Z @ wip-test$' <(git -C "$fallback_repo" log -1 --format=%s wip-test)
+check 'fallback leaves current branch selected' test "$(git -C "$fallback_repo" branch --show-current)" = wip-test
+check 'fallback report reason' grep -q "repo=$fallback_repo status=committed pushed=yes reason=committed-on-current-branch" "$tmp_root/fallback.out"
+check 'fallback counter is one' grep -q ' fallback=1$' "$tmp_root/fallback.out"
+check 'fallback commit pushed to origin current branch' git --git-dir="$fallback_remote" show-ref --verify --quiet refs/heads/wip-test
+
 printf '%s: %d/%d ok\n' github-clean-test "$passed" "$checks"
 ((passed == checks))
