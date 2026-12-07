@@ -74,7 +74,7 @@ api_call() {
   if [[ $method == GET ]]; then
     response=$(curl -sS -m 30 -w $'\n%{http_code}' "${auth_header[@]}" "$url") || { API_STATUS=000; API_BODY='curl transport error'; return 1; }
   else
-    response=$(printf '%s' "$data" | curl -sS -m 90 -w $'\n%{http_code}' -X "$method" \
+    response=$(printf '%s' "$data" | curl -sS -m 600 -w $'\n%{http_code}' -X "$method" \
       "${auth_header[@]}" -H 'Content-Type: application/json' --data-binary @- "$url") || { API_STATUS=000; API_BODY='curl transport error'; return 1; }
   fi
   API_STATUS=${response##*$'\n'}
@@ -89,9 +89,9 @@ fi
 npm_token=$(jq -er '.token' <<<"$API_BODY") || fail 'NPM authentication response has no token'
 unset auth_payload API_BODY npm_pass
 
-create_payload=$(jq -cn --arg domain "$domain" --arg email "$NPM_EMAIL" \
-  --arg credentials "dns_timeweb_api_token = $timeweb_token" \
-  '{provider:"letsencrypt",domain_names:[$domain],meta:{letsencrypt_email:$email,letsencrypt_agree:true,dns_challenge:true,dns_provider:"certbot-dns-timeweb",dns_provider_credentials:$credentials,propagation_seconds:300},nice_name:$domain}')
+create_payload=$(jq -cn --arg domain "$domain" \
+  --arg credentials "dns_timeweb_api_key = $timeweb_token" \
+  '{provider:"letsencrypt",domain_names:[$domain],meta:{dns_challenge:true,dns_provider:"timeweb",dns_provider_credentials:$credentials,propagation_seconds:300},nice_name:$domain}')
 unset timeweb_token
 if ! api_call POST "$api/nginx/certificates" "$create_payload"; then
   status=$API_STATUS
