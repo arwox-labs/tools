@@ -7,6 +7,7 @@ export const MAX_CORRECTIONS = 5
 
 export const EMPTY_LIST = "GATE[session]: пустой todo-лист запрещён. Создай дорожную карту через todowrite — что делаю, что осталось, что уже сделано; каждый пункт SMART с проверяемым результатом."
 export const NEED_LIST = "GATE[session]: работа без todo-листа запрещена. Для этой сессии сначала создай СВОЙ todo-лист через todowrite (дорожная карта: что делаю, что осталось, что сделано), затем продолжай."
+export const NO_ACTIVE_TODO = "GATE[session]: нет активной задачи — отметь текущий пункт in_progress (дорожная карта)"
 
 // Work tools require a list first, including command execution and delegation.
 const WORK_TOOLS = new Set(["edit", "write", "patch", "multiedit", "apply_patch", "str_replace_editor", "create", "delete_file", "rename", "shell", "task"])
@@ -31,7 +32,10 @@ export function gateTool(sessionID, tool, args) {
     s.armed = false
     return
   }
-  if (s.armed && WORK_TOOLS.has(tool)) throw new Error(NEED_LIST)
+  if (WORK_TOOLS.has(tool)) {
+    if (s.armed || s.todos.length === 0) throw new Error(NEED_LIST)
+    if (!s.todos.some((todo) => todo.status === "in_progress")) throw new Error(NO_ACTIVE_TODO)
+  }
 }
 
 export async function setup(ctx) {
@@ -52,7 +56,7 @@ export async function setup(ctx) {
           const args = output?.args ?? input?.args ?? input?.input
           gateTool(id, tool, args)
         } catch (error) {
-          if (error && (error.message === EMPTY_LIST || error.message === NEED_LIST)) throw error
+          if (error && (error.message === EMPTY_LIST || error.message === NEED_LIST || error.message === NO_ACTIVE_TODO)) throw error
           // Internal errors leave the call untouched.
         }
       })

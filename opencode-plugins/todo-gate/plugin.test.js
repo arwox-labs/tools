@@ -155,7 +155,7 @@ test("gate: shell allowed with in_progress item", () => {
 })
 
 test("gate: a non-empty list unlocks file edits for that session", () => {
-  assert.doesNotThrow(() => gateTool("g-ok", "todowrite", { todos: [{ content: "do x", status: "pending" }] }))
+  assert.doesNotThrow(() => gateTool("g-ok", "todowrite", { todos: [{ content: "do x", status: "in_progress" }] }))
   assert.doesNotThrow(() => gateTool("g-ok", "edit", { filePath: "x" }))
 })
 
