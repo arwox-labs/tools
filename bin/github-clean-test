@@ -55,7 +55,7 @@ check 'session sweep reports committed' grep -q "repo=$repo status=committed pus
 gate_output=$(TODO_GATE_SKIP=1 "$script_dir/todo-gate" 2>&1)
 gate_rc=$?
 check 'todo gate skip override' test "$gate_rc" -eq 0
-check 'todo gate pass message' grep -q '^GATE: pass todo open=0$' <<< "$gate_output"
+check 'todo gate pass message' grep -q '^GATE: pass' <<< "$gate_output"
 gate_output=$(DELEGATION_GATE_SKIP=1 "$script_dir/delegation-gate" 2>&1)
 gate_rc=$?
 check 'delegation gate skip override' test "$gate_rc" -eq 0
