@@ -37,10 +37,18 @@ test("AC1: openTodos returns [] without any todowrite part", () => {
   assert.deepEqual(openTodos([]), [])
 })
 
-test("AC1: openTodos reads the LAST todowrite part, not an earlier one", () => {
+test("AC1: an item stays open until explicitly completed or cancelled", () => {
   const messages = [
     assistant([todoPart([{ content: "stale", status: "in_progress" }])]),
     assistant([todoPart([{ content: "fresh", status: "completed" }])]),
+  ]
+  assert.deepEqual(openTodos(messages), [{ content: "stale", status: "in_progress" }])
+})
+
+test("AC1: an explicitly completed item is closed", () => {
+  const messages = [
+    assistant([todoPart([{ content: "stale", status: "in_progress" }])]),
+    assistant([todoPart([{ content: "stale", status: "completed" }])]),
   ]
   assert.deepEqual(openTodos(messages), [])
 })
