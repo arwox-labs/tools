@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -u
+
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+guard="$script_dir/claim-guard"
+tmpdir=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmpdir"' EXIT
+passed=0
+failed=0
+
+check() {
+  local name=$1 expected_rc=$2 expected_text=$3
+  shift 3
+  "$@" >"$tmpdir/out" 2>&1
+  local actual_rc=$?
+  if [[ $actual_rc -eq $expected_rc ]] && grep -Fq -- "$expected_text" "$tmpdir/out"; then
+    passed=$((passed + 1))
+  else
+    printf 'FAIL: %s (rc=%s, output=%s)\n' "$name" "$actual_rc" "$(cat "$tmpdir/out")"
+    failed=$((failed + 1))
+  fi
+}
+
+printf 'порог 1500 строк\n' > "$tmpdir/unchecked.md"
+check 'unchecked rule' 1 'unchecked-number' "$guard" check "$tmpdir/unchecked.md"
+printf 'порог 1500 строк\nSRC: file:12\n' > "$tmpdir/file-src.md"
+check 'file provenance' 0 'CLAIM-GUARD: ok' "$guard" check "$tmpdir/file-src.md"
+printf 'лимит 20\nSRC: https://example.com/spec\n' > "$tmpdir/url-src.md"
+check 'url provenance' 0 'CLAIM-GUARD: ok' "$guard" check "$tmpdir/url-src.md"
+printf 'Есть 2 файла в каталоге.\n' > "$tmpdir/plain-number.md"
+check 'ordinary number' 0 'CLAIM-GUARD: ok' "$guard" check "$tmpdir/plain-number.md"
+printf '```text\nпорог 1500 строк\n```\n' > "$tmpdir/code.md"
+check 'code block ignored' 0 'CLAIM-GUARD: ok' "$guard" check "$tmpdir/code.md"
+check 'invalid arguments' 2 'usage error' "$guard" check
+printf 'порог 10\nSRC: command: wc -l file\n' > "$tmpdir/command-src.md"
+check 'command provenance' 0 'CLAIM-GUARD: ok' "$guard" check "$tmpdir/command-src.md"
+printf 'порог 10\nSRC: file:1\n' > "$tmpdir/stats.md"
+check 'stats mode' 0 'numbers=1 sourced=1' "$guard" --stats "$tmpdir/stats.md"
+if [[ $failed -eq 0 ]]; then
+  printf 'все пройдены: %s\n' "$passed"
+  exit 0
+fi
+printf 'провалено: %s из %s\n' "$failed" "$((passed + failed))"
+exit 1
