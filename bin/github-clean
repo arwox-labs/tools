@@ -17,6 +17,10 @@ while (($#)); do
   esac
 done
 
+# The snapshot's hooks must not inspect the caller's session-scoped gates.
+unset OPENCODE_SESSION_ID OPENCODE_SESSION_ID_PARENT GIT_AUTOPUSH_OFF
+export TODO_GATE_SKIP=1 DELEGATION_GATE_SKIP=1
+
 if [[ ! -d $root ]]; then
   printf 'error: root is not a directory: %s\n' "$root" >&2
   printf 'RESULT: repos=0 dirty=0 committed=0 pushed=0 fail=1\n'
@@ -81,8 +85,12 @@ while IFS= read -r -d '' repo; do
     fi
   fi
   if ! git -C "$repo" diff --cached --quiet; then
-    if ! git -C "$repo" commit -m "chore(wip): snapshot $utc_stamp" >/dev/null; then
-      printf 'repo=%s status=skip reason=commit-failed\n' "$repo"
+    commit_output=$(git -C "$repo" commit -m "chore(wip): snapshot $utc_stamp" 2>&1)
+    commit_rc=$?
+    if ((commit_rc != 0)); then
+      gate_line=$(printf '%s\n' "$commit_output" | sed -n '/^GATE\[/p; /^GATE:/p' | head -n 1)
+      [[ -n $gate_line ]] || gate_line=$(printf '%s\n' "$commit_output" | tail -n 1)
+      printf 'repo=%s status=skip reason=commit-blocked detail=%s\n' "$repo" "$gate_line"
       ((fail+=1)); continue
     fi
   else

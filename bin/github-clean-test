@@ -46,6 +46,21 @@ check 'remote has snapshot branch' git --git-dir="$remote" show-ref --verify --q
 check 'dirty repo is clean after sweep' test -z "$(git -C "$repo" status --porcelain)"
 check 'dirty RESULT line' has_result "$tmp_root/dirty.out"
 
+printf '\357\273\277session-scoped todo payload\n' > "$repo/session.txt"
+OPENCODE_SESSION_ID=fake TODO_GATE_TODOS_JSON='[{"status":"in_progress"}]' \
+  "$script_dir/github-clean" --root "$work" > "$tmp_root/session.out"
+check 'session todo does not block snapshot commit' git -C "$repo" log -1 --format=%s "$branch"
+check 'session sweep reports committed' grep -q "repo=$repo status=committed pushed=yes" "$tmp_root/session.out"
+
+gate_output=$(TODO_GATE_SKIP=1 "$script_dir/todo-gate" 2>&1)
+gate_rc=$?
+check 'todo gate skip override' test "$gate_rc" -eq 0
+check 'todo gate pass message' grep -q '^GATE: pass todo open=0$' <<< "$gate_output"
+gate_output=$(DELEGATION_GATE_SKIP=1 "$script_dir/delegation-gate" 2>&1)
+gate_rc=$?
+check 'delegation gate skip override' test "$gate_rc" -eq 0
+check 'delegation gate pass message' grep -q '^GATE: pass$' <<< "$gate_output"
+
 printf '\357\273\277dry run payload\n' > "$repo/dry.txt"
 before_head=$(git -C "$repo" rev-parse HEAD)
 "$script_dir/github-clean" --root "$work" --dry-run > "$tmp_root/dry.out" || true
