@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+DOMAIN=logs.b244.ru
+NPM_API=${NPM_API:-${NPM_BASE:-http://127.0.0.1:81}}
+NPM_ENV=/root/workspaces/secrets/system/services/npm.env
+TW_ENV=/root/workspaces/secrets/system/infra/timeweb/.env
+API=https://api.timeweb.cloud/api/v1
+
+usage() { printf 'usage: logs-endpoint [check|up] [--dry-run]\n' >&2; exit 2; }
+mode=check dry=false
+while (($#)); do
+  case "$1" in
+    check|up) [[ $mode == check && $1 == up ]] && mode=up || { [[ $1 == check && $mode == check ]] || usage; } ;;
+    --dry-run) [[ $dry == false ]] || usage; dry=true ;;
+    *) usage ;;
+  esac
+  shift
+done
+
+load_npm() {
+  [[ -r $NPM_ENV ]] || return 3
+  set -a; . "$NPM_ENV" >/dev/null 2>&1; set +a
+  NPM_API=${NPM_API:-${NPM_BASE:-http://127.0.0.1:81}}
+  [[ -n ${NPM_EMAIL:-} && -n ${NPM_PASS:-} ]] || return 4
+}
+
+npm_token() {
+  local response status body
+  load_npm || return $?
+  response=$(curl -sS -m 15 -w $'\n%{http_code}' -X POST "$NPM_API/api/tokens" \
+    -H 'Content-Type: application/json' --data "$(jq -cn --arg i "$NPM_EMAIL" --arg s "$NPM_PASS" '{identity:$i,secret:$s}')" 2>/dev/null) || return 5
+  status=${response##*$'\n'}; body=${response%$'\n'*}
+  [[ $status =~ ^2[0-9][0-9]$ ]] || { NPM_STATUS=$status; return 6; }
+  jq -er '.token' <<<"$body" 2>/dev/null || { NPM_STATUS=$status; return 7; }
+}
+
+npm_hosts() {
+  local token=$1 result
+  result=$(curl -sS -m 20 -w $'\n%{http_code}' "$NPM_API/api/nginx/proxy-hosts" \
+    -H "Authorization: Bearer $token" 2>/dev/null) || { NPM_STATUS=000; return 1; }
+  NPM_STATUS=${result##*$'\n'}
+  [[ $NPM_STATUS =~ ^2[0-9][0-9]$ ]] || return 1
+  printf '%s' "${result%$'\n'*}"
+}
+
+check_all() {
+  local ok=0 fail=0 tcp_body https token hosts
+  if getent hosts "$DOMAIN" >/dev/null 2>&1; then printf 'DNS A: ok\n'; ((ok+=1)); else printf 'DNS A: fail\n'; ((fail+=1)); fi
+  tcp_body=$(curl -s -m 5 http://127.0.0.1:8790/health 2>/dev/null); local tcp_rc=$?
+  if [[ $tcp_rc == 0 && -n $tcp_body ]]; then printf 'TCP 8790: ok\n'; ((ok+=1)); else printf 'TCP 8790: fail\n'; ((fail+=1)); fi
+  https=$(curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result}' "https://$DOMAIN/health" 2>/dev/null); local https_rc=$?
+  if [[ $https_rc == 0 && $https == '200 0' ]]; then printf 'HTTPS: ok\n'; ((ok+=1)); else printf 'HTTPS: fail\n'; ((fail+=1)); fi
+  token=$(npm_token 2>/dev/null) || token=
+  if [[ -n $token ]] && hosts=$(npm_hosts "$token" 2>/dev/null) && jq -e --arg d "$DOMAIN" 'any(.[]; (.domain_names // []) | index($d))' <<<"$hosts" >/dev/null 2>&1; then
+    printf 'NPM proxy host: ok\n'; ((ok+=1))
+  else printf 'NPM proxy host: fail\n'; ((fail+=1)); fi
+  printf 'RESULT: ok=%d fail=%d\n' "$ok" "$fail"
+  [[ $ok == 4 ]]
+}
+
+find_timeweb_token() {
+  [[ -r $TW_ENV ]] || return 3
+  set -a; . "$TW_ENV" >/dev/null 2>&1; set +a
+  local name
+  for name in TIMEWEB_TOKEN TIMEWEB_API_TOKEN TIMEWEB_AI_TOKEN TIMEWEB_AI; do
+    if [[ -n ${!name:-} ]]; then TW_TOKEN=${!name}; return 0; fi
+  done
+  return 4
+}
+
+tw_request() {
+  local method=$1 url=$2 data=${3-} response
+  if [[ $method == GET ]]; then
+    response=$(curl -sS -m 30 -w $'\n%{http_code}' -H "Authorization: Bearer $TW_TOKEN" "$url" 2>/dev/null) || { TW_STATUS=000; return 1; }
+  else
+    response=$(curl -sS -m 30 -w $'\n%{http_code}' -X "$method" -H "Authorization: Bearer $TW_TOKEN" \
+      -H 'Content-Type: application/json' --data-binary "$data" "$url" 2>/dev/null) || { TW_STATUS=000; return 1; }
+  fi
+  TW_STATUS=${response##*$'\n'}; TW_BODY=${response%$'\n'*}
+  [[ $TW_STATUS =~ ^2[0-9][0-9]$ ]]
+}
+
+up() {
+  local ok=0 fail=0 token hosts host_id host_cert rc ip records record_body exists env_rc
+  printf 'PLAN: check current endpoint\nPLAN: ensure TimeWeb A record logs -> server IP\nPLAN: ensure NPM proxy host %s -> host.docker.internal:8790\nPLAN: issue certificate and verify endpoint\n' "$DOMAIN"
+  if [[ $dry == true ]]; then printf 'RESULT: ok=0 fail=0\n'; return 0; fi
+
+  find_timeweb_token; env_rc=$?
+  if ((env_rc != 0)); then
+    if ((env_rc == 3)); then printf 'FAIL env path=%s\n' "$TW_ENV"; else printf 'FAIL dns reason=no-token\n'; fi
+    ((fail+=1))
+  else
+    ip=$(curl -sS -m 15 https://api.ipify.org 2>/dev/null || true)
+    if [[ -z $ip ]]; then printf 'FAIL dns reason=server-ip http=000\n'; ((fail+=1))
+    elif ! tw_request GET "$API/domains/b244.ru/dns-records"; then printf 'FAIL dns reason=request http=%s\n' "$TW_STATUS"; ((fail+=1))
+    else
+      records=$TW_BODY
+      exists=$(jq -r 'any(.. | objects; .type == "A" and (.subdomain == "logs" or .name == "logs" or .name == "logs.b244.ru" or .data.subdomain == "logs" or .data.subdomain == "logs.b244.ru"))' <<<"$records" 2>/dev/null || printf false)
+      if [[ $exists == true ]]; then printf 'OK dns\n'; ((ok+=1))
+      else
+        record_body=$(jq -cn --arg ip "$ip" '{type:"A",subdomain:"logs",value:$ip,ttl:600}')
+        if tw_request POST "$API/domains/b244.ru/dns-records" "$record_body"; then printf 'OK dns\n'; ((ok+=1)); else printf 'FAIL dns reason=create http=%s\n' "$TW_STATUS"; ((fail+=1)); fi
+      fi
+    fi
+  fi
+
+  token=$(npm_token 2>/dev/null); rc=$?
+  if ((rc != 0)); then
+    case $rc in
+      3) printf 'FAIL env path=%s\n' "$NPM_ENV" ;;
+      4) printf 'FAIL npm reason=missing-credentials http=000\n' ;;
+      6|7) printf 'FAIL npm reason=auth http=%s\n' "${NPM_STATUS:-000}" ;;
+      *) printf 'FAIL npm reason=auth http=000\n' ;;
+    esac
+    ((fail+=1)); token=
+  elif hosts=$(npm_hosts "$token" 2>/dev/null); then
+    host_id=$(jq -r --arg d "$DOMAIN" '[.[] | select((.domain_names // []) | index($d))][0].id // empty' <<<"$hosts")
+    host_cert=$(jq -r --arg d "$DOMAIN" '[.[] | select((.domain_names // []) | index($d))][0].certificate_id // 0' <<<"$hosts")
+    if [[ -z $host_id ]]; then
+      local body response status
+      body='{"domain_names":["logs.b244.ru"],"forward_scheme":"http","forward_host":"host.docker.internal","forward_port":8790,"ssl_forced":true,"block_exploits":true,"allow_websocket_upgrade":false}'
+      response=$(curl -sS -m 30 -w $'\n%{http_code}' -X POST "$NPM_API/api/nginx/proxy-hosts" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "$body" 2>/dev/null) || response=$'\n000'
+      status=${response##*$'\n'}; host_id=$(jq -r '.id // empty' <<<"${response%$'\n'*}" 2>/dev/null)
+      if [[ ! $status =~ ^2[0-9][0-9]$ || -z $host_id ]]; then printf 'FAIL npm reason=proxy-host http=%s\n' "$status"; ((fail+=1)); else printf 'OK npm-proxy\n'; ((ok+=1)); fi
+    else printf 'OK npm-proxy\n'; ((ok+=1)); fi
+  else printf 'FAIL npm reason=list http=%s\n' "${NPM_STATUS:-000}"; ((fail+=1)); fi
+
+  if [[ -n ${token:-} && -n ${host_id:-} ]]; then
+    if [[ ${host_cert:-0} == 0 || ${host_cert:-0} == null ]]; then
+      if /root/workspaces/tools/bin/npm-issue-cert "$DOMAIN" --host "$host_id" >/dev/null 2>&1; then printf 'OK certificate\n'; ((ok+=1)); else printf 'FAIL certificate reason=issue-failed http=000\n'; ((fail+=1)); fi
+    else printf 'OK certificate\n'; ((ok+=1)); fi
+  else printf 'FAIL certificate reason=proxy-host-unavailable http=000\n'; ((fail+=1)); fi
+
+  if check_all >/dev/null 2>&1; then printf 'OK endpoint\n'; ((ok+=1)); else printf 'FAIL endpoint reason=verification http=000\n'; ((fail+=1)); fi
+  printf 'RESULT: ok=%d fail=%d\n' "$ok" "$fail"
+  ((fail == 0))
+}
+
+if [[ $mode == up ]]; then up; else check_all; [[ $? == 0 ]] || exit 2; fi
