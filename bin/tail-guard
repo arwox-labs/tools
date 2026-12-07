@@ -75,6 +75,11 @@ if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
   usage
   exit 0
 fi
+allow_raw=0
+if [[ ${1-} == --allow-raw ]]; then
+  allow_raw=1
+  shift
+fi
 if [[ $# -ne 1 || $1 == --corpus ]]; then
   usage
   exit 2
@@ -87,6 +92,48 @@ else
     printf 'tail-guard: %s: cannot read input\n' "${1##*/}" >&2
     exit 2
   }
+fi
+
+# Reject raw dumps in ordinary answer text. This runs before other text checks.
+if (( ! allow_raw )); then
+  raw_reason=$(python3 -c '
+import re, sys
+text = sys.stdin.read()
+blocks = 0
+long_block = False
+in_block = False
+body_lines = 0
+log_run = 0
+for line in text.splitlines():
+    if re.match(r"^(timestamp=|\[?[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]|\s*at [A-Za-z_$])", line):
+        log_run += 1
+        if log_run >= 2:
+            print("log lines")
+            raise SystemExit
+    else:
+        log_run = 0
+    if "```" in line:
+        if in_block:
+            long_block |= body_lines > 12
+            in_block = False
+        else:
+            blocks += 1
+            in_block = True
+            body_lines = 0
+        continue
+    if in_block:
+        body_lines += 1
+if in_block:
+    long_block |= body_lines > 12
+if long_block:
+    print("long block")
+elif blocks > 3:
+    print("too many blocks")
+' <<< "$text")
+  if [[ -n $raw_reason ]]; then
+    printf 'RAW-GUARD: dump %s\n' "$raw_reason"
+    exit 1
+  fi
 fi
 
 # Detect repeated answer text before the existing tail and completion checks.
