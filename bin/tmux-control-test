@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -u
+
+if ! command -v tmux >/dev/null 2>&1; then
+  echo "tmux-control-test: skip no-tmux"
+  exit 0
+fi
+
+config=/root/.config/opencode/opencode.jsonc
+allow=$(grep -cF '"resource": "tmux *", "effect": "allow"' "$config" 2>/dev/null || true)
+if [[ "$allow" != 1 ]]; then
+  echo "FAIL allow rule count=$allow"
+  exit 1
+fi
+
+deny=$(grep -cF '"resource": "tmux kill-server*", "effect": "deny"' "$config" 2>/dev/null || true)
+if [[ "$deny" != 1 ]]; then
+  echo "FAIL kill-server deny rule count=$deny"
+  exit 1
+fi
+
+session=tmuxctl-test
+created=0
+cleanup() {
+  if [[ "$created" == 1 ]]; then
+    tmux kill-session -t "$session" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+if ! tmux new-session -d -s "$session" -c /tmp; then
+  echo "FAIL create test session"
+  exit 1
+fi
+created=1
+
+if ! tmux new-window -t "$session" -n probe1; then
+  echo "FAIL create probe1 window"
+  exit 1
+fi
+
+windows=$(tmux list-windows -t "$session" -F '#{window_name}') || {
+  echo "FAIL list test windows"
+  exit 1
+}
+if ! printf '%s\n' "$windows" | grep -Fxq probe1; then
+  echo "FAIL probe1 window missing"
+  exit 1
+fi
+
+if ! tmux kill-session -t "$session"; then
+  echo "FAIL remove test session"
+  exit 1
+fi
+created=0
+trap - EXIT
+
+echo "tmux-control-test: 4/4 ok"
