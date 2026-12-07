@@ -2,7 +2,7 @@
 set -u
 gate=/root/workspaces/tools/bin/todo-gate
 passed=0
-total=8
+total=14
 check() { [ "$1" -eq 0 ] && passed=$((passed + 1)); }
 
 output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
@@ -29,11 +29,25 @@ output=$(TODO_GATE_TODOS_JSON='[{"content":"deliver PR","status":"in_progress"},
 rc=$?
 check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
 
-output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
+session="todo-gate-first-$$"
+marker="/root/workspaces/tools/state/todo-gate/$session.repeat"
+rm -f "$marker"
+output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
 rc=$?
 check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE[pre-commit]: block'* ]] && echo 0 || echo 1 )"
+check "$( [[ "$output" == *'UNBLOCK: todowrite -> set "write the export module" to in_progress OR mark it completed'* ]] && echo 0 || echo 1 )"
+check "$( [ -f "$marker" ] && echo 0 || echo 1 )"
+output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE[pre-commit]: warn repeat'* ]] && echo 0 || echo 1 )"
+output=$(TODO_GATE_TODOS_JSON='[{"content":"deliver commit","status":"in_progress"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
+check "$( [ ! -e "$marker" ] && echo 0 || echo 1 )"
+rm -f "$marker"
+check "$( [ ! -e "$marker" ] && echo 0 || echo 1 )"
 
-output=$(TODO_GATE_TODOS_JSON='[{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
+output=$(TODO_GATE_TODOS_JSON='[{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=todo-gate-pending-$$ "$gate" 2>&1)
 rc=$?
 check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE[pre-commit]: block'* ]] && echo 0 || echo 1 )"
 

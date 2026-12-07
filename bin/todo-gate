@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import sys
+import hashlib
 
 def emit(message, code=0):
     print(message)
@@ -59,9 +60,38 @@ else:
     blocking = []
 
 if not blocking:
+    marker_dir = "/root/workspaces/tools/state/todo-gate"
+    safe_session = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
+    try:
+        os.unlink(os.path.join(marker_dir, safe_session + ".repeat"))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
     sys.exit(emit("GATE: pass"))
 
-print("GATE[pre-commit]: block todo open={}".format(len(blocking)))
 item = blocking[0]
-print("{}: {}".format(item.get("status", "pending"), _content(item)))
+content = _content(item)
+condition = "{}\0{}".format(item.get("status", "pending"), content)
+marker_dir = "/root/workspaces/tools/state/todo-gate"
+safe_session = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
+marker = os.path.join(marker_dir, safe_session + ".repeat")
+try:
+    with open(marker, "r", encoding="utf-8") as handle:
+        previous = handle.read()
+except OSError:
+    previous = ""
+if previous == hashlib.sha256(condition.encode("utf-8")).hexdigest():
+    sys.exit(emit("GATE[pre-commit]: warn repeat"))
+
+print("GATE[pre-commit]: block todo open={}".format(len(blocking)))
+print("{}: {}".format(item.get("status", "pending"), content))
+print('UNBLOCK: todowrite -> set "{}" to in_progress OR mark it completed'.format(content))
+if not warn_only:
+    try:
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write(hashlib.sha256(condition.encode("utf-8")).hexdigest())
+    except OSError:
+        pass
 sys.exit(0 if warn_only else 1)
