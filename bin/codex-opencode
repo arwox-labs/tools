@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s <atom-file> --project <dir> [--readonly]\n' "${0##*/}" >&2
+    exit 2
+}
+
+[[ $# -ge 3 && $# -le 4 ]] || usage
+[[ -n $1 && $2 == --project && -n $3 ]] || usage
+atom_file=$1
+project=$3
+shift 3
+readonly_mode=false
+if [[ $# == 1 && $1 == --readonly ]]; then
+    readonly_mode=true
+elif [[ $# != 0 ]]; then
+    usage
+fi
+[[ -f $atom_file && -d $project ]] || usage
+
+prompt=$(cat -- "$atom_file")
+sandbox=workspace-write
+args=(exec --ignore-user-config --skip-git-repo-check -C "$project" --add-dir "$project" -m gpt-6-luna -c model_reasoning_effort=medium -c approval_policy=never -c sandbox_workspace_write.network_access=true)
+if [[ $readonly_mode == true ]]; then
+    sandbox=read-only
+else
+    args+=(-c "sandbox_workspace_write.writable_roots=[\"$project\",\"$project/.agent-work\",\"/root/workspaces/projects/.beads\",\"/root/workspaces/tools/.beads\",\"/root/workspaces/tools/docs\",\"/root/workspaces/tools/state\",\"/root/.local/share/opencode/log\"]")
+fi
+args+=(-s "$sandbox" "$prompt")
+
+rc=0
+timeout 900 codex "${args[@]}" || rc=$?
+printf 'RUNNER profile=opencode model=gpt-6-luna sandbox=%s rc=%s atom=%s\n' "$sandbox" "$rc" "$atom_file"
+exit "$rc"
