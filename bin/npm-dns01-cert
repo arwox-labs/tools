@@ -91,7 +91,7 @@ unset auth_payload API_BODY npm_pass
 
 create_payload=$(jq -cn --arg domain "$domain" --arg email "$NPM_EMAIL" \
   --arg credentials "dns_timeweb_api_token = $timeweb_token" \
-  '{provider:"letsencrypt",domain_names:[$domain],meta:{letsencrypt_email:$email,letsencrypt_agree:true,dns_challenge:true,dns_provider:"certbot-dns-timeweb",dns_provider_credentials:$credentials,propagation_seconds:60},nice_name:$domain}')
+  '{provider:"letsencrypt",domain_names:[$domain],meta:{letsencrypt_email:$email,letsencrypt_agree:true,dns_challenge:true,dns_provider:"certbot-dns-timeweb",dns_provider_credentials:$credentials,propagation_seconds:300},nice_name:$domain}')
 unset timeweb_token
 if ! api_call POST "$api/nginx/certificates" "$create_payload"; then
   status=$API_STATUS
