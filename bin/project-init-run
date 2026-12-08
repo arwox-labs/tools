@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+set -u
+
+usage='usage: project-init-run [--dry-run] [--root DIR] [--state-root DIR]'
+dry_run=0
+root=.
+state_root=${PROJECT_INIT_STATE_ROOT:-/root/workspaces/tools/state/project-init}
+seen_dry=0 seen_root=0 seen_state=0
+while (($#)); do
+  case $1 in
+    --dry-run)
+      ((seen_dry == 0)) || { printf '%s\n' "$usage" >&2; exit 2; }
+      seen_dry=1; dry_run=1; shift ;;
+    --root)
+      ((seen_root == 0 && $# >= 2)) || { printf '%s\n' "$usage" >&2; exit 2; }
+      seen_root=1; root=$2; shift 2 ;;
+    --state-root)
+      ((seen_state == 0 && $# >= 2)) || { printf '%s\n' "$usage" >&2; exit 2; }
+      seen_state=1; state_root=$2; shift 2 ;;
+    *) printf '%s\n' "$usage" >&2; exit 2 ;;
+  esac
+done
+
+root=$(realpath "$root" 2>/dev/null) || { printf '%s\n' "$usage" >&2; exit 2; }
+[[ -d $root ]] || { printf '%s\n' "$usage" >&2; exit 2; }
+id=$(printf '%s' "$root" | sha1sum | cut -d' ' -f1)
+checker=${PROJECT_INIT_CHECK:-/root/workspaces/tools/bin/project-init-check}
+status_json=$("$checker" --status-json "$root" 2>/dev/null || true)
+verdict=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["verdict"])' <<<"$status_json" 2>/dev/null || printf ERROR)
+case $verdict in READY|NEEDS|INVALID|CONFLICT|OFF) ;; *) verdict=ERROR ;; esac
+
+class=EXISTING
+if [[ -z $(find "$root" -mindepth 1 -maxdepth 1 ! -name .git -print -quit) ]]; then class=EMPTY; fi
+mode=FULL; [[ $dry_run == 1 ]] && mode=DRY-RUN
+artifacts=-
+reused=none
+diagnosis=-
+case $verdict in
+  OFF)
+    printf 'PROJECT-INIT mode=%s verdict=%s class=- artifacts=-\n' "$mode" "$verdict"
+    printf 'REUSED from=-\nPASSPORT: FAIL: off\n'
+    exit 4 ;;
+  INVALID|CONFLICT)
+    diagnosis=$verdict
+    if [[ $dry_run == 0 ]]; then
+      printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+      printf 'REUSED from=-\nPASSPORT: FAIL: %s\n' "${verdict,,}"
+      [[ $verdict == INVALID ]] && exit 2 || exit 3
+    fi ;;
+  ERROR)
+    diagnosis=ERROR
+    if [[ $dry_run == 0 ]]; then
+      printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+      printf 'REUSED from=-\nPASSPORT: FAIL: checker-error\n'
+      exit 5
+    fi ;;
+esac
+
+state_root=$(realpath -m "$state_root") || exit 5
+case "$state_root/" in "$root/"*)
+  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+  printf 'REUSED from=-\nPASSPORT: FAIL: state-root-inside-project\n'
+  exit 5 ;;
+esac
+id_dir="$state_root/$id"
+mkdir -p "$id_dir" || exit 5
+prefix="$id_dir/"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+kind=draft; [[ $dry_run == 1 ]] && kind=dryrun
+candidate="$id_dir/$kind-$stamp"
+suffix=0
+while [[ -e $candidate ]]; do
+  suffix=$((suffix + 1)); candidate="$id_dir/$kind-$stamp-$suffix"
+done
+mkdir "$candidate" || exit 5
+artifacts=$candidate
+
+python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" <<'PY'
+import datetime, hashlib, json, os, pathlib, stat, subprocess, sys
+
+root, root_id, out, prefix, verdict, cls, diagnosis, dry = sys.argv[1:]
+rootp, outp = pathlib.Path(root), pathlib.Path(out)
+def safe_write(name, data):
+    dest = (outp / name).resolve()
+    if not str(dest).startswith(prefix) or str(dest) == str(rootp) or str(dest).startswith(str(rootp) + os.sep):
+        raise RuntimeError("write path escaped artifacts directory or entered project root")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(data, encoding="utf-8")
+
+entries=[]
+for p in sorted(rootp.iterdir(), key=lambda x: os.fsencode(x.name)):
+    st=p.lstat()
+    typ="symlink" if stat.S_ISLNK(st.st_mode) else "directory" if stat.S_ISDIR(st.st_mode) else "file" if stat.S_ISREG(st.st_mode) else "other"
+    entries.append({"path":p.name,"type":typ,"size":st.st_size})
+try: head=subprocess.check_output(["git","-C",str(rootp),"rev-parse","HEAD"],stderr=subprocess.DEVNULL,text=True).strip()
+except (OSError,subprocess.CalledProcessError): head=None
+inputs={"entries":entries,"git_head":head}
+findings=[]
+reused=None
+base=rootp.parent
+# Proposals are considered only from this root's artifact directory.
+id_dir=outp.parent
+prior=[]
+for p in id_dir.iterdir():
+    q=p/"proposal.json"
+    if p == outp or not q.is_file(): continue
+    try:
+        old=json.loads(q.read_text(encoding="utf-8"))
+        if (old.get("schema_version")==1 and old.get("rules_version")=="project-init-v2"
+            and old.get("class")==cls and old.get("root",{}).get("id")==root_id
+            and old.get("inputs")==inputs and isinstance(old.get("findings"),list)):
+            prior.append(p.name)
+    except (OSError,ValueError,TypeError): pass
+if prior:
+    reused=sorted(prior)[-1]
+else:
+    findings.append("no_matching_valid_proposal")
+if diagnosis: findings.append("checker_verdict_" + diagnosis.lower())
+proposal={"schema_version":1,"rules_version":"project-init-v2","root":{"path":str(rootp),"id":root_id},"inputs":inputs,"class":cls,"findings":findings,"open_questions":[],"reused_from":reused}
+safe_write("proposal.json",json.dumps(proposal,ensure_ascii=False,indent=2)+"\n")
+now=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+report=(f"# Project initialization report\n\n- Generated: {now}\n- Root: `{rootp}`\n- Verdict: **{verdict}**\n- Class: **{cls}**\n" + (f"- Diagnosis: **{diagnosis}**\n" if diagnosis else ""))
+safe_write("report.md",report)
+if dry == "0" and diagnosis == "-":
+    if cls=="EMPTY":
+        safe_write("scaffold-plan.md","# Scaffold plan\n\n## Goal\n\nDefine the approved initial scaffold for this project.\n\n## Allowed categories\n\n- Project setup and configuration files\n- Minimal source files required by the approved stack\n\n## Forbidden categories\n\n- Unapproved dependencies or generated artifacts\n- Secrets and environment-specific credentials\n\n## Planned files\n\n- To be agreed after reviewing the project stack and approved template\n\n## Open questions\n\n- Which stack and template are approved?\n")
+    else:
+        safe_write("architecture.md","# Architecture\n\n## Top-level entries\n\n"+"\n".join(f"- `{e['path']}` ({e['type']}, {e['size']} bytes)" for e in entries)+"\n")
+        safe_write("gaps.md","# Gaps\n\n- Review the checker findings and confirm missing project setup.\n")
+        (outp/"files").mkdir()
+PY
+write_rc=$?
+if ((write_rc != 0)); then
+  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=%s\n' "$mode" "$verdict" "$class" "$artifacts"
+  printf 'REUSED from=-\nPASSPORT: FAIL: artifact-write-error\n'
+  exit 5
+fi
+reused=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["reused_from"] or "none")' "$candidate/proposal.json") || reused=none
+printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=%s\n' "$mode" "$verdict" "$class" "$artifacts"
+printf 'REUSED from=%s\n' "$reused"
+if [[ $diagnosis != - ]]; then
+  printf 'PASSPORT: FAIL: %s\n' "${diagnosis,,}"
+  [[ $verdict == INVALID ]] && exit 2
+  [[ $verdict == CONFLICT ]] && exit 3
+  exit 5
+fi
+printf 'PASSPORT: PASS\n'

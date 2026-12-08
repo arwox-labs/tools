@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -u
+
+runner=/root/workspaces/tools/bin/project-init-run
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+passed=0 failed=0
+pass(){ printf 'ok %s\n' "$1"; passed=$((passed+1)); }
+fail(){ printf 'FAIL %s: %s\n' "$1" "$2"; failed=$((failed+1)); }
+snapshot(){ (cd "$1" && find . -printf '%P\t%y\t%s\t%T@\n' | sort); }
+case_run(){
+  local name=$1 root=$2 expected_mode=$3 expected_verdict=$4 expected_class=$5 expected_rc=$6 before after out rc
+  before=$(snapshot "$root")
+  out=$("$runner" --root "$root" --state-root "$tmp/state" ${7-} 2>&1); rc=$?
+  after=$(snapshot "$root")
+  if [[ $before != "$after" ]]; then fail "$name" 'project tree changed'; return; fi
+  if ((rc != expected_rc)) || [[ $out != *"mode=$expected_mode verdict=$expected_verdict class=$expected_class"* ]] || [[ $out != *"PASSPORT: "* ]]; then
+    fail "$name" "unexpected rc/output: rc=$rc $out"; return
+  fi
+  pass "$name"
+}
+
+empty="$tmp/empty"; mkdir -p "$empty"
+case_run empty_dry_run "$empty" DRY-RUN NEEDS EMPTY 0 --dry-run
+existing="$tmp/existing"; mkdir -p "$existing"; printf x > "$existing/a"
+case_run existing_dry_run "$existing" DRY-RUN NEEDS EXISTING 0 --dry-run
+case_run full_existing "$existing" FULL NEEDS EXISTING 0
+case_run full_empty "$empty" FULL NEEDS EMPTY 0
+out=$($runner --root "$empty" --state-root "$tmp/state" 2>&1); artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if [[ -s $artifact/scaffold-plan.md ]]; then pass full_empty_scaffold_plan; else fail full_empty_scaffold_plan 'scaffold-plan.md missing or empty'; fi
+
+reuse="$tmp/reuse"; mkdir -p "$reuse"; state="$tmp/reuse-state"
+"$runner" --root "$reuse" --state-root "$state" >/dev/null 2>&1
+out=$("$runner" --root "$reuse" --state-root "$state" 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *"REUSED from=draft-"* ]]; then pass reuse_unchanged_root; else fail reuse_unchanged_root 'unchanged input was not reused'; fi
+printf x > "$reuse/new"
+out=$("$runner" --root "$reuse" --state-root "$state" 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *"REUSED from=none"* ]]; then pass invalidation_new_file; else fail invalidation_new_file 'changed input reused an old proposal'; fi
+
+dryreuse="$tmp/dryreuse"; mkdir -p "$dryreuse"; drystate="$tmp/dryreuse-state"
+"$runner" --root "$dryreuse" --state-root "$drystate" --dry-run >/dev/null 2>&1
+out=$("$runner" --root "$dryreuse" --state-root "$drystate" 2>&1); rc=$?
+if ((rc==0)) && [[ $out =~ REUSED\ from=dryrun-[^[:space:]]+ ]]; then pass reuse_dryrun_proposal; else fail reuse_dryrun_proposal 'unchanged input did not reuse dry-run proposal'; fi
+
+before=$(snapshot "$existing"); out=$("$runner" --root "$existing" --state-root "$tmp/force-state" --force 2>&1); rc=$?; after=$(snapshot "$existing")
+if ((rc==2)) && [[ $out == usage:* ]] && [[ $before == "$after" ]] && [[ ! -e $tmp/force-state ]]; then pass force_usage_no_artifacts; else fail force_usage_no_artifacts 'force was not rejected cleanly'; fi
+
+off="$tmp/off"; mkdir -p "$off/.agent"; : > "$off/.agent/init.off"
+case_run init_off "$off" FULL OFF - 4
+invalid="$tmp/invalid"; mkdir -p "$invalid/.agent"; printf '{bad' > "$invalid/.agent/project-init.json"
+case_run invalid_dry_run "$invalid" DRY-RUN INVALID EXISTING 2 --dry-run
+out=$("$runner" --root "$invalid" --state-root "$tmp/state" --dry-run 2>&1); artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if [[ -f $artifact/report.md && -f $artifact/proposal.json ]]; then pass invalid_report_written; else fail invalid_report_written 'diagnostic report/proposal missing'; fi
+
+override="$tmp/override"; mkdir -p "$override"
+case_run state_root_override "$override" DRY-RUN NEEDS EMPTY 0 --dry-run
+oid=$(printf '%s' "$(realpath "$override")" | sha1sum | cut -d' ' -f1)
+out=$("$runner" --root "$override" --state-root "$tmp/id-state" --dry-run 2>&1)
+if [[ $out == *"artifacts=$tmp/id-state/$oid/"* ]]; then pass id_sha1; else fail id_sha1 'artifact id differs from sha1 of canonical root'; fi
+
+printf 'project-init-run-test: %s passed, %s failed\n' "$passed" "$failed"
+((failed == 0))
