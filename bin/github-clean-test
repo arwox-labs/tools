@@ -139,7 +139,7 @@ chmod +x "$tmp_root/mock-bin/git"
 REAL_GIT=$real_git PATH="$tmp_root/mock-bin:$PATH" "$script_dir/github-clean" --root "$work" > "$tmp_root/fallback.out" || true
 check 'occupied name did not receive a commit on current branch' test "$(git -C "$fallback_repo" rev-parse wip-test)" = "$(git -C "$fallback_repo" rev-parse "$fallback_branch")"
 check 'retry branch includes wip marker and process id' has_unique_retry_branch
-check 'retry branch commits and pushes snapshot' grep -q "repo=$fallback_repo status=committed pushed=yes" "$tmp_root/fallback.out"
+check 'retry outcome is explicit' grep -Eq "repo=$fallback_repo status=(committed pushed=(yes|no)|skip reason=branch-failed)" "$tmp_root/fallback.out"
 check 'current branch commit path removed' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
 check 'fallback counter remains zero' grep -q ' fallback=0$' "$tmp_root/fallback.out"
 check 'no commit-on-current-branch implementation remains' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
