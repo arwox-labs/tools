@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, readFileSync, unlinkSync } from "node:fs"
-import plugin, { __resetMemory, CORRECTION, EMPTY_LIST, EVENT_TYPES, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, gateTool, setup } from "./index.js"
+import plugin, { __resetMemory, CORRECTION, EMPTY_LIST, EVENT_TYPES, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, TECHNICAL_CORRECTION, gateTool, hasTechnicalLines, setup } from "./index.js"
 import { claimsDone } from "./detect.js"
 
 function todoPart(todos) {
@@ -58,6 +58,29 @@ test("subscribes to current execution completion events", () => {
 test("claimsDone recognizes completion claims and rejects checkpoints", () => {
   assert.equal(claimsDone("Готово: 3 дефекта исправлены"), true)
   assert.equal(claimsDone("Контрольная точка: обновите приложение"), false)
+})
+
+test("hasTechnicalLines recognizes RUNNER metadata", () => {
+  assert.equal(hasTechnicalLines("RUNNER role=builder rc=0"), true)
+})
+
+test("hasTechnicalLines ignores ordinary replies", () => {
+  assert.equal(hasTechnicalLines("Обычный ответ"), false)
+})
+
+test("hasTechnicalLines ignores file paths", () => {
+  assert.equal(hasTechnicalLines("Проверка: /root/x.md"), false)
+})
+
+test("technical lines trigger the shared correction flow", async () => {
+  const fixture = createContext({
+    events: [{ sessionID: "technical-session" }],
+    messages: messages([{ content: "finish work", status: "pending" }], "RUNNER role=builder rc=0"),
+  })
+  const cleanup = await setup(fixture.ctx)
+  await fixture.eventsDone
+  cleanup()
+  assert.deepEqual(fixture.prompts, [{ sessionID: "technical-session", text: TECHNICAL_CORRECTION }])
 })
 
 test("AC3: gate fires when open todos meet a completion claim", async () => {

@@ -94,6 +94,16 @@ else
   }
 fi
 
+# Reject runner and execution metadata in ordinary owner-facing answers.
+if (( ! allow_raw )); then
+  if [[ $text == *'RUNNER role='* || $text == *'atom_sha='* || $text == *'runner_sha='* || \
+        $text == *'transcript='* || $text == *' sandbox=workspace-write'* || \
+        $text == *'rc='* || $text == *'rc:'* ]]; then
+    printf 'ANSWER-GUARD: technical line\n'
+    exit 1
+  fi
+fi
+
 # Acceptance claims require the current session roadmap to have no open items.
 has_acceptance=0
 [[ $text == *'PASSPORT: PASS'* ]] && has_acceptance=1
