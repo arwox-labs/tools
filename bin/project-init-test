@@ -6,7 +6,7 @@ template=/root/workspaces/tools/templates/project-init-passport.md
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=8
+total=11
 
 pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
@@ -24,7 +24,7 @@ passport() {
 first="$tmp/first_entry_without_git"
 mkdir -p "$first"
 if [[ ! -e "$first/.git" ]] && check_state "$first" missing 10; then
-  if "$init_flag" write "$first" --contract 1 --stack node.js && check_state "$first" ready 0; then
+  if "$init_flag" write "$first" --contract 1 --stack node.js && check_state "$first" needs 0; then
     if passport "$first" && check_state "$first" ready 0; then
       pass first_entry_without_git
     else fail first_entry_without_git 'паспорт или повторная проверка не прошли'; fi
@@ -36,7 +36,7 @@ if command -v git >/dev/null 2>&1; then
   mkdir -p "$fork/source"
   if git -C "$fork/source" init -q && printf '\357\273\277seed\n' > "$fork/source/seed.md" && git -C "$fork/source" add -f seed.md && git -C "$fork/source" -c core.hooksPath=/dev/null -c user.name=test -c user.email=test@example.invalid commit -qm seed && git clone -q --no-hardlinks "$fork/source" "$fork/clone"; then
     if check_state "$fork/clone" missing 10; then pass fork_clone_starts_missing; else fail fork_clone_starts_missing 'ожидалось STATE=missing (10)'; fi
-    if "$init_flag" write "$fork/clone" --contract 1 --stack node.js && check_state "$fork/clone" ready 0; then pass fork_write_ready; else fail fork_write_ready 'ожидалось STATE=ready (0)'; fi
+    if "$init_flag" write "$fork/clone" --contract 1 --stack node.js && check_state "$fork/clone" needs 0; then pass fork_write_ready; else fail fork_write_ready 'без паспорта ожидалось STATE=needs (0)'; fi
     if passport "$fork/clone"; then pass fork_passport_created; else fail fork_passport_created 'паспорт не создан или число заголовков не равно 11'; fi
     if [[ -f "$fork/clone/.agent/init.json" ]]; then
       before=$(sha256sum "$fork/clone/.agent/init.json" | cut -d' ' -f1)
@@ -53,7 +53,7 @@ fi
 
 repeat="$tmp/repeat_and_changed_manifest"
 mkdir -p "$repeat"
-if "$init_flag" write "$repeat" --contract 1 --stack node.js && check_state "$repeat" ready 0 && passport "$repeat"; then
+if "$init_flag" write "$repeat" --contract 1 --stack node.js && check_state "$repeat" needs 0 && passport "$repeat"; then
   if "$init_flag" write "$repeat" --contract 2 --stack node.js && check_state "$repeat" resync 11; then
     pass changed_manifest_resync
     before=$(sha256sum "$repeat/docs/passport/init.md" | cut -d' ' -f1)
@@ -65,5 +65,20 @@ if "$init_flag" write "$repeat" --contract 1 --stack node.js && check_state "$re
   else fail changed_manifest_resync 'изменённый контракт не дал resync (11)'; fail repeat_passport_hash_preserved 'предыдущая проверка не прошла'; fail resync_stable 'предыдущая проверка не прошла'; fi
 else fail changed_manifest_resync 'не удалось подготовить контракт 1 и паспорт'; fail repeat_passport_hash_preserved 'подготовка не прошла'; fail resync_stable 'подготовка не прошла'; fi
 
-printf 'project-init-test: %s/%s ok\n' "$ok" "$total"
+checker=/root/workspaces/tools/bin/project-init-check
+check_case() {
+  local name=$1 passport_mode=$2 expected=$3 expected_rc=$4 dir="$tmp/check_$1" output rc
+  mkdir -p "$dir/.agent" "$dir/docs/passport"
+  printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$dir/.agent/init.json"
+  : > "$dir/AGENTS.md"
+  if [[ $passport_mode == empty ]]; then : > "$dir/docs/passport/init.md"; fi
+  if [[ $passport_mode == filled ]]; then printf 'passport\n' > "$dir/docs/passport/init.md"; fi
+  output=$("$checker" "$dir" 2>&1); rc=$?
+  [[ $output == "$expected $dir"* && $rc -eq $expected_rc ]]
+}
+if check_case no_passport missing NEEDS 2; then pass checker_missing_passport; else fail checker_missing_passport 'ожидалось NEEDS и код 2'; fi
+if check_case empty empty NEEDS 2; then pass checker_empty_passport; else fail checker_empty_passport 'ожидалось NEEDS и код 2'; fi
+if check_case filled filled OK 0; then pass checker_nonempty_passport; else fail checker_nonempty_passport 'ожидалось OK и код 0'; fi
+
+printf 'project-init-test: %s passed, %s failed\n' "$ok" "$((total - ok))"
 [[ $ok -eq $total ]]

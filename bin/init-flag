@@ -86,6 +86,14 @@ def check(directory):
     except ValueError:
         print('STATE=invalid REASON=init_at')
         return 12
+    passport = Path(directory) / 'docs' / 'passport' / 'init.md'
+    try:
+        has_passport = passport.is_file() and passport.stat().st_size > 0
+    except OSError:
+        has_passport = False
+    if not has_passport:
+        print('STATE=needs')
+        return 0
     version = contract_version()
     if version is not None and str(data['contract']) == version:
         print('STATE=ready')
