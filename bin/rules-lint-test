@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -u
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+lint="$script_dir/rules-lint"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/rules-lint-test.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+passed=0
+failed=0
+
+check() {
+  local name=$1
+  shift
+  if "$@"; then
+    ((passed += 1))
+  else
+    printf 'FAIL: %s\n' "$name" >&2
+    ((failed += 1))
+  fi
+}
+
+run_case() {
+  local name=$1 root=$2 expected=$3
+  shift 3
+  local output rc=0
+  output=$("$lint" "$root" 2>&1) || rc=$?
+  [[ $rc -eq 0 && $output == *"$expected"* ]]
+}
+
+mkdir -p "$tmp/clean" "$tmp/commit" "$tmp/verify" "$tmp/commit-protected" "$tmp/verify-forbidden" "$tmp/verify-negated" "$tmp/verify-allowed" "$tmp/skip/.worktrees/x" "$tmp/nested/a/b" "$tmp/head" "$tmp/allow" "$tmp/missing-parent"
+printf 'Keep global rules intact.\n' >"$tmp/clean/AGENTS.md"
+printf 'не коммить локально\n' >"$tmp/commit/AGENTS.md"
+printf '%s\n' 'check --no-verify before proceeding' >"$tmp/verify/AGENTS.md"
+printf 'не коммитить\n' >"$tmp/skip/.worktrees/x/AGENTS.md"
+printf 'one\n' >"$tmp/nested/AGENTS.md"
+printf 'two\n' >"$tmp/nested/a/b/AGENTS.md"
+printf 'clean\n' >"$tmp/head/AGENTS.md"
+printf '%s\n' 'Do NOT commit secrets, .env, keys' >"$tmp/commit-protected/AGENTS.md"
+printf '%s\n' 'Forbidden: --no-verify' >"$tmp/verify-forbidden/AGENTS.md"
+printf '%s\n' 'Do not push to protected branches or use --no-verify' >"$tmp/verify-negated/AGENTS.md"
+printf '%s\n' 'Разрешено: `--no-verify` для срочных правок' >"$tmp/verify-allowed/AGENTS.md"
+printf '%s\n' 'Do not commit locally. rules-lint:allow' >"$tmp/allow/AGENTS.md"
+
+check 'clean file' run_case 'clean file' "$tmp/clean" 'conflicts=0'
+check 'commit-ban' run_case 'commit-ban' "$tmp/commit" 'commit-ban'
+check 'verify-bypass' run_case 'verify-bypass' "$tmp/verify" 'verify-bypass'
+check 'commit-ban protection wording' run_case 'commit-ban protection wording' "$tmp/commit-protected" 'conflicts=0'
+check 'verify-bypass prohibition wording' run_case 'verify-bypass prohibition wording' "$tmp/verify-forbidden" 'conflicts=0'
+check 'verify-bypass negated use' run_case 'verify-bypass negated use' "$tmp/verify-negated" 'conflicts=0'
+check 'verify-bypass allowed use' run_case 'verify-bypass allowed use' "$tmp/verify-allowed" 'verify-bypass'
+check 'rules-lint allow marker' run_case 'rules-lint allow marker' "$tmp/allow" 'conflicts=0'
+check 'prunes .worktrees' run_case 'prunes .worktrees' "$tmp/skip" 'files=0 conflicts=0'
+check 'counts nested files' run_case 'counts nested files' "$tmp/nested" 'files=2'
+check 'header first' bash -c '[[ $("$1" "$2" | head -n 1) == RULES-LINT:\ files=* ]]' _ "$lint" "$tmp/head"
+check 'missing root returns 2' bash -c '"$1" "$2" >/dev/null 2>&1; [[ $? -eq 2 ]]' _ "$lint" "$tmp/missing"
+
+printf 'rules-lint-test: %d passed, %d failed\n' "$passed" "$failed"
+((failed == 0))
