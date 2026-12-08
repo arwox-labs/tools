@@ -3,7 +3,8 @@ set -u
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 tmp_root=$(mktemp -d /tmp/opencode/github-clean-test.XXXXXX) || exit 1
-trap 'rm -rf -- "$tmp_root"' EXIT
+atom_repo=$(mktemp -d "$script_dir/.github-clean-atom-test.XXXXXX") || exit 1
+trap 'rm -rf -- "$tmp_root" "$atom_repo"' EXIT
 work=$tmp_root/work
 mkdir -p "$work"
 remote=$tmp_root/remote.git
@@ -33,6 +34,27 @@ check() {
   fi
 }
 has_result() { grep -q '^RESULT: repos=' "$1"; }
+check 'script creates and exports atom card' grep -Eq 'github-clean-atom\.md|ATOM_CARD' "$script_dir/github-clean"
+
+atom_card=$tmp_root/github-clean-atom.md
+cat > "$atom_card" <<'EOF'
+## Goal
+снимок незакоммиченной работы репозитория для проверки
+
+## Checks
+git status --porcelain пуст после коммита; git rev-list --left-right --count @{u}...HEAD даёт 0 0
+
+## Prohibitions
+не менять содержимое файлов; не трогать секреты; не делать force push
+
+## Fail
+если после коммита дерево не пусто
+EOF
+git init "$atom_repo" >/dev/null
+printf 'staged\n' > "$atom_repo/staged.txt"
+git -C "$atom_repo" add staged.txt
+ATOM_CARD=$atom_card "$script_dir/atom-gate" "$atom_repo" > "$tmp_root/atom-gate.out"
+check 'temporary card passes atom-gate with all four markers' grep -q '^ATOM-GATE: ok$' "$tmp_root/atom-gate.out"
 
 "$script_dir/github-clean" --root "$work" > "$tmp_root/clean.out"
 check 'clean repo skip' grep -q "repo=$repo status=clean" "$tmp_root/clean.out"

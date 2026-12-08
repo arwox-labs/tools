@@ -37,6 +37,24 @@ fail=0
 utc_stamp=$(date -u +%Y%m%dT%H%M%SZ)
 branch="${agent}/wip-snapshot-$(date -u +%Y%m%d)"
 
+prepare_atom_card() {
+  local card=${TMPDIR:-/tmp}/github-clean-atom.md
+  cat > "$card" <<EOF
+## Goal
+снимок незакоммиченной работы репозитория $repo
+
+## Checks
+git status --porcelain пуст после коммита; git rev-list --left-right --count @{u}...HEAD даёт 0 0
+
+## Prohibitions
+не менять содержимое файлов; не трогать секреты; не делать force push
+
+## Fail
+если после коммита дерево не пусто
+EOF
+  export ATOM_CARD=$card
+}
+
 while IFS= read -r -d '' repo; do
   rel=${repo#"$root"/}
   case "/$rel/" in
@@ -93,6 +111,7 @@ while IFS= read -r -d '' repo; do
   fi
   if ! git -C "$repo" switch -c "$branch" >/dev/null 2>&1; then
     current_branch=$(git -C "$repo" branch --show-current 2>/dev/null || true)
+    prepare_atom_card
     commit_output=$(git -C "$repo" commit -m "chore(wip): snapshot $utc_stamp @ $current_branch" 2>&1)
     commit_rc=$?
     if ((commit_rc != 0)); then
@@ -112,6 +131,7 @@ while IFS= read -r -d '' repo; do
     continue
   fi
   if ! git -C "$repo" diff --cached --quiet; then
+    prepare_atom_card
     commit_output=$(git -C "$repo" commit -m "chore(wip): snapshot $utc_stamp" 2>&1)
     commit_rc=$?
     if ((commit_rc != 0)); then
