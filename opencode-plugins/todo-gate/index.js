@@ -9,8 +9,8 @@ export const EMPTY_LIST = "GATE[session]: пустой todo-лист запре�
 export const NEED_LIST = "GATE[session]: работа без todo-листа запрещена. Для этой сессии сначала создай СВОЙ todo-лист через todowrite (дорожная карта: что делаю, что осталось, что сделано), затем продолжай."
 export const NO_ACTIVE_TODO = "GATE[session]: нет активной задачи — отметь текущий пункт in_progress (дорожная карта)"
 
-// Work tools require a list first, including command execution and delegation.
-const WORK_TOOLS = new Set(["edit", "write", "patch", "multiedit", "apply_patch", "str_replace_editor", "create", "delete_file", "rename", "shell", "task"])
+// Every tool outside this safe read/control allowlist requires an active roadmap item.
+const READ_TOOLS = new Set(["read", "grep", "glob", "list", "todowrite", "question", "skill", "webfetch", "websearch"])
 const sessions = new Map()
 
 function stateOf(id) {
@@ -32,7 +32,7 @@ export function gateTool(sessionID, tool, args) {
     s.armed = false
     return
   }
-  if (WORK_TOOLS.has(tool)) {
+  if (!READ_TOOLS.has(tool)) {
     if (s.armed || s.todos.length === 0) throw new Error(NEED_LIST)
     if (!s.todos.some((todo) => todo.status === "in_progress")) throw new Error(NO_ACTIVE_TODO)
   }

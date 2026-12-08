@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import plugin, { CORRECTION, EMPTY_LIST, LAW, MAX_CORRECTIONS, NEED_LIST, gateTool, setup } from "./index.js"
+import plugin, { CORRECTION, EMPTY_LIST, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, gateTool, setup } from "./index.js"
 
 function todoPart(todos) {
   return { type: "tool", name: "todowrite", state: { status: "completed", input: { todos } } }
@@ -162,4 +162,17 @@ test("gate: a non-empty list unlocks file edits for that session", () => {
 test("gate: sessions are isolated — one list does not unlock another session", () => {
   gateTool("g-a", "todowrite", { todos: [{ content: "a", status: "pending" }] })
   assert.throws(() => gateTool("g-b", "edit", {}), (e) => e.message === NEED_LIST)
+})
+
+test("gate: MCP tools require a list", () => {
+  assert.throws(() => gateTool("g-mcp-empty", "context7_query-docs", {}), (e) => e.message === NEED_LIST)
+})
+
+test("gate: MCP tools require an in_progress item", () => {
+  gateTool("g-mcp-pending", "todowrite", { todos: [{ content: "research docs", status: "pending" }] })
+  assert.throws(() => gateTool("g-mcp-pending", "context7_query-docs", {}), (e) => e.message === NO_ACTIVE_TODO)
+})
+
+test("gate: read is allowed with an empty list", () => {
+  assert.doesNotThrow(() => gateTool("g-read-empty", "read", { filePath: "x" }))
 })
