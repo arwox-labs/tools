@@ -32,6 +32,12 @@ export function gateTool(sessionID, tool, args) {
     s.armed = false
     return
   }
+  const command = args?.command
+  const delivery = (tool === "shell" || tool === "bash") && typeof command === "string" && /^\s*(git |gh )/.test(command)
+  if (delivery) {
+    if (s.todos.length === 0) throw new Error(NEED_LIST)
+    return
+  }
   if (!READ_TOOLS.has(tool)) {
     if (s.armed || s.todos.length === 0) throw new Error(NEED_LIST)
     if (!s.todos.some((todo) => todo.status === "in_progress")) throw new Error(NO_ACTIVE_TODO)
