@@ -5,12 +5,17 @@ import { join } from "node:path"
 export const LAW = "TODO-GATE [owner 07.12, HARD, every agent, every session]: the todo list is the roadmap and the acceptance record of THIS session. Every session keeps its OWN list in its OWN directory — its own roadmap: what I am doing now, what is left, what is already done. Rules the SYSTEM enforces: (1) create a todo list with todowrite BEFORE doing work; (2) an empty list is rejected — fill SMART items, each with a clear, checkable result; (3) while any item is pending or in_progress you may NOT claim done/pass/success/gotovo/vyplneno; (4) a new task starts a NEW list; (5) never drop items silently — a dropped item is unfinished work. Close each item with todowrite and fresh evidence."
 
 export const CORRECTION = "Your reply claims completion while the todo list still has open items: <list>. Either finish them now and update todowrite, or state honestly which are open using exactly one line 'Контрольная точка: <owner action>' per item that truly needs the owner. Do not end with a partial status."
+export const TECHNICAL_CORRECTION = "технические подтверждения в ответе владельцу запрещены: перенеси их в паспорт и ответь словами"
 export const MAX_CORRECTIONS = 5
 export const EVENT_TYPES = ["session.idle", "session.message", "session.execution.succeeded", "session.execution.failed"]
 
 export const EMPTY_LIST = "GATE[session]: пустой todo-лист запрещён. Создай дорожную карту через todowrite — что делаю, что осталось, что уже сделано; каждый пункт SMART с проверяемым результатом."
 export const NEED_LIST = "GATE[session]: работа без todo-листа запрещена. Для этой сессии сначала создай СВОЙ todo-лист через todowrite (дорожная карта: что делаю, что осталось, что сделано), затем продолжай."
 export const NO_ACTIVE_TODO = "GATE[session]: нет активной задачи — отметь текущий пункт in_progress (дорожная карта)"
+
+export function hasTechnicalLines(text) {
+  return ["RUNNER role=", "atom_sha=", "runner_sha=", "transcript=", " sandbox=workspace-write"].some((line) => text.includes(line))
+}
 
 // Every tool outside this safe read/control allowlist requires an active roadmap item.
 const READ_TOOLS = new Set(["read", "grep", "glob", "list", "todowrite", "question", "skill", "webfetch", "websearch"])
@@ -123,15 +128,16 @@ export async function setup(ctx) {
         const messages = await ctx.session.context({ sessionID })
         latest = messages
         const open = openTodos(messages)
-        if (!open.length) {
+        const last = messages.filter((item) => item.info?.role === "assistant").at(-1)
+        const text = last?.parts?.filter((part) => part.type === "text").map((part) => part.text).join("") ?? ""
+        const technical = hasTechnicalLines(text)
+        if (!open.length && !technical) {
           ctx.storage.set("todo-gate/" + sessionID, 0)
           // Task finished: the next action must start a fresh list.
           if (stateOf(sessionID).todos.length) stateOf(sessionID).armed = true
           continue
         }
-        const last = messages.filter((item) => item.info?.role === "assistant").at(-1)
-        const text = last?.parts?.filter((part) => part.type === "text").map((part) => part.text).join("") ?? ""
-        if (!claimsDone(text)) {
+        if (!technical && !claimsDone(text)) {
           ctx.storage.set("todo-gate/" + sessionID, 0)
           continue
         }
@@ -141,7 +147,7 @@ export async function setup(ctx) {
         if (count >= MAX_CORRECTIONS) continue
         ctx.storage.set(key, count + 1)
         const list = open.map((todo) => todo.content).join("; ")
-        await ctx.session.prompt({ sessionID, text: CORRECTION.replace("<list>", list) })
+        await ctx.session.prompt({ sessionID, text: technical ? TECHNICAL_CORRECTION : CORRECTION.replace("<list>", list) })
       }
     } catch (error) {
       if (error?.name !== "AbortError") throw error

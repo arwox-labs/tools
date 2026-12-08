@@ -60,5 +60,17 @@ check "Контрольная точка does not claim acceptance" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
   bash -c 'printf "Контрольная точка: обновите приложение\\n" | "$1" -' _ "$guard"
 
+check "runner metadata is rejected" 1 "ANSWER-GUARD: technical line" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  bash -c 'printf "RUNNER role=builder … rc=0\\n" | "$1" -' _ "$guard"
+
+check "atom sha is rejected" 1 "ANSWER-GUARD: technical line" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  bash -c 'printf "atom_sha=abc\\n" | "$1" -' _ "$guard"
+
+check "verification path is allowed" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  bash -c 'printf "Обычный ответ.\\nПроверка: /path\\n" | "$1" -' _ "$guard"
+
 printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
 (( failed == 0 ))
