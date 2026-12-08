@@ -13,6 +13,10 @@ export const NO_ACTIVE_TODO = "GATE[session]: нет активной задач
 const READ_TOOLS = new Set(["read", "grep", "glob", "list", "todowrite", "question", "skill", "webfetch", "websearch"])
 const sessions = new Map()
 
+function isClosing(command) {
+  return typeof command === "string" && ["git ", "gh ", "tail-guard", "atom-gate", "todo-gate", "task-block", "roadmap-check"].some((marker) => command.includes(marker))
+}
+
 function stateOf(id) {
   let s = sessions.get(id)
   if (!s) {
@@ -33,8 +37,8 @@ export function gateTool(sessionID, tool, args) {
     return
   }
   const command = args?.command
-  const delivery = (tool === "shell" || tool === "bash") && typeof command === "string" && /^\s*(git |gh )/.test(command)
-  if (delivery) {
+  const closing = (tool === "shell" || tool === "bash") && isClosing(command)
+  if (closing) {
     if (s.todos.length === 0) throw new Error(NEED_LIST)
     return
   }

@@ -159,6 +159,16 @@ test("gate: git delivery command is allowed without an active item", () => {
   assert.doesNotThrow(() => gateTool("g-git-no-active", "shell", { command: "git status" }))
 })
 
+test("gate: git command after cd is allowed without an active item", () => {
+  gateTool("g-git-cd-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
+  assert.doesNotThrow(() => gateTool("g-git-cd-no-active", "shell", { command: "cd /x; git status" }))
+})
+
+test("gate: tail-guard is allowed without an active item", () => {
+  gateTool("g-tail-guard-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
+  assert.doesNotThrow(() => gateTool("g-tail-guard-no-active", "shell", { command: "/root/workspaces/tools/bin/tail-guard -" }))
+})
+
 test("gate: non-delivery shell command still requires an active item", () => {
   gateTool("g-rm-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
   assert.throws(() => gateTool("g-rm-no-active", "shell", { command: "rm x" }), (error) => error.message === NO_ACTIVE_TODO)
@@ -166,6 +176,10 @@ test("gate: non-delivery shell command still requires an active item", () => {
 
 test("gate: git delivery command still requires a non-empty list", () => {
   assert.throws(() => gateTool("g-git-empty", "shell", { command: "git push" }), (error) => error.message === NEED_LIST)
+})
+
+test("gate: closing command still requires a non-empty list", () => {
+  assert.throws(() => gateTool("g-closing-empty", "shell", { command: "bin/tail-guard -" }), (error) => error.message === NEED_LIST)
 })
 
 test("gate: a non-empty list unlocks file edits for that session", () => {
