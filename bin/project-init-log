@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec python3 - "$@" <<'PY'
+import sys, os, json, hashlib, pathlib, re, subprocess, math, fcntl, shlex, shutil, ast
+
+def emit(code, key=None, outcome=None, rc=3):
+    out={'code':code}
+    if key: out['key']=key
+    if outcome: out['outcome']=outcome
+    print(json.dumps(out,separators=(',',':')))
+    raise SystemExit(rc)
+
+args=sys.argv[1:]
+if args==['--help'] or not args: print('usage: project-init-log <card.json> [--check] [--project-dir DIR] [--queue-dir DIR] [--state-root DIR]'); raise SystemExit(2)
+card=args[0]; check=False; project_arg=None; queue='/root/workspaces/projects'; state='/root/workspaces/tools/state/project-init'; i=1
+while i<len(args):
+    a=args[i]
+    if a=='--check': check=True; i+=1
+    elif a in ('--project-dir','--queue-dir','--state-root') and i+1<len(args):
+        v=args[i+1]
+        if a=='--project-dir': project_arg=v
+        elif a=='--queue-dir': queue=v
+        else: state=v
+        i+=2
+    else: emit('E_RECORD',rc=2)
+try:
+    project=os.path.realpath(project_arg or os.getcwd())
+    if not os.path.isdir(project): emit('E_PROJECT',rc=2)
+    raw=pathlib.Path(card).read_bytes()
+    if len(raw)>8192: emit('E_SIZE',rc=3)
+    def pairs_hook(p):
+        d={}
+        for k,v in p:
+            if k in d: raise ValueError('duplicate')
+            d[k]=v
+        return d
+    def parse_int(s):
+        v=int(s)
+        if abs(v)>9007199254740991: raise OverflowError()
+        return v
+    obj=json.loads(raw.decode('utf-8'),object_pairs_hook=pairs_hook,parse_constant=lambda _: (_ for _ in ()).throw(ValueError()),parse_int=parse_int)
+except OverflowError: emit('E_EXPECTED',rc=2)
+except ValueError as e: emit('E_DUP_FIELD' if str(e)=='duplicate' else 'E_RECORD',rc=2)
+except Exception: emit('E_RECORD',rc=2)
+if not isinstance(obj,dict): emit('E_RECORD',rc=2)
+card_obj=dict(obj)
+fields={'version','project','folder','agent','run','subject','kind','claim','evidence','change','benefit','check','before','expected'}
+if set(obj)-fields: emit('E_UNKNOWN_FIELD',rc=2)
+def string(k,code,limit=None):
+    v=obj.get(k)
+    if not isinstance(v,str) or not v.strip() or (limit and len(v)>limit): emit(code,rc=2)
+    return v
+if type(obj.get('version')) is not int or obj['version']!=1: emit('E_VERSION',rc=2)
+if obj.get('project')!=project: emit('E_PROJECT',rc=2)
+if obj.get('kind') not in ('FACT','HYPOTHESIS'): emit('E_KIND',rc=2)
+folder=string('folder','E_FOLDER'); fp=os.path.realpath(folder if os.path.isabs(folder) else os.path.join(project,folder))
+if not os.path.isdir(fp) or os.path.commonpath([project,fp])!=project: emit('E_FOLDER',rc=2)
+folder=os.path.relpath(fp,project); obj['folder']=folder
+for k,c,l in [('agent','E_AGENT',128),('run','E_RUN',128),('subject','E_SUBJECT',64),('claim','E_CLAIM',400),('change','E_CHANGE',160),('benefit','E_BENEFIT',300),('check','E_CHECK',512)]: string(k,c,l)
+if os.environ.get('PROJECT_INIT_AGENT') and obj['agent']!=os.environ['PROJECT_INIT_AGENT']: emit('E_AGENT',rc=3)
+if os.environ.get('PROJECT_INIT_RUN') and obj['run']!=os.environ['PROJECT_INIT_RUN']: emit('E_RUN',rc=3)
+if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}',obj['subject']): emit('E_SUBJECT',rc=2)
+if not re.search(r'(?:\d+(?:\.\d+)?\s*(?:%|ms|s|sec|min|hour|seconds?|minutes?|hours?|items?|records?|раз\w*|секунд\w*|минут\w*|час\w*|запис\w*|строк\w*)|(?:rate|latency|throughput|count|доля|время|скорость|количество|число))',obj['benefit'],re.I): emit('E_BENEFIT',rc=3)
+ev=obj.get('evidence')
+if not isinstance(ev,list) or len(ev)>3 or (obj['kind']=='FACT' and not ev): emit('E_EVIDENCE',rc=3)
+for e in ev:
+    if not isinstance(e,dict): emit('E_EVIDENCE',rc=3)
+    if set(e)-{'kind','ref','observed','command','rc'}: emit('E_UNKNOWN_FIELD',rc=3)
+    if e.get('kind') not in ('file','command','standard'): emit('E_SOURCE_KIND',rc=3)
+    for k,c,lim in [('ref','E_SOURCE_REF',2048),('observed','E_OBSERVED',240)]:
+        if not isinstance(e.get(k),str) or not e[k].strip() or len(e[k])>lim: emit(c,rc=3)
+    if e['kind']=='command':
+        if not isinstance(e.get('command'),str) or not e['command'].strip(): emit('E_SOURCE_COMMAND',rc=3)
+        if type(e.get('rc')) is not int or not 0<=e['rc']<=255: emit('E_SOURCE_RC',rc=3)
+    elif 'rc' in e: emit('E_SOURCE_RC',rc=3)
+    elif 'command' in e: emit('E_SOURCE_COMMAND',rc=3)
+    ref=e['ref']
+    if e['kind']=='file' and not os.path.isabs(ref): emit('E_SOURCE_REF',rc=3)
+    m=re.fullmatch(r'(.+):(\d+)-(\d+)',ref)
+    if m:
+        path=os.path.realpath(m[1]); lo,hi=int(m[2]),int(m[3])
+        try: lines=sum(1 for _ in open(path,encoding='utf-8'))
+        except Exception: emit('E_SOURCE_REF',rc=3)
+        if lo<1 or hi<lo or hi>lines: emit('E_SOURCE_REF',rc=3)
+    elif e['kind']!='standard' or not re.match(r'^https://[^/]+/.+',ref): emit('E_SOURCE_REF',rc=3)
+    if e['kind']=='standard' and re.search(r'https://[^/@:]+:[^/@]+@',ref): emit('E_SECRET',rc=4)
+if obj['kind']=='FACT' and ('before' not in obj): emit('E_BEFORE',rc=3)
+if 'before' in obj and (type(obj['before']) not in (int,float) or not math.isfinite(obj['before'])): emit('E_BEFORE',rc=3)
+if 'expected' not in obj or type(obj.get('expected')) not in (int,float) or not math.isfinite(obj['expected']): emit('E_EXPECTED',rc=3)
+if 'before' in obj and obj['before']==obj['expected']: emit('E_EXPECTED',rc=3)
+try:
+    words=shlex.split(obj['check'])
+    rules={
+        'pip':'DENY','npm':'DENY','pnpm':'DENY','yarn':'DENY','apt':'DENY','yum':'DENY','dnf':'DENY','apk':'DENY',
+        'wget':'DENY','rm':'DENY','mv':'DENY','cp':'DENY','mkdir':'DENY','chmod':'DENY','chown':'DENY','sudo':'DENY',
+        'docker':'DENY','systemctl':'DENY','eval':'DENY','source':'DENY',('bash','-c'):'DENY',('sh','-c'):'DENY',
+        ('curl','-o'):'DENY',('curl','-O'):'DENY',
+        ('git','add'):'DENY',('git','commit'):'DENY',('git','push'):'DENY',('git','clone'):'DENY',('git','checkout'):'DENY',
+        'printf':'ALLOW','echo':'ALLOW','wc':'ALLOW','cat':'ALLOW','head':'ALLOW','tail':'ALLOW','sort':'ALLOW','uniq':'ALLOW',
+        'cut':'ALLOW','tr':'ALLOW','grep':'ALLOW','awk':'ALLOW','jq':'ALLOW','ls':'ALLOW','stat':'ALLOW','find':'ALLOW',
+        'test':'ALLOW','sed':'ALLOW','python3':'ALLOW',
+        'true':'NO_NUMBER','false':'NO_NUMBER',':':'NO_NUMBER',
+    }
+    if not words or '\n' in obj['check'] or '\r' in obj['check'] or '/' in words[0]: emit('E_SCOPE',rc=3)
+    command=pathlib.Path(words[0]).name
+    rule=rules.get((command,words[1])) if len(words)>1 else None
+    rule=rule or rules.get(command)
+    if rule=='DENY' or rule is None: emit('E_SCOPE',rc=3)
+    if rule=='NO_NUMBER': emit('E_CHECK',rc=3)
+    if command=='sed' and (len(words)<2 or words[1]!='-n'): emit('E_SCOPE',rc=3)
+    if any(w in (';','|','||','&&','>','>>','<','<<','`') or w.startswith('$(') for w in words): emit('E_SCOPE',rc=3)
+    if words[0]=='find' and any(w in ('-delete','-exec','-execdir','-ok','-okdir','-fprint','-fprintf','-fprint0','-fls') for w in words): emit('E_SCOPE',rc=3)
+    if words[0]=='sort' and any(w in ('-o','--output') or w.startswith('--output=') or (w.startswith('-o') and len(w)>2) for w in words[1:]): emit('E_SCOPE',rc=3)
+    if command=='python3':
+        if len(words)<3 or words[1]!='-c': emit('E_SCOPE',rc=3)
+        try: tree=ast.parse(words[2])
+        except SyntaxError: emit('E_SCOPE',rc=3)
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Call):
+                fn=node.func; name=fn.id if isinstance(fn,ast.Name) else fn.attr if isinstance(fn,ast.Attribute) else ''
+                if name.startswith('write') or name in {'unlink','remove','rmdir','mkdir','makedirs','rename','replace','chmod','chown','symlink','link','truncate','touch'}:
+                    emit('E_SCOPE',rc=3)
+                if name=='open':
+                    mode=node.args[1] if len(node.args)>1 else next((kw.value for kw in node.keywords if kw.arg=='mode'),None)
+                    if isinstance(mode,ast.Constant) and isinstance(mode.value,str) and any(c in mode.value for c in 'wax+'):
+                        emit('E_SCOPE',rc=3)
+    executable=shutil.which(words[0],path='/usr/bin:/bin')
+    if not executable: emit('E_SCOPE',rc=3)
+    result=subprocess.run([executable,*words[1:]],cwd=fp,text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10)
+    if result.returncode!=0 or not re.fullmatch(r'\s*[+-]?\d+(?:\.\d+)?\s*',result.stdout): emit('E_CHECK',rc=3)
+    if 'before' in obj and float(result.stdout.strip())!=float(obj['before']): emit('E_BEFORE',rc=3)
+except SystemExit: raise
+except Exception: emit('E_CHECK',rc=3)
+compact=json.dumps(obj,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+if len(compact.encode())>8192: emit('E_SIZE',rc=3)
+try:
+    if re.search(r'(?:sk-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|password\s*[:=]\s*\S+|token\s*[:=]\s*\S+|https?://[^/@\s:]+:[^/@]+@|/root/workspaces/secrets/)',compact,re.I): emit('E_SECRET',rc=4)
+    text='\n'.join([obj['claim'],*[str(e.get('observed','')) for e in ev]])
+    if re.search(r'(?:BEGIN (?:OPEN)?CODEX|full transcript|raw transcript|\[transcript\]|"(?:api_key|password|secret|token)"\s*:|^\s*\[[^]]+\]\s*$|^\s*[{[]\s*$|^\s*"[^"\n]+"\s*:\s*.+$|^\s*[A-Za-z0-9_.-]+\s*=\s*.+$|^\s*[A-Za-z0-9_.-]+:\s*.+$)',text,re.I|re.M): emit('E_RAW',rc=3)
+except SystemExit: raise
+except Exception: emit('E_SCAN',rc=4)
+key=hashlib.sha256(json.dumps([project,folder,obj['subject']],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+if check: emit('OK',key,rc=0)
+root=pathlib.Path(state)/hashlib.sha1(project.encode()).hexdigest()
+base=root/'logs'/'items'/key
+locks=root/'locks'; locks.mkdir(parents=True,exist_ok=True)
+try:
+    lock=open(locks/(key+'.lock'),'w')
+    fcntl.flock(lock,fcntl.LOCK_EX)
+except Exception: emit('E_SCAN',key,rc=4)
+def bd(*cmd):
+    try: return subprocess.run(['bd','-C',queue,*cmd],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=60)
+    except Exception: return None
+def records(res):
+    if res is None or res.returncode: return None
+    try:
+        data=json.loads(res.stdout); return data if isinstance(data,list) else data.get('issues',data.get('items',[]))
+    except Exception: return None
+listed=records(bd('list','--json','--all'))
+if listed is None: emit('E_DEDUPE_UNAVAILABLE',key,rc=5)
+def labels(x):
+    value=x.get('labels',[])
+    if isinstance(value,str): return value.split(',')
+    return value if isinstance(value,list) else []
+found=[x for x in listed if isinstance(x,dict) and 'key:'+key in labels(x)]
+if found: emit('E_DUPLICATE',key,rc=3)
+same=set()
+items=root/'logs'/'items'
+if items.exists():
+    for proposal in items.glob('*/proposal.json'):
+        try:
+            item=json.loads(proposal.read_text())
+            if item.get('project')==project and item.get('run')==obj['run']: same.add(proposal.parent.name)
+        except Exception: pass
+if len(same)>=3: emit('E_RUN_CAP',key,rc=3)
+try:
+    base.mkdir(parents=True,exist_ok=True)
+    for e in ev:
+        data=json.dumps(e,ensure_ascii=False,separators=(',',':')).encode(); h=hashlib.sha256(data).hexdigest()
+        d=base/'evidence'; d.mkdir(exist_ok=True); (d/(h+'.json')).write_bytes(data)
+    (base/'proposal.json').write_text(compact,encoding='utf-8')
+    mf=base/'metadata.json'; mf.write_text(json.dumps(card_obj,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8')
+except Exception: emit('E_SCAN',key,rc=4)
+description='\n'.join([obj['kind'],obj['claim'],obj['benefit'],*[e['ref'] for e in ev]])
+acceptance='Input: '+obj['check']+'; before='+str(obj.get('before','unknown'))+'; expected='+str(obj['expected'])+'; success requires rc=0 and expected result.'
+design='Evidence refs: '+', '.join(e['ref'] for e in ev)
+res=bd('create',obj['change'],'--type','task' if obj['kind']=='FACT' else 'spike','--labels','project-init-feedback,'+obj['kind']+',key:'+key,'--description',description,'--acceptance',acceptance,'--design',design,'--notes','project-init feedback intake','--metadata','@'+str(mf))
+if res is None or res.returncode: emit('E_DEDUPE_UNAVAILABLE',key,rc=5)
+listed=records(bd('list','--json','--all'))
+if listed is None: emit('E_DEDUPE_UNAVAILABLE',key,rc=5)
+found=[x for x in listed if isinstance(x,dict) and 'key:'+key in labels(x)]
+if len(found)!=1: emit('E_DUPLICATE',key,rc=5)
+(base/'receipt.json').write_text(json.dumps({'id':found[0].get('id'),'outcome':'created'},separators=(',',':')))
+emit('OK',key,'created',0)
+PY
