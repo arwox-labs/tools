@@ -38,6 +38,14 @@ has_result() { grep -q '^RESULT: repos=' "$1"; }
 check 'clean repo skip' grep -q "repo=$repo status=clean" "$tmp_root/clean.out"
 check 'clean RESULT line' has_result "$tmp_root/clean.out"
 
+printf 'ahead payload\n' > "$repo/ahead.txt"
+git -C "$repo" add ahead.txt
+git -C "$repo" commit -m ahead >/dev/null
+"$script_dir/github-clean" --root "$work" > "$tmp_root/ahead.out" || true
+check 'ahead commit is pushed or fails explicitly' grep -Eq "repo=$repo status=(pushed-ahead|ahead-failed)" "$tmp_root/ahead.out"
+check 'ahead repo is never reported clean' test "$(grep -c "repo=$repo status=clean" "$tmp_root/ahead.out" || true)" -eq 0
+check 'ahead RESULT field' grep -Eq '^RESULT: .*ahead=[0-9]+' "$tmp_root/ahead.out"
+
 printf '\357\273\277untracked payload\n' > "$repo/new.txt"
 "$script_dir/github-clean" --root "$work" > "$tmp_root/dirty.out"
 branch="claude/wip-snapshot-$(date -u +%Y%m%d)"
