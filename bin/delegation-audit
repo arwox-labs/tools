@@ -6,16 +6,13 @@ import sys
 import time
 
 DB_PATH = "/root/.local/share/opencode/opencode.db"
-EXCLUDED_WRITE_PATHS = (".agent-work/", "docs/passport/", "docs/codex-audit/",
-                        "/tmp/", "/root/.local/", "docs/plans/", "docs/decisions/")
+EXCLUDED_WRITE_PATHS = ("/tmp/", "/root/.local/")
 
 
 def is_excluded_write_path(path):
     if not isinstance(path, str):
         return False
-    return (path.startswith(("/tmp/", "/root/.local/"))
-            or any(part in path for part in EXCLUDED_WRITE_PATHS
-                   if part not in ("/tmp/", "/root/.local/")))
+    return path.startswith(EXCLUDED_WRITE_PATHS)
 
 
 def count_write_paths(paths):
@@ -23,8 +20,12 @@ def count_write_paths(paths):
     return len(paths) - docs, docs
 
 
+def count_edit_paths(paths):
+    return sum(not is_excluded_write_path(path) for path in paths)
+
+
 def verdict_for(counts, max_shell, max_write):
-    write = counts.get("write_repo", counts["write"])
+    write = counts.get("write_repo", counts["write"] + counts.get("edit", 0))
     if write > 0:
         return "FAIL"
     if counts["todos"] == 0 and counts["parts"] > 50:
@@ -60,6 +61,14 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
             (session_id, cutoff),
         ).fetchall()
         write, docs = count_write_paths([item[0] for item in write_paths])
+        edit_paths = conn.execute(
+            """SELECT COALESCE(json_extract(data, '$.state.input.path'),
+                               json_extract(data, '$.input.path'), '')
+                 FROM session_part WHERE session_id = ? AND time_created >= ?
+                   AND json_extract(data, '$.name') = 'edit'""",
+            (session_id, cutoff),
+        ).fetchall()
+        edit = count_edit_paths([item[0] for item in edit_paths])
         if conn.execute(
             "SELECT 1 FROM session WHERE id = ? UNION SELECT 1 FROM session_v2 WHERE id = ? LIMIT 1",
             (session_id, session_id),
@@ -91,7 +100,7 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
             todos = len(todo_list) if isinstance(todo_list, list) else 0
         counts = dict(zip(("parts", "shell", "edit", "codex", "runner"),
                           (int(value or 0) for value in row)))
-        counts.update(write=write, write_repo=write, docs=docs, todos=todos)
+        counts.update(write=write, edit=edit, write_repo=write + edit, docs=docs, todos=todos)
         return counts
     finally:
         conn.close()
