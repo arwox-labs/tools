@@ -5,12 +5,13 @@ runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
 passed=0
-total=5
+total=8
 check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
 cat >"$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
+printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
 echo STUB
 exit 0
 EOF
@@ -25,7 +26,7 @@ Make the change.
 - [ ] Step 2
 EOF
 sed -i '/## Roadmap/,$d' "$tmp/no-roadmap.md"
-output=$(PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/no-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/no-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 2 && "$output" == *'RUNNER role=plan rc=2 reason=no-roadmap'* && "$output" != *'RUNNER role='*'rc=0'* && "$output" != *'STUB'* ]] && echo 1 || echo 0 )"
 
 output=$("$runner" plan '' 2>&1); rc=$?
@@ -39,14 +40,21 @@ Make the change.
 - [ ] Step 1
 - [x] Step 2
 EOF
-output=$(PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && -f "$tmp/out/02-plan-with-roadmap.md" && $(cat "$tmp/out/02-plan-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=plan'*'rc=0'* && "$output" != *'reason=no-roadmap'* ]] && echo 1 || echo 0 )"
 
-output=$(PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-with-roadmap.md" && $(cat "$tmp/out/07-builder-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=builder'*'sandbox=danger-full-access'* && "$output" != *'mismatch=1'* ]] && echo 1 || echo 0 )"
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-with-roadmap.md" && $(cat "$tmp/out/07-builder-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=builder'*'sandbox=workspace-write'* && "$output" != *'mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
 
-output=$(PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $output == *'WARN: role=verifier declared=read-only effective=danger-full-access mismatch=1'* ]] && echo 1 || echo 0 )"
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=verifier'* && "$output" != *'mismatch'* ]] && awk '/^-s$/ { if (getline && $0 == "read-only") found=1 } END { exit !found }' "$tmp/args" && grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
+check "$( [[ $(awk '/^-s$/ { count++ } END { print count+0 }' "$tmp/args") -eq 1 ]] && echo 1 || echo 0 )"
+
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" reviewer "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=reviewer'* && "$output" != *'mismatch'* ]] && awk '/^-s$/ { if (getline && $0 == "read-only") found=1 } END { exit !found }' "$tmp/args" && grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
+
+output=$(CODEX_SANDBOX=danger-full-access CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'WARN: role=verifier declared=read-only effective=danger-full-access mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "danger-full-access") found=1 } END { exit !found }' "$tmp/args" && echo 1 || echo 0 )"
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]
