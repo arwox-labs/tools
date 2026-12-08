@@ -25,12 +25,10 @@ def count_write_paths(paths):
 
 def verdict_for(counts, max_shell, max_write):
     write = counts.get("write_repo", counts["write"])
-    if write > 0 and counts["codex"] == 0:
+    if write > 0:
         return "FAIL"
     if counts["todos"] == 0 and counts["parts"] > 50:
         return "FAIL"
-    if write > 0 and counts["codex"] > 0:
-        return "WARN"
     over_budget = counts["shell"] > max_shell
     if counts["codex"] == 0 and over_budget:
         return "FAIL"

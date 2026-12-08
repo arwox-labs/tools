@@ -14,6 +14,15 @@ init_file = root / ".agent" / "init.json"
 try:
     data = json.loads(init_file.read_text(encoding="utf-8"))
 except (OSError, json.JSONDecodeError) as exc:
+    passport = root / "docs" / "passport" / "init.md"
+    if not init_file.exists():
+        try:
+            has_passport = passport.is_file() and passport.stat().st_size > 0
+        except OSError:
+            has_passport = False
+        if not has_passport:
+            print(f"NEEDS {root}: docs/passport/init.md missing or empty")
+            raise SystemExit(2)
     print(f"FAIL {root}: cannot read .agent/init.json ({exc})")
     raise SystemExit(1)
 
@@ -29,6 +38,15 @@ for name in data["files"]:
     if not isinstance(name, str) or not (root / name).exists():
         print(f"FAIL {root}: listed file does not exist: {name}")
         raise SystemExit(1)
+
+passport = root / "docs" / "passport" / "init.md"
+try:
+    has_passport = passport.is_file() and passport.stat().st_size > 0
+except OSError:
+    has_passport = False
+if not has_passport:
+    print(f"NEEDS {root}: docs/passport/init.md missing or empty")
+    raise SystemExit(2)
 
 agents = root / "AGENTS.md"
 try:
