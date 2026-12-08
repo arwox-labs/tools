@@ -54,20 +54,16 @@ if [[ "$1" == "--help" || "$1" == "-h" ]]; then usage; exit 0; fi
 role=$1; shift
 spec=$(role_spec "$role") || { echo "codex-role: неизвестная роль '$role'" >&2; usage >&2; exit 2; }
 read -r model effort sandbox order <<<"$spec"
-launch_sandbox=danger-full-access
-if [[ "$sandbox" != "$launch_sandbox" && "$sandbox" == "read-only" ]]; then
+launch_sandbox=${CODEX_SANDBOX:-$sandbox}
+if [[ "$sandbox" != "$launch_sandbox" ]]; then
     printf 'WARN: role=%s declared=%s effective=%s mismatch=1\n' "$role" "$sandbox" "$launch_sandbox" >&2
 fi
 
 [[ $# -ge 1 ]] || { echo "codex-role: нужен atom-file" >&2; exit 2; }
 atom=$1; shift
 [[ -r "$atom" ]] || { echo "codex-role: нет файла '$atom'" >&2; exit 2; }
-if ! awk '
-    /^##[[:space:]]+(Roadmap|Дорожная карта)[[:space:]]*$/ || /^\*\*(Roadmap|Дорожная карта):\*\*[[:space:]]*$/ { in_roadmap=1; next }
-    in_roadmap && /^##[[:space:]]/ { in_roadmap=0 }
-    in_roadmap && /^[[:space:]]*-[[:space:]]+\[[ xX]\]/ { count++ }
-    END { exit !(count >= 2) }
-' "$atom"; then
+roadmap_check=${ROADMAP_CHECK:-$(dirname "$0")/roadmap-check}
+if ! "$roadmap_check" "$atom" >/dev/null; then
     printf 'RUNNER role=%s rc=2 reason=no-roadmap\n' "$role" >&2
     printf "ADD: раздел '## Roadmap' с 2+ пунктами '- [ ]' в %s\n" "$atom" >&2
     exit 2
@@ -95,8 +91,8 @@ mkdir -p "$out" || exit 2
 [[ -d "$project" ]] || { echo "codex-role: нет каталога проекта '$project'" >&2; exit 2; }
 
 artifact=$out/$(printf '%02d' "$order")-$role-$(basename "${atom%.md}").md
-atom_sha=$(sha256sum "$atom" | awk '{print $1}')
-runner_sha=$(sha256sum "$0" | awk '{print $1}')
+atom_sha=$(sha256sum "$atom" | cut -d' ' -f1)
+runner_sha=$(sha256sum "$0" | cut -d' ' -f1)
 timeout_s=$([[ "$sandbox" == "read-only" ]] && echo 300 || echo 1800)
 effective_sandbox=$sandbox
 effective_workdir=$project
@@ -123,16 +119,13 @@ fi
 
 prompt=$(cat "$atom")
 if [[ "$sandbox" == "read-only" ]]; then
+    prompt=$'SANDBOX: read-only. You cannot write files. Print the entire report to stdout; it is captured as the artifact. Do not attempt to create files.\n'"$prompt"
     bd_open_snapshot=$out/bd-open.json
     (cd "$project" && bd list --status=open --json) >"$bd_open_snapshot" 2>/dev/null || :
     prompt+=$'\n\nОткрытые атомы Beads: '"$bd_open_snapshot"$' (снимок, только чтение)'
 fi
 roles_file=/root/workspaces/tools/docs/roles/ROLES.md
-if [[ -r "$roles_file" ]] && role_rules=$(awk -v heading="## $role" '
-    $0 == heading { in_role = 1; next }
-    in_role && /^## / { exit }
-    in_role { print }
-' "$roles_file") && [[ -n "$role_rules" ]]; then
+if [[ -r "$roles_file" ]] && role_rules=$(sed -n "/^## $role$/,/^## /{ /^## $role$/d; /^## /d; p; }" "$roles_file") && [[ -n "$role_rules" ]]; then
     prompt+=$'\n\n'"$role_rules"
 fi
 prompt+=$'\n\nКниговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.'
@@ -147,7 +140,7 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     cp -f "$0" "$snapshot" && chmod +x "$snapshot" || { rm -f "$snapshot"; exit 2; }
     snapshot_args=("$role" "$atom" --project "$project" --out "$out")
     [[ -n "$repo" ]] && snapshot_args+=(--repo "$repo")
-    CODEX_ROLE_SNAPSHOT=$runner_sha bash "$snapshot" "${snapshot_args[@]}"
+    ROADMAP_CHECK=$(dirname "$0")/roadmap-check CODEX_ROLE_SNAPSHOT=$runner_sha bash "$snapshot" "${snapshot_args[@]}"
     exit $?
 fi
 snapshot=$0
@@ -185,7 +178,7 @@ if [[ "$sandbox" == "workspace-write" ]]; then
     }
     trap release_codex_role_lock EXIT
 fi
-before=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | awk '{print $1}')
+before=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | cut -d' ' -f1)
 transcript_path=${artifact%.md}.transcript.jsonl
 for previous in "$artifact" "$artifact.err" "$transcript_path"; do
     if [[ -e "$previous" || -L "$previous" ]]; then
@@ -223,7 +216,7 @@ elif [[ -n "$session_jsonl" ]]; then
         fi
     fi
 fi
-after=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | awk '{print $1}')
+after=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | cut -d' ' -f1)
 if [[ $rc -eq 124 ]]; then
     kill -TERM -$pgid 2>/dev/null || true
     sleep 5

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -u
+
+check_file() {
+    local file=$1
+    [[ -n "$file" && -r "$file" ]] || { printf 'ROADMAP: error\n'; return 2; }
+    awk '
+        /^##[[:space:]]+(Roadmap|Дорожная карта)[[:space:]]*$/ || /^\*\*(Roadmap|Дорожная карта):\*\*[[:space:]]*$/ { found=1; active=1; next }
+        active && /^##[[:space:]]/ { active=0 }
+        active && /^[[:space:]]*-[[:space:]]+\[[ x]\]/ { count++ }
+        END {
+            if (!found) { print "ROADMAP: missing"; exit 1 }
+            if (count < 2) { print "ROADMAP: short"; exit 1 }
+            print "ROADMAP: ok"
+        }
+    ' "$file"
+}
+
+if [[ ${1:-} == --selftest ]]; then
+    tmp=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$tmp"' EXIT
+    printf '## Roadmap\n- [ ] one\n- [x] two\n' >"$tmp/ok"
+    printf '## Plan\n- [ ] one\n' >"$tmp/missing"
+    printf '**Roadmap:**\n- [ ] one\n' >"$tmp/short"
+    passed=0
+    failed=0
+    check_file "$tmp/ok" >/dev/null; rc=$?; [[ $rc -eq 0 ]] && ((passed+=1)) || ((failed+=1))
+    check_file "$tmp/missing" >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]] && ((passed+=1)) || ((failed+=1))
+    check_file "$tmp/short" >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]] && ((passed+=1)) || ((failed+=1))
+    check_file '' >/dev/null 2>&1; rc=$?; [[ $rc -eq 2 ]] && ((passed+=1)) || ((failed+=1))
+    printf 'roadmap-check selftest: %d passed, %d failed\n' "$passed" "$failed"
+    (( failed == 0 ))
+    exit $?
+fi
+
+[[ $# -eq 1 ]] || { printf 'ROADMAP: error\n'; exit 2; }
+check_file "$1"
