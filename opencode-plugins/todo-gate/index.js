@@ -1,4 +1,6 @@
 import { claimsDone, openTodos } from "./detect.js"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
 export const LAW = "TODO-GATE [owner 07.12, HARD, every agent, every session]: the todo list is the roadmap and the acceptance record of THIS session. Every session keeps its OWN list in its OWN directory — its own roadmap: what I am doing now, what is left, what is already done. Rules the SYSTEM enforces: (1) create a todo list with todowrite BEFORE doing work; (2) an empty list is rejected — fill SMART items, each with a clear, checkable result; (3) while any item is pending or in_progress you may NOT claim done/pass/success/gotovo/vyplneno; (4) a new task starts a NEW list; (5) never drop items silently — a dropped item is unfinished work. Close each item with todowrite and fresh evidence."
 
@@ -12,6 +14,11 @@ export const NO_ACTIVE_TODO = "GATE[session]: нет активной задач
 // Every tool outside this safe read/control allowlist requires an active roadmap item.
 const READ_TOOLS = new Set(["read", "grep", "glob", "list", "todowrite", "question", "skill", "webfetch", "websearch"])
 const sessions = new Map()
+const todoDirectory = "/tmp/opencode/todo"
+
+export function __resetMemory() {
+  sessions.clear()
+}
 
 function isClosing(command) {
   return typeof command === "string" && ["git ", "gh ", "tail-guard", "atom-gate", "todo-gate", "task-block", "roadmap-check"].some((marker) => command.includes(marker))
@@ -22,6 +29,18 @@ function stateOf(id) {
   if (!s) {
     s = { armed: true, todos: [] }
     sessions.set(id, s)
+  }
+  if (s.todos.length === 0) {
+    try {
+      const safeID = String(id).replace(/[^A-Za-z0-9_-]/g, "_")
+      const todos = JSON.parse(readFileSync(join(todoDirectory, `${safeID}.json`), "utf8"))
+      if (Array.isArray(todos) && todos.length > 0) {
+        s.todos = todos
+        s.armed = false
+      }
+    } catch {
+      // Missing or malformed state is treated as an empty list.
+    }
   }
   return s
 }
@@ -34,6 +53,13 @@ export function gateTool(sessionID, tool, args) {
     if (todos.length === 0) throw new Error(EMPTY_LIST)
     s.todos = todos
     s.armed = false
+    try {
+      const safeID = String(sessionID || "current").replace(/[^A-Za-z0-9_-]/g, "_")
+      mkdirSync(todoDirectory, { recursive: true })
+      writeFileSync(join(todoDirectory, `${safeID}.json`), JSON.stringify(todos))
+    } catch {
+      // Persistence is best-effort; retain the in-memory gate state.
+    }
     return
   }
   const command = args?.command
