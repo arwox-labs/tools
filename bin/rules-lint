@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -u
+
+root=${1:-/root/workspaces/projects}
+if (($# > 1)) || [[ ! -d $root ]]; then
+  printf 'rules-lint: expected at most 1 existing root directory\n' >&2
+  exit 2
+fi
+
+tmp=$(mktemp) || exit 2
+trap 'rm -f "$tmp"' EXIT
+if ! find "$root" \
+  \( -type d \( -name .git -o -name .worktrees -o -name .agent-work -o -name .cache -o -name .tmp -o -name backup -o -name node_modules \) -prune \) -o \
+  \( -type f -name AGENTS.md -print0 \) >"$tmp"; then
+  printf 'rules-lint: failed to scan root\n' >&2
+  exit 2
+fi
+declare -a files=()
+mapfile -d '' -t files <"$tmp"
+
+patterns=(
+  "не (коммит|коммить|пушить|пушь)|do not commit|don't commit"
+  '--no-verify'
+  'atom-gate.{0,20}(отключ|off|disable)|отключ.{0,20}atom-gate'
+  'лид (сам )?пишет|lead writes code'
+  'без делегирован|не делегир'
+)
+names=(commit-ban verify-bypass gate-off lead-writes delegation-off)
+
+conflicts=0
+declare -a findings=()
+for file in "${files[@]}"; do
+  for i in "${!patterns[@]}"; do
+    matches=$(grep -Pin -- "${patterns[$i]}" "$file")
+    grep_rc=$?
+    if ((grep_rc > 1)); then
+      printf 'rules-lint: failed to read %s\n' "$file" >&2
+      exit 2
+    fi
+    while IFS=: read -r line_no line; do
+      [[ -n $line_no ]] || continue
+      [[ $line == *rules-lint:allow* ]] && continue
+      case ${names[$i]} in
+        commit-ban)
+          [[ $line =~ (secrets|credentials|\.env|keys|tokens) ]] && continue
+          ;;
+        verify-bypass)
+          prefix=${line%%--no-verify*}
+          prefix=${prefix,,}
+          [[ $prefix =~ (do[[:space:]]+not|don\'t|never) ]] && continue
+          [[ $line =~ (Forbidden|Prohibit|запрещ|never|нельзя) ]] && continue
+          ;;
+        lead-writes)
+          [[ $line =~ codex ]] && continue
+          ;;
+      esac
+      ((conflicts += 1))
+      findings+=("$file:$line_no: ${names[$i]}: ${line:0:120}")
+    done <<<"$matches"
+  done
+done
+
+printf 'RULES-LINT: files=%d conflicts=%d\n' "${#files[@]}" "$conflicts"
+printf '%s\n' "${findings[@]}"
