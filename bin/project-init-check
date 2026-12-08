@@ -3,6 +3,136 @@ set -u
 
 projects_root=/root/workspaces/projects
 
+if [[ ${1-} == --status-json && $# == 2 ]]; then
+  python3 - "$2" <<'PY'
+import json
+import os
+import pathlib
+import sys
+
+READY, NEEDS, INVALID, CONFLICT, OFF = 0, 1, 2, 3, 4
+
+class DuplicateKey(ValueError):
+    pass
+
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise DuplicateKey(key)
+        result[key] = value
+    return result
+
+def load_json(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=strict_object)
+
+def desired_state_error(path):
+    if not path.exists():
+        return None
+    try:
+        data = load_json(path)
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+        return "invalid_desired_state"
+    if not isinstance(data, dict):
+        return "invalid_desired_state"
+    allowed = {"schema_version", "profiles", "features", "managed", "max_parallel"}
+    if set(data) - allowed or "schema_version" not in data or "profiles" not in data:
+        return "invalid_desired_state"
+    if isinstance(data["schema_version"], bool) or not isinstance(data["schema_version"], int):
+        return "invalid_desired_state"
+    profiles = data["profiles"]
+    if not isinstance(profiles, list) or not profiles:
+        return "invalid_desired_state"
+    ids = set()
+    for profile in profiles:
+        if not isinstance(profile, dict) or set(profile) != {"id", "revision"}:
+            return "invalid_desired_state"
+        pid, revision = profile["id"], profile["revision"]
+        if not isinstance(pid, str) or not pid or pid in ids or not isinstance(revision, str) or not revision:
+            return "invalid_desired_state"
+        ids.add(pid)
+    for key in ("features", "managed"):
+        if key in data and (not isinstance(data[key], list) or any(not isinstance(v, str) for v in data[key])):
+            return "invalid_desired_state"
+    for name in data.get("managed", []):
+        path_value = pathlib.PurePath(name)
+        windows_value = pathlib.PureWindowsPath(name)
+        if path_value.is_absolute() or windows_value.is_absolute() or ".." in path_value.parts or ".." in windows_value.parts:
+            return "invalid_desired_state"
+    parallel = data.get("max_parallel")
+    if "max_parallel" in data and (isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= 10):
+        return "invalid_desired_state"
+    return None
+
+try:
+    requested = pathlib.Path(sys.argv[1])
+    root = requested.resolve(strict=True)
+    if not root.is_dir():
+        raise OSError("target is not a directory")
+    try:
+        target = os.path.relpath(root, pathlib.Path.cwd().resolve())
+    except OSError:
+        target = root.name
+    target = target.replace(os.sep, "/")
+    reasons = []
+    agent_dir = root / ".agent"
+    if (agent_dir / "init.off").exists():
+        verdict, code = "OFF", OFF
+        reasons.append("init_off")
+    else:
+        desired_error = desired_state_error(agent_dir / "project-init.json")
+        if desired_error:
+            reasons.append(desired_error)
+        init_path = agent_dir / "init.json"
+        init_data = None
+        if init_path.exists():
+            try:
+                init_data = load_json(init_path)
+                if not isinstance(init_data, dict) or not isinstance(init_data.get("files"), list) or any(not isinstance(x, str) for x in init_data["files"]):
+                    raise ValueError("corrupt init.json")
+            except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+                reasons.append("corrupt_init_json")
+        else:
+            reasons.append("missing_init_json")
+        passport = root / "docs" / "passport" / "init.md"
+        try:
+            if not passport.is_file() or passport.stat().st_size == 0:
+                reasons.append("missing_or_empty_passport")
+        except OSError:
+            reasons.append("missing_or_empty_passport")
+        if init_data is not None:
+            for name in init_data["files"]:
+                if not (root / name).exists():
+                    reasons.append("missing_listed_file")
+        agents = root / "AGENTS.md"
+        if agents.exists():
+            try:
+                with agents.open(encoding="utf-8") as stream:
+                    if sum(1 for _ in stream) > 120:
+                        reasons.append("agents_too_long")
+            except (OSError, UnicodeError) as exc:
+                raise OSError("cannot read AGENTS.md") from exc
+        if desired_error:
+            verdict, code = "INVALID", INVALID
+        elif "corrupt_init_json" in reasons or "agents_too_long" in reasons:
+            verdict, code = "CONFLICT", CONFLICT
+        elif len(reasons) > (1 if "missing_init_json" in reasons else 0):
+            verdict, code = "NEEDS", NEEDS
+        elif "missing_init_json" in reasons:
+            verdict, code = "NEEDS", NEEDS
+        else:
+            verdict, code = "READY", READY
+    print(json.dumps({"version": 1, "verdict": verdict, "target": target, "reasons": reasons}, separators=(",", ":")))
+    raise SystemExit(code)
+except SystemExit:
+    raise
+except Exception as exc:
+    print(f"project-init-check: {exc}", file=sys.stderr)
+    raise SystemExit(5)
+PY
+  exit $?
+fi
+
 check_project() {
   python3 - "$1" <<'PY'
 import json

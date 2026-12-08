@@ -6,7 +6,7 @@ template=/root/workspaces/tools/templates/project-init-passport.md
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=11
+total=17
 
 pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
@@ -79,6 +79,42 @@ check_case() {
 if check_case no_passport missing NEEDS 2; then pass checker_missing_passport; else fail checker_missing_passport 'ожидалось NEEDS и код 2'; fi
 if check_case empty empty NEEDS 2; then pass checker_empty_passport; else fail checker_empty_passport 'ожидалось NEEDS и код 2'; fi
 if check_case filled filled OK 0; then pass checker_nonempty_passport; else fail checker_nonempty_passport 'ожидалось OK и код 0'; fi
+
+status_case() {
+  local name=$1 expected=$2 expected_rc=$3 dir="$tmp/status_$1" output rc verdict
+  mkdir -p "$dir/.agent"
+  if [[ $name != status_json_needs ]]; then
+    mkdir -p "$dir/docs/passport"
+    printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$dir/.agent/init.json"
+    printf 'passport\n' > "$dir/docs/passport/init.md"
+  fi
+  case $name in
+    status_json_ready) write_desired "$dir" '{"schema_version":1,"profiles":[{"id":"base","revision":"1"}]}' ;;
+    status_json_invalid_unknown_key) write_desired "$dir" '{"schema_version":1,"profiles":[{"id":"base","revision":"1"}],"unexpected":true}' ;;
+    status_json_invalid_dup_profile) write_desired "$dir" '{"schema_version":1,"profiles":[{"id":"base","revision":"1"},{"id":"base","revision":"2"}]}' ;;
+    status_json_invalid_max_parallel) write_desired "$dir" '{"schema_version":1,"profiles":[{"id":"base","revision":"1"}],"max_parallel":11}' ;;
+    status_json_off) : > "$dir/.agent/init.off" ;;
+  esac
+  output=$("$checker" --status-json "$dir" 2>&1); rc=$?
+  verdict=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["verdict"])' <<< "$output") || return 1
+  [[ $verdict == "$expected" && $rc -eq $expected_rc ]]
+}
+write_desired() {
+  printf '%s\n' "$2" > "$1/.agent/project-init.json"
+}
+if status_case status_json_ready READY 0; then pass status_json_ready; else fail status_json_ready 'ожидался READY и код 0'; fi
+
+needs="$tmp/status_needs"
+mkdir -p "$needs"
+if status_case status_json_needs NEEDS 1; then pass status_json_needs; else fail status_json_needs 'ожидался NEEDS и код 1'; fi
+
+if status_case status_json_invalid_unknown_key INVALID 2; then pass status_json_invalid_unknown_key; else fail status_json_invalid_unknown_key 'ожидался INVALID и код 2 для неизвестного ключа'; fi
+
+if status_case status_json_invalid_dup_profile INVALID 2; then pass status_json_invalid_dup_profile; else fail status_json_invalid_dup_profile 'ожидался INVALID и код 2 для дублирующегося профиля'; fi
+
+if status_case status_json_invalid_max_parallel INVALID 2; then pass status_json_invalid_max_parallel; else fail status_json_invalid_max_parallel 'ожидался INVALID и код 2 для max_parallel вне диапазона'; fi
+
+if status_case status_json_off OFF 4; then pass status_json_off; else fail status_json_off 'ожидался OFF и код 4'; fi
 
 printf 'project-init-test: %s passed, %s failed\n' "$ok" "$((total - ok))"
 [[ $ok -eq $total ]]
