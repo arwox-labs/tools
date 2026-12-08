@@ -34,6 +34,7 @@ check() {
   fi
 }
 has_result() { grep -q '^RESULT: repos=' "$1"; }
+has_unique_retry_branch() { git -C "$fallback_repo" branch --list 'claude/wip-snapshot-[0-9]*-[0-9]*' | grep -Eq 'claude/wip-snapshot-[0-9]{8}T[0-9]{6}Z-[0-9]+(-[0-9]+)?'; }
 check 'script creates and exports atom card' grep -Eq 'github-clean-atom\.md|ATOM_CARD' "$script_dir/github-clean"
 
 atom_card=$tmp_root/github-clean-atom.md
@@ -137,7 +138,7 @@ EOF
 chmod +x "$tmp_root/mock-bin/git"
 REAL_GIT=$real_git PATH="$tmp_root/mock-bin:$PATH" "$script_dir/github-clean" --root "$work" > "$tmp_root/fallback.out" || true
 check 'occupied name did not receive a commit on current branch' test "$(git -C "$fallback_repo" rev-parse wip-test)" = "$(git -C "$fallback_repo" rev-parse "$fallback_branch")"
-check 'retry branch includes wip marker and process id' git -C "$fallback_repo" branch --list 'claude/wip-snapshot-[0-9]*-[0-9]*' | grep -Eq 'claude/wip-snapshot-[0-9]{8}T[0-9]{6}Z-[0-9]+(-[0-9]+)?'
+check 'retry branch includes wip marker and process id' has_unique_retry_branch
 check 'retry branch commits and pushes snapshot' grep -q "repo=$fallback_repo status=committed pushed=yes" "$tmp_root/fallback.out"
 check 'current branch commit path removed' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
 check 'fallback counter remains zero' grep -q ' fallback=0$' "$tmp_root/fallback.out"
