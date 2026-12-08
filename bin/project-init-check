@@ -64,6 +64,30 @@ def desired_state_error(path):
         return "invalid_desired_state"
     return None
 
+def agents_max_lines(init_data):
+    value = init_data.get("agents_max_lines") if isinstance(init_data, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 120
+
+def index_missing_rules(root, agents_text):
+    import re
+    match = re.search(r"(?m)^Полный контракт:\s*(\S.*?)\s*$", agents_text)
+    if not match:
+        return False
+    contract = pathlib.Path(match.group(1))
+    if not contract.is_absolute():
+        contract = root / contract
+    try:
+        contract_text = contract.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    required = {int(m.group(1)) for m in re.finditer(r"(?m)^([0-9]+)\.", contract_text)}
+    covered = set()
+    for m in re.finditer(r"§\s*([0-9]+)(?:\s*[–-]\s*([0-9]+))?", agents_text):
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else start
+        covered.update(range(min(start, end), max(start, end) + 1))
+    return bool(required - covered)
+
 try:
     requested = pathlib.Path(sys.argv[1])
     root = requested.resolve(strict=True)
@@ -107,14 +131,16 @@ try:
         agents = root / "AGENTS.md"
         if agents.exists():
             try:
-                with agents.open(encoding="utf-8") as stream:
-                    if sum(1 for _ in stream) > 120:
-                        reasons.append("agents_too_long")
+                agents_text = agents.read_text(encoding="utf-8")
+                if len(agents_text.splitlines()) > agents_max_lines(init_data):
+                    reasons.append("agents_too_long")
+                if index_missing_rules(root, agents_text):
+                    reasons.append("index_missing_rules")
             except (OSError, UnicodeError) as exc:
                 raise OSError("cannot read AGENTS.md") from exc
         if desired_error:
             verdict, code = "INVALID", INVALID
-        elif "corrupt_init_json" in reasons or "agents_too_long" in reasons:
+        elif "corrupt_init_json" in reasons or "agents_too_long" in reasons or "index_missing_rules" in reasons:
             verdict, code = "CONFLICT", CONFLICT
         elif len(reasons) > (1 if "missing_init_json" in reasons else 0):
             verdict, code = "NEEDS", NEEDS
@@ -185,9 +211,32 @@ try:
 except OSError as exc:
     print(f"FAIL {root}: cannot read AGENTS.md ({exc})")
     raise SystemExit(1)
-if lines > 120:
-    print(f"FAIL {root}: AGENTS.md has {lines} lines (maximum 120)")
+limit = data.get("agents_max_lines", 120)
+if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+    limit = 120
+if lines > limit:
+    print(f"FAIL {root}: AGENTS.md has {lines} lines (maximum {limit})")
     raise SystemExit(1)
+agents_text = agents.read_text(encoding="utf-8")
+import re
+match = re.search(r"(?m)^Полный контракт:\s*(\S.*?)\s*$", agents_text)
+if match:
+    contract = pathlib.Path(match.group(1))
+    if not contract.is_absolute():
+        contract = root / contract
+    try:
+        contract_text = contract.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        contract_text = ""
+    required_rules = {int(m.group(1)) for m in re.finditer(r"(?m)^([0-9]+)\.", contract_text)}
+    covered = set()
+    for m in re.finditer(r"§\s*([0-9]+)(?:\s*[–-]\s*([0-9]+))?", agents_text):
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else start
+        covered.update(range(min(start, end), max(start, end) + 1))
+    if required_rules - covered:
+        print(f"CONFLICT {root}: index_missing_rules")
+        raise SystemExit(3)
 print(f"OK {root}")
 PY
 }

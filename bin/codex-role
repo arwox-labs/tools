@@ -54,10 +54,6 @@ if [[ "$1" == "--help" || "$1" == "-h" ]]; then usage; exit 0; fi
 role=$1; shift
 spec=$(role_spec "$role") || { echo "codex-role: неизвестная роль '$role'" >&2; usage >&2; exit 2; }
 read -r model effort sandbox order <<<"$spec"
-launch_sandbox=${CODEX_SANDBOX:-$sandbox}
-if [[ "$sandbox" != "$launch_sandbox" ]]; then
-    printf 'WARN: role=%s declared=%s effective=%s mismatch=1\n' "$role" "$sandbox" "$launch_sandbox" >&2
-fi
 
 [[ $# -ge 1 ]] || { echo "codex-role: нужен atom-file" >&2; exit 2; }
 atom=$1; shift
@@ -72,14 +68,32 @@ fi
 project=$PWD
 out=$OUT_ROOT
 repo=
+write_passport=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --project) project=${2:?}; shift 2 ;;
         --out)     out=${2:?}; shift 2 ;;
         --repo)    repo=${2:?}; shift 2 ;;
+        --write-passport)
+            [[ $# -ge 2 ]] || { echo 'codex-role: --write-passport требует абсолютный путь' >&2; exit 2; }
+            write_passport=$2
+            shift 2
+            ;;
         *) echo "codex-role: лишний аргумент '$1'" >&2; exit 2 ;;
     esac
 done
+
+if [[ -n "$write_passport" ]]; then
+    [[ "$role" == verifier ]] || { echo 'codex-role: --write-passport разрешён только роли verifier' >&2; exit 2; }
+    [[ "$write_passport" == /* ]] || { echo 'codex-role: --write-passport требует абсолютный путь' >&2; exit 2; }
+    sandbox=workspace-write
+    launch_sandbox=workspace-write
+else
+    launch_sandbox=${CODEX_SANDBOX:-$sandbox}
+fi
+if [[ "$sandbox" != "$launch_sandbox" ]]; then
+    printf 'WARN: role=%s declared=%s effective=%s mismatch=1\n' "$role" "$sandbox" "$launch_sandbox" >&2
+fi
 
 # Постоянное место артефактов: /tmp запрещён владельцем 28.11.
 case "$out" in
@@ -124,6 +138,9 @@ if [[ "$sandbox" == "read-only" ]]; then
     (cd "$project" && bd list --status=open --json) >"$bd_open_snapshot" 2>/dev/null || :
     prompt+=$'\n\nОткрытые атомы Beads: '"$bd_open_snapshot"$' (снимок, только чтение)'
 fi
+if [[ -n "$write_passport" ]]; then
+    prompt=$'SANDBOX: workspace-write. You may create exactly '"$write_passport"$' and nothing else; the artifact is still your report.\n'"$prompt"
+fi
 roles_file=/root/workspaces/tools/docs/roles/ROLES.md
 if [[ -r "$roles_file" ]] && role_rules=$(sed -n "/^## $role$/,/^## /{ /^## $role$/d; /^## /d; p; }" "$roles_file") && [[ -n "$role_rules" ]]; then
     prompt+=$'\n\n'"$role_rules"
@@ -140,6 +157,7 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     cp -f "$0" "$snapshot" && chmod +x "$snapshot" || { rm -f "$snapshot"; exit 2; }
     snapshot_args=("$role" "$atom" --project "$project" --out "$out")
     [[ -n "$repo" ]] && snapshot_args+=(--repo "$repo")
+    [[ -n "$write_passport" ]] && snapshot_args+=(--write-passport "$write_passport")
     ROADMAP_CHECK=$(dirname "$0")/roadmap-check CODEX_ROLE_SNAPSHOT=$runner_sha bash "$snapshot" "${snapshot_args[@]}"
     exit $?
 fi
@@ -246,7 +264,7 @@ if [[ $rc -ne 0 ]]; then
     head -3 "$artifact.err" >&2
     exit "$rc"
 fi
-if [[ $rc -eq 0 && $sandbox == workspace-write && $before == $after ]]; then
+if [[ $rc -eq 0 && $sandbox == workspace-write && -z "$write_passport" && $before == $after ]]; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s nochange=1 transcript=%s\n' \
         "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$transcript"
     exit 1
