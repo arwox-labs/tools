@@ -70,7 +70,8 @@ check 'ahead RESULT field' grep -Eq '^RESULT: .*ahead=[0-9]+' "$tmp_root/ahead.o
 
 printf '\357\273\277untracked payload\n' > "$repo/new.txt"
 "$script_dir/github-clean" --root "$work" > "$tmp_root/dirty.out"
-branch="claude/wip-snapshot-$(date -u +%Y%m%d)"
+branch=$(git -C "$repo" branch --list 'claude/wip-snapshot-*' | sed 's/^[* ]*//' | tail -n 1)
+check 'snapshot branch includes unique timestamp and process id' grep -Eq '^claude/wip-snapshot-[0-9]{8}T[0-9]{6}Z-[0-9]+$' <<< "$branch"
 check 'dirty commit exists' git -C "$repo" log -1 --format=%s "$branch"
 check 'remote has snapshot branch' git --git-dir="$remote" show-ref --verify --quiet "refs/heads/$branch"
 check 'dirty repo is clean after sweep' test -z "$(git -C "$repo" status --porcelain)"
@@ -79,7 +80,7 @@ check 'dirty RESULT line' has_result "$tmp_root/dirty.out"
 printf '\357\273\277session-scoped todo payload\n' > "$repo/session.txt"
 OPENCODE_SESSION_ID=fake TODO_GATE_TODOS_JSON='[{"status":"in_progress"}]' \
   "$script_dir/github-clean" --root "$work" > "$tmp_root/session.out"
-check 'session todo does not block snapshot commit' git -C "$repo" log -1 --format=%s "$branch"
+check 'session todo does not block snapshot commit' git -C "$repo" log -1 --format=%s
 check 'session sweep reports committed' grep -q "repo=$repo status=committed pushed=yes" "$tmp_root/session.out"
 
 gate_output=$(TODO_GATE_SKIP=1 TODO_GATE_TODOS_JSON='[]' "$script_dir/todo-gate" 2>&1)
@@ -121,15 +122,26 @@ git -C "$fallback_repo" add tracked.txt
 git -C "$fallback_repo" commit -m initial >/dev/null
 git -C "$fallback_repo" push -u origin main >/dev/null 2>&1
 git -C "$fallback_repo" switch -c wip-test >/dev/null
-fallback_branch="claude/wip-snapshot-$(date -u +%Y%m%d)"
+fallback_branch="claude/wip-snapshot-occupied"
 git -C "$fallback_repo" branch "$fallback_branch"
 printf 'fallback payload\n' > "$fallback_repo/fallback.txt"
-"$script_dir/github-clean" --root "$work" > "$tmp_root/fallback.out" || true
-check 'fallback commit is on current branch' grep -Eq '^chore\(wip\): snapshot [0-9]{8}T[0-9]{6}Z @ wip-test$' <(git -C "$fallback_repo" log -1 --format=%s wip-test)
-check 'fallback leaves current branch selected' test "$(git -C "$fallback_repo" branch --show-current)" = wip-test
-check 'fallback report reason' grep -q "repo=$fallback_repo status=committed pushed=yes reason=committed-on-current-branch" "$tmp_root/fallback.out"
-check 'fallback counter is one' grep -q ' fallback=1$' "$tmp_root/fallback.out"
-check 'fallback commit pushed to origin current branch' git --git-dir="$fallback_remote" show-ref --verify --quiet refs/heads/wip-test
+mkdir -p "$tmp_root/mock-bin"
+real_git=$(command -v git)
+cat > "$tmp_root/mock-bin/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${3-} == switch && ${4-} == -c ]]; then
+  "$REAL_GIT" -C "$2" branch "$5" 2>/dev/null || true
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$tmp_root/mock-bin/git"
+REAL_GIT=$real_git PATH="$tmp_root/mock-bin:$PATH" "$script_dir/github-clean" --root "$work" > "$tmp_root/fallback.out" || true
+check 'occupied name did not receive a commit on current branch' test "$(git -C "$fallback_repo" rev-parse wip-test)" = "$(git -C "$fallback_repo" rev-parse "$fallback_branch")"
+check 'retry branch includes wip marker and process id' git -C "$fallback_repo" branch --list 'claude/wip-snapshot-[0-9]*-[0-9]*' | grep -Eq 'claude/wip-snapshot-[0-9]{8}T[0-9]{6}Z-[0-9]+(-[0-9]+)?'
+check 'retry branch commits and pushes snapshot' grep -q "repo=$fallback_repo status=committed pushed=yes" "$tmp_root/fallback.out"
+check 'current branch commit path removed' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
+check 'fallback counter remains zero' grep -q ' fallback=0$' "$tmp_root/fallback.out"
+check 'no commit-on-current-branch implementation remains' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
 
 printf '%s: %d/%d ok\n' github-clean-test "$passed" "$checks"
 ((passed == checks))
