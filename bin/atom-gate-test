@@ -5,7 +5,7 @@ gate=$(cd -- "$(dirname -- "$0")" && pwd)/atom-gate
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/atom-gate-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
 passed=0
-total=11
+total=13
 check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
 init_repo() {
     mkdir -p "$1"
@@ -24,6 +24,9 @@ valid_card() {
 Не менять другие файлы и не подключать гейт к хукам.
 ## Провал
 Любой красный сценарий или пропуск блокировки означает провал.
+## Roadmap
+- [ ] Проверка первой части
+- [x] Проверка второй части
 Дополнительный текст для достижения минимального объёма карточки.
 EOF
 }
@@ -40,6 +43,9 @@ Do not modify other files or connect the gate to hooks.
 ## Fail
 Any failing scenario or skipped required block means the atom failed.
 Additional text ensures this card is at least 200 characters long.
+## Roadmap
+- [ ] First check
+- [x] Second check
 EOF
 }
 bold_russian_card() {
@@ -49,6 +55,9 @@ bold_russian_card() {
 **Проверки:** Проверить обязательные сценарии, включая ошибочные входы.
 **Запреты:** Не менять другие файлы и не подключать гейт к хукам.
 **Провал:** Любой красный сценарий означает провал этой карточки.
+**Дорожная карта:**
+- [ ] Первая проверка
+- [x] Вторая проверка
 Дополнительный текст обеспечивает достаточный объём карточки атома.
 EOF
 }
@@ -71,6 +80,24 @@ git -C "$repo" add change
 output=$("$gate" "$repo" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: no card'* && "$output" == *'UNBLOCK:'* ]] && echo 1 || echo 0 )"
 
+repo9=$tmp/no-roadmap
+init_repo "$repo9"
+printf x >"$repo9/change"
+mkdir -p "$repo9/.agent-work/atoms"
+valid_card "$repo9/.agent-work/atoms/work.md"
+sed -i '/## Roadmap/,$d' "$repo9/.agent-work/atoms/work.md"
+git -C "$repo9" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo9" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: no roadmap'* && "$output" == *'UNBLOCK:'* ]] && echo 1 || echo 0 )"
+
+repo10=$tmp/roadmap
+init_repo "$repo10"
+printf x >"$repo10/change"
+valid_card "$repo10/.agent-work/atoms/work.md"
+git -C "$repo10" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo10" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* ]] && echo 1 || echo 0 )"
+
 valid_card "$repo/.agent-work/atoms/work.md"
 git -C "$repo" add .agent-work/atoms/work.md
 output=$("$gate" "$repo" 2>&1); rc=$?
@@ -81,7 +108,7 @@ init_repo "$repo2"
 printf x >"$repo2/change"
 mkdir -p "$repo2/.agent-work/atoms"
 valid_card "$repo2/.agent-work/atoms/work.md"
-sed -i '/Проверк/d' "$repo2/.agent-work/atoms/work.md"
+sed -i '/^## Проверки/,+1d' "$repo2/.agent-work/atoms/work.md"
 git -C "$repo2" add change .agent-work/atoms/work.md
 output=$("$gate" "$repo2" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: weak card'* ]] && echo 1 || echo 0 )"
@@ -133,6 +160,7 @@ init_repo "$repo8"
 printf x >"$repo8/change"
 mkdir -p "$repo8/.agent-work/atoms"
 printf '%s\n' '**Цель:** цель **Проверки:** проверки **Запреты:** запреты **Провал:** провал' >"$repo8/.agent-work/atoms/work.md"
+printf '%s\n' '## Roadmap' '- [ ] Первый пункт' '- [ ] Второй пункт' >>"$repo8/.agent-work/atoms/work.md"
 git -C "$repo8" add change .agent-work/atoms/work.md
 output=$("$gate" "$repo8" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: weak card'* ]] && echo 1 || echo 0 )"

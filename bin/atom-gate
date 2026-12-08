@@ -55,6 +55,16 @@ if [[ -z "$card" || ! -f "$card" || ! -r "$card" ]]; then
 fi
 
 content=$(cat -- "$card" 2>/dev/null) || exit 2
+if ! awk '
+    /^##[[:space:]]+(Roadmap|Дорожная карта)[[:space:]]*$/ || /^\*\*(Roadmap|Дорожная карта):\*\*[[:space:]]*$/ { in_roadmap=1; next }
+    in_roadmap && /^##[[:space:]]/ { in_roadmap=0 }
+    in_roadmap && /^[[:space:]]*-[[:space:]]+\[[ xX]\]/ { count++ }
+    END { exit !(count >= 2) }
+' <<<"$content"; then
+    printf 'ATOM-GATE: no roadmap %s\n' "$card"
+    unblock
+    exit 1
+fi
 length=$(printf '%s' "$content" | wc -m | tr -d '[:space:]')
 if ((length < 200)) || ! grep -Eqi '^[[:space:]#*]*(Цель|Goal)' <<<"$content" || \
    ! grep -Eqi '^[[:space:]#*]*(Проверк|Check)' <<<"$content" || \
