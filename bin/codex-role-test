@@ -5,7 +5,7 @@ runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
 passed=0
-total=8
+total=11
 check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
@@ -55,6 +55,16 @@ check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=reviewer'* && "$output" != 
 
 output=$(CODEX_SANDBOX=danger-full-access CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && "$output" == *'WARN: role=verifier declared=read-only effective=danger-full-access mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "danger-full-access") found=1 } END { exit !found }' "$tmp/args" && echo 1 || echo 0 )"
+
+passport=/tmp/x.md
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --write-passport "$passport" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=verifier'* && "$output" != *'mismatch'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && grep -Fq "$passport" "$tmp/args" && grep -Fq 'You may create exactly' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
+
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --write-passport "$passport" 2>&1); rc=$?
+check "$( [[ $rc -eq 2 && "$output" == *'только роли verifier'* ]] && echo 1 || echo 0 )"
+
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --write-passport relative.md 2>&1); rc=$?
+check "$( [[ $rc -eq 2 && "$output" == *'абсолютный путь'* ]] && echo 1 || echo 0 )"
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]

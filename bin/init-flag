@@ -103,7 +103,8 @@ def check(directory):
 
 
 def write_flag(args):
-    target = Path(args.directory) / '.agent' / 'init.json'
+    directory = Path(args.directory)
+    target = directory / '.agent' / 'init.json'
     try:
         stack = [x.strip() for x in args.stack.split(',') if x.strip()]
         skills = json.loads(args.skills) if args.skills is not None else []
@@ -128,6 +129,13 @@ def write_flag(args):
             if key not in seen:
                 seen.add(key)
                 merged_skills.append(skill)
+        old_files = existing.get('files', [])
+        if not isinstance(old_files, list):
+            old_files = []
+        files = list(old_files)
+        for relative in ('AGENTS.md', 'docs/architecture.md', 'docs/passport/init.md'):
+            if (directory / relative).is_file() and relative not in files:
+                files.append(relative)
         payload = dict(existing)
         payload.update({
             'contract': args.contract,
@@ -135,7 +143,7 @@ def write_flag(args):
             'hash': args.hash if args.hash is not None else '',
             'stack': stack,
             'version': existing.get('version', int(args.contract) if args.contract.isdigit() else 1),
-            'files': existing.get('files', []),
+            'files': files,
             'skills': merged_skills,
             'init_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'by': 'init-flag',
@@ -143,11 +151,38 @@ def write_flag(args):
         comparable = dict(existing); comparable.pop('init_at', None)
         desired = dict(payload); desired.pop('init_at', None)
         if target.is_file() and comparable == desired:
+            if args.timeline:
+                append_timeline(directory, files)
             return 0
         atomic_json(target, payload)
+        if args.timeline:
+            append_timeline(directory, files)
         return 0
     except (OSError, TypeError, ValueError):
         return 2
+
+
+def append_timeline(directory, files):
+    path = directory / 'docs' / 'TIMELINE.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    today = datetime.date.today().isoformat()
+    try:
+        content = path.read_text(encoding='utf-8') if path.is_file() else ''
+        if any(today in line and 'инициализация' in line.lower() for line in content.splitlines()):
+            return
+        lines = content.splitlines()
+        has_table = any(
+            '|' in header and '|' in separator and re.fullmatch(r'\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*', separator)
+            for header, separator in zip(lines, lines[1:])
+        )
+        row = (f"| {today} | инициализация проекта | init-flag write | {', '.join(files)} |"
+               if has_table else f"- {today} — инициализация проекта (init-flag write)")
+        with path.open('a', encoding='utf-8') as timeline:
+            if content and not content.endswith('\n'):
+                timeline.write('\n')
+            timeline.write(row + '\n')
+    except OSError:
+        raise
 
 
 def needs(args):
@@ -207,7 +242,7 @@ def main():
     parser = argparse.ArgumentParser(add_help=True)
     subs = parser.add_subparsers(dest='command')
     c = subs.add_parser('check'); c.add_argument('directory')
-    w = subs.add_parser('write'); w.add_argument('directory'); w.add_argument('--contract', required=True); w.add_argument('--stack', required=True); w.add_argument('--skills'); w.add_argument('--hash')
+    w = subs.add_parser('write'); w.add_argument('directory'); w.add_argument('--contract', required=True); w.add_argument('--stack', required=True); w.add_argument('--skills'); w.add_argument('--hash'); w.add_argument('--timeline', action='store_true')
     n = subs.add_parser('needs'); n.add_argument('directory'); n.add_argument('--stack', required=True); n.add_argument('--why', required=True); n.add_argument('--bd')
     parser.add_argument('--self-test', action='store_true')
     try:

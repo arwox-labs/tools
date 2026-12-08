@@ -6,7 +6,7 @@ template=/root/workspaces/tools/templates/project-init-passport.md
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=17
+total=19
 
 pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
@@ -39,10 +39,12 @@ if command -v git >/dev/null 2>&1; then
     if "$init_flag" write "$fork/clone" --contract 1 --stack node.js && check_state "$fork/clone" needs 0; then pass fork_write_ready; else fail fork_write_ready 'без паспорта ожидалось STATE=needs (0)'; fi
     if passport "$fork/clone"; then pass fork_passport_created; else fail fork_passport_created 'паспорт не создан или число заголовков не равно 11'; fi
     if [[ -f "$fork/clone/.agent/init.json" ]]; then
-      before=$(sha256sum "$fork/clone/.agent/init.json" | cut -d' ' -f1)
       if "$init_flag" write "$fork/clone" --contract 1 --stack node.js; then
-        after=$(sha256sum "$fork/clone/.agent/init.json" | cut -d' ' -f1)
-        if [[ "$before" == "$after" ]]; then pass fork_repeat_write_hash; else fail fork_repeat_write_hash 'повторный write изменил хеш'; fi
+        before=$(sha256sum "$fork/clone/.agent/init.json" | cut -d' ' -f1)
+        if "$init_flag" write "$fork/clone" --contract 1 --stack node.js; then
+          after=$(sha256sum "$fork/clone/.agent/init.json" | cut -d' ' -f1)
+          if [[ "$before" == "$after" ]]; then pass fork_repeat_write_hash; else fail fork_repeat_write_hash 'повторный write изменил хеш'; fi
+        else fail fork_repeat_write_hash 'повторный write завершился ошибкой'; fi
       else fail fork_repeat_write_hash 'повторный write завершился ошибкой'; fi
     else fail fork_repeat_write_hash 'флаг инициализации отсутствует'; fi
   else fail fork_first_entry 'не удалось создать репозиторий и клон'; fi
@@ -115,6 +117,27 @@ if status_case status_json_invalid_dup_profile INVALID 2; then pass status_json_
 if status_case status_json_invalid_max_parallel INVALID 2; then pass status_json_invalid_max_parallel; else fail status_json_invalid_max_parallel 'ожидался INVALID и код 2 для max_parallel вне диапазона'; fi
 
 if status_case status_json_off OFF 4; then pass status_json_off; else fail status_json_off 'ожидался OFF и код 4'; fi
+
+long_agents="$tmp/agents_limit_200"
+mkdir -p "$long_agents/.agent" "$long_agents/docs/passport"
+printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test","agents_max_lines":200}\n' > "$long_agents/.agent/init.json"
+printf 'passport\n' > "$long_agents/docs/passport/init.md"
+seq 150 | sed 's/.*/line/' > "$long_agents/AGENTS.md"
+output=$("$checker" --status-json "$long_agents" 2>&1); rc=$?
+if [[ $rc -eq 0 && $(python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' <<< "$output") == READY ]]; then
+  if "$checker" "$long_agents" >/dev/null 2>&1; then pass agents_project_limit_200; else fail agents_project_limit_200 'check_project rechazó 150 líneas con máximo 200'; fi
+else fail agents_project_limit_200 'status-json no dio READY para 150 líneas con máximo 200'; fi
+
+index="$tmp/index_missing_rules"
+mkdir -p "$index/.agent" "$index/docs/passport" "$index/docs"
+printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$index/.agent/init.json"
+printf 'passport\n' > "$index/docs/passport/init.md"
+printf 'Полный контракт: docs/contract.md\n\n§1\n' > "$index/AGENTS.md"
+printf '1. rule one\n2. rule two\n3. rule three\n' > "$index/docs/contract.md"
+output=$("$checker" --status-json "$index" 2>&1); rc=$?
+if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"]+" "+",".join(d["reasons"]))' <<< "$output") == *'CONFLICT index_missing_rules'* ]]; then
+  pass index_missing_rules_conflict
+else fail index_missing_rules_conflict 'ожидались CONFLICT, index_missing_rules и код 3'; fi
 
 printf 'project-init-test: %s passed, %s failed\n' "$ok" "$((total - ok))"
 [[ $ok -eq $total ]]
