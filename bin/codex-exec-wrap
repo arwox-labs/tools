@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -u
+
+usage() {
+    printf 'usage: codex-exec-wrap <atom-file> -- <arguments for codex exec>\n' >&2
+}
+
+if [[ $# -lt 1 ]]; then
+    usage
+    exit 2
+fi
+
+atom=$1
+shift
+
+if [[ ${1:-} != -- ]]; then
+    usage
+    exit 2
+fi
+shift
+
+if ! "$(dirname "$0")/roadmap-check" "$atom" >/dev/null 2>&1; then
+    printf 'CODEX-EXEC-WRAP: no roadmap %s\n' "$atom" >&2
+    exit 2
+fi
+
+exec codex "$@"

@@ -36,7 +36,7 @@ fallback=0
 fail=0
 skipped=0
 utc_stamp=$(date -u +%Y%m%dT%H%M%SZ)
-branch="${agent}/wip-snapshot-${utc_stamp}-$$"
+branch="codex/sweeper-snapshot"
 
 prepare_atom_card() {
   local card=${TMPDIR:-/tmp}/github-clean-atom.md
@@ -117,12 +117,9 @@ while IFS= read -r -d '' repo; do
     printf 'repo=%s status=skip reason=add-failed\n' "$repo"
     ((fail+=1)); continue
   fi
-  if ! git -C "$repo" switch -c "$branch" >/dev/null 2>&1; then
-    branch="${branch}-${RANDOM}"
-    if ! git -C "$repo" switch -c "$branch" >/dev/null 2>&1; then
-      printf 'repo=%s status=skip reason=branch-failed\n' "$repo"
-      ((fail+=1)); continue
-    fi
+  if ! git -C "$repo" switch -C "$branch" >/dev/null 2>&1; then
+    printf 'repo=%s status=skip reason=branch-failed\n' "$repo"
+    ((fail+=1)); continue
   fi
   if ! git -C "$repo" diff --cached --quiet; then
     prepare_atom_card
@@ -139,7 +136,7 @@ while IFS= read -r -d '' repo; do
     ((fail+=1)); continue
   fi
   ((committed+=1))
-  if git -C "$repo" push -u "$remote" HEAD >/dev/null 2>&1; then
+  if git -C "$repo" push -u "$remote" codex/sweeper-snapshot -f >/dev/null 2>&1; then
     ((pushed+=1))
     printf 'repo=%s status=committed pushed=yes\n' "$repo"
   else

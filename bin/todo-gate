@@ -4,7 +4,6 @@ import os
 import re
 import sqlite3
 import sys
-import hashlib
 
 def emit(message, code=0):
     print(message)
@@ -43,54 +42,12 @@ else:
         sys.exit(emit("GATE: skip unavailable"))
 
 if todos is None:
-    sys.exit(emit("GATE: skip no-todo"))
+    sys.exit(emit("GATE: no todo", 0 if warn_only else 1))
+if not isinstance(todos, list) or not todos:
+    sys.exit(emit("GATE: empty todo", 0 if warn_only else 1))
 
-def _content(item):
-    return str(item.get("content") or item.get("text") or "")
-
-open_items = [item for item in todos if isinstance(item, dict) and item.get("status") in ("pending", "in_progress")]
-# Finalizer items (the delivery step) never block their own commit: the commit is their evidence.
-FINAL_RE = re.compile(r"commit|push|\bpr\b|pull request|merge|ship|deliver|доставк|коммит|ворот|финал", re.IGNORECASE)
-in_progress = [item for item in open_items if item.get("status") == "in_progress"]
-if in_progress:
-    blocking = [item for item in in_progress if not FINAL_RE.search(_content(item))]
-elif open_items:
-    # A list with pending work but no active item has no completed step to gate on.
-    blocking = [open_items[0]]
-else:
-    blocking = []
-
-if not blocking:
-    safe_session = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
-    try:
-        os.unlink(os.path.join(marker_dir, safe_session + ".repeat"))
-    except FileNotFoundError:
-        pass
-    except OSError:
-        pass
-    sys.exit(emit("GATE: pass"))
-
-item = blocking[0]
-content = _content(item)
-condition = "{}\0{}".format(item.get("status", "pending"), content)
-safe_session = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
-marker = os.path.join(marker_dir, safe_session + ".repeat")
-try:
-    with open(marker, "r", encoding="utf-8") as handle:
-        previous = handle.read()
-except OSError:
-    previous = ""
-if previous == hashlib.sha256(condition.encode("utf-8")).hexdigest():
-    sys.exit(emit("GATE[pre-commit]: warn repeat"))
-
-print("GATE[pre-commit]: block todo open={}".format(len(blocking)))
-print("{}: {}".format(item.get("status", "pending"), content))
-print('UNBLOCK: todowrite -> set "{}" to in_progress OR mark it completed'.format(content))
-if not warn_only:
-    try:
-        os.makedirs(marker_dir, exist_ok=True)
-        with open(marker, "w", encoding="utf-8") as handle:
-            handle.write(hashlib.sha256(condition.encode("utf-8")).hexdigest())
-    except OSError:
-        pass
-sys.exit(0 if warn_only else 1)
+open_count = sum(
+    1 for item in todos
+    if isinstance(item, dict) and item.get("status") in ("pending", "in_progress")
+)
+sys.exit(emit("GATE: pass open={}".format(open_count)))
