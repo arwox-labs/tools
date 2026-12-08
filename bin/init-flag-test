@@ -5,7 +5,7 @@ script=/root/workspaces/tools/bin/init-flag
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=11
+total=13
 fail() { printf 'init-flag-test: %s/%s ok\n' "$ok" "$total"; exit 1; }
 check() { local dir=$1 expected=$2 rc_expected=$3 out rc; set +e; out=$("$script" check "$dir" 2>/dev/null); rc=$?; set -e; [[ "$out" == "$expected" && $rc -eq $rc_expected ]]; }
 pass() { ok=$((ok+1)); }
@@ -13,11 +13,23 @@ pass() { ok=$((ok+1)); }
 mkdir -p "$tmp/empty"
 check "$tmp/empty" STATE=missing 10 || fail; pass
 "$script" write "$tmp/empty" --contract 1 --stack python
+mkdir -p "$tmp/empty/docs/passport"
+printf 'passport\n' > "$tmp/empty/docs/passport/init.md"
 check "$tmp/empty" STATE=ready 0 || fail; pass
 before=$(sha256sum "$tmp/empty/.agent/init.json" | cut -d' ' -f1)
 "$script" write "$tmp/empty" --contract 1 --stack python
 after=$(sha256sum "$tmp/empty/.agent/init.json" | cut -d' ' -f1)
 [[ "$before" == "$after" ]] || fail; pass
+
+mkdir -p "$tmp/needs"
+"$script" write "$tmp/needs" --contract 1 --stack python
+check "$tmp/needs" STATE=needs 0 || fail; pass
+checker=/root/workspaces/tools/bin/project-init-check
+set +e
+checker_output=$("$checker" "$tmp/needs" 2>/dev/null)
+checker_rc=$?
+set -e
+[[ "$checker_output" == NEEDS* && $checker_rc -eq 2 ]] || fail; pass
 
 python3 - "$tmp/empty/.agent/init.json" <<'PY'
 import json, sys
