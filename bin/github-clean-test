@@ -42,6 +42,10 @@ cat > "$atom_card" <<'EOF'
 ## Goal
 снимок незакоммиченной работы репозитория для проверки
 
+## Roadmap
+- [x] снимок подготовлен
+- [x] снимок отправлен
+
 ## Checks
 git status --porcelain пуст после коммита; git rev-list --left-right --count @{u}...HEAD даёт 0 0
 
@@ -55,7 +59,12 @@ git init "$atom_repo" >/dev/null
 printf 'staged\n' > "$atom_repo/staged.txt"
 git -C "$atom_repo" add staged.txt
 ATOM_CARD=$atom_card "$script_dir/atom-gate" "$atom_repo" > "$tmp_root/atom-gate.out"
-check 'temporary card passes atom-gate with all four markers' grep -q '^ATOM-GATE: ok$' "$tmp_root/atom-gate.out"
+check 'temporary card passes atom-gate with roadmap' grep -q '^ATOM-GATE: ok$' "$tmp_root/atom-gate.out"
+
+printf 'PASSPORT: PASS: причина\n' > "$tmp_root/passport-reason.md"
+TODO_GATE_TODOS_JSON='[{"content":"x","status":"completed"}]' \
+  "$script_dir/tail-guard" --complete --session test-session --passport "$tmp_root/passport-reason.md" </dev/null > "$tmp_root/tail-guard.out"
+check 'complete accepts passport reason suffix' grep -q '^WORK: COMPLETE$' "$tmp_root/tail-guard.out"
 
 "$script_dir/github-clean" --root "$work" > "$tmp_root/clean.out"
 check 'clean repo skip' grep -q "repo=$repo status=clean" "$tmp_root/clean.out"

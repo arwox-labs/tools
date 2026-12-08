@@ -43,6 +43,10 @@ prepare_atom_card() {
 ## Goal
 снимок незакоммиченной работы репозитория $repo
 
+## Roadmap
+- [x] снимок подготовлен
+- [x] снимок отправлен
+
 ## Checks
 git status --porcelain пуст после коммита; git rev-list --left-right --count @{u}...HEAD даёт 0 0
 
