@@ -14,7 +14,7 @@ DEFAULT_DIR = Path("/root/workspaces/projects/docs/plans/intake")
 DB_URI = "file:/root/.local/share/opencode/opencode.db?mode=ro"
 
 def fail_call():
-    print("usage: task-block new --session <id> --goal <text> | add-acceptance --session <id> <criterion> | check --session <id>", file=sys.stderr)
+    print("usage: task-block new --session <id> --goal <text> | step --session <id> --text <step> | add-acceptance --session <id> <criterion> | check --session <id>", file=sys.stderr)
     return 2
 
 def valid_session(value):
@@ -78,16 +78,38 @@ def main(args):
             if card.get("goal") == goal:
                 return 0
             card["revision"] = int(card.get("revision", 1)) + 1
+            card["owner"] = session
+            card.setdefault("current_step", "")
             card["goal"] = goal
         else:
             card = {
                 "task_id": str(uuid.uuid4()), "revision": 1, "session": session,
+                "owner": session, "current_step": "",
                 "goal": goal, "output": "", "acceptance": [], "constraints": [],
                 "prohibitions": [], "done_proof": [], "sources": [],
             }
         temp = path.with_name(path.name + ".tmp")
         temp.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         temp.replace(path)
+        return 0
+    if action == "step":
+        if len(args) != 5 or args[1] != "--session" or args[3] != "--text" or not valid_session(args[2]) or not args[4]:
+            return fail_call()
+        session, step_text = args[2], args[4]
+        path = card_path(session)
+        if not path.is_file():
+            print(f"TASK-BLOCK: no card {session}")
+            return 1
+        card = load_card(path)
+        owner = card.get("owner")
+        if owner != session:
+            print(f"TASK-BLOCK: wrong-owner {owner} != {session}")
+            return 1
+        revision = int(card.get("revision", 1)) + 1
+        card["revision"] = revision
+        card["current_step"] = step_text
+        path.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"TASK-BLOCK: step {revision} {step_text}")
         return 0
     if action == "add-acceptance":
         if len(args) != 4 or args[1] != "--session" or not valid_session(args[2]) or not args[3]:
@@ -105,8 +127,13 @@ def main(args):
         session = args[2]
         path = card_path(session)
         if not path.is_file():
-            return unblock(f'task-block new --session {session} --goal "<goal>"')
+            print(f"TASK-BLOCK: no card {session}")
+            return 1
         card = load_card(path)
+        owner = card.get("owner")
+        if owner != session:
+            print(f"TASK-BLOCK: wrong-owner {owner} != {session}")
+            return 1
         if not isinstance(card.get("acceptance"), list) or not card["acceptance"]:
             return unblock(f'task-block add-acceptance --session {session} "<criterion>"')
         try:
@@ -116,6 +143,7 @@ def main(args):
         if not opened:
             return unblock(f'todowrite --todos \'[{{"content":"Continue task","status":"in_progress"}}]\'')
         print("BLOCK: OK")
+        print(f"TASK-BLOCK: owner={owner} revision={card.get('revision', 1)} step={card.get('current_step', '')}")
         return 0
     return fail_call()
 

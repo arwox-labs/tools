@@ -19,7 +19,7 @@ if [[ $? -eq 0 ]]; then
   python3 - "$card" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding='utf-8') as f: card = json.load(f)
-assert set(card) == {'task_id', 'revision', 'session', 'goal', 'output', 'acceptance', 'constraints', 'prohibitions', 'done_proof', 'sources'}
+assert set(card) == {'task_id', 'revision', 'session', 'owner', 'current_step', 'goal', 'output', 'acceptance', 'constraints', 'prohibitions', 'done_proof', 'sources'}
 assert card['session'] == 'test-session' and card['goal'] == 'goal one'
 PY
   rc=$?
@@ -56,7 +56,7 @@ out=$(TODO_GATE_TODOS_JSON='[]' "$base/task-block" check --session test-session 
 check "$?" 'check requires in-progress todo'
 
 out=$(TODO_GATE_TODOS_JSON='[{"status":"in_progress"}]' "$base/task-block" check --session test-session 2>&1); rc=$?
-[[ $rc -eq 0 && $out == 'BLOCK: OK' ]]
+[[ $rc -eq 0 && $out == *'BLOCK: OK'* && $out == *'TASK-BLOCK: owner=test-session revision=1 step='* ]]
 check "$?" 'check accepts in-progress todo'
 
 "$base/task-block" nonsense >/dev/null 2>&1
@@ -64,5 +64,41 @@ rc=$?
 [[ $rc -eq 2 ]]
 check "$?" 'invalid arguments return 2'
 
-printf 'RESULT: %d passed, %d failed\n' "$((7 - fail))" "$fail"
+"$base/task-block" step --session test-session --text 'inspect input' >/dev/null
+python3 - "$card" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f: card = json.load(f)
+assert card['revision'] == 2 and card['current_step'] == 'inspect input'
+PY
+check "$?" 'step increments revision and writes current_step'
+
+python3 - "$card" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f: card = json.load(f)
+card['owner'] = 'another-session'
+with open(sys.argv[1], 'w', encoding='utf-8') as f: json.dump(card, f)
+PY
+out=$(TODO_GATE_TODOS_JSON='[{"status":"in_progress"}]' "$base/task-block" check --session test-session 2>&1); rc=$?
+[[ $rc -eq 1 && $out == *'TASK-BLOCK: wrong-owner another-session != test-session'* ]]
+check "$?" 'check rejects another owner'
+
+out=$("$base/task-block" step --session missing-session --text 'step' 2>&1); rc=$?
+[[ $rc -eq 1 && $out == 'TASK-BLOCK: no card missing-session' ]]
+check "$?" 'step rejects missing card'
+
+python3 - "$card" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f: card = json.load(f)
+card['owner'] = 'test-session'
+with open(sys.argv[1], 'w', encoding='utf-8') as f: json.dump(card, f)
+PY
+"$base/task-block" new --session test-session --goal 'goal three' >/dev/null
+python3 - "$card" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f: card = json.load(f)
+assert card['owner'] == 'test-session' and card['revision'] == 3
+PY
+check "$?" 'new preserves owner and increments revision'
+
+printf 'RESULT: %d passed, %d failed\n' "$((11 - fail))" "$fail"
 (( fail == 0 ))
