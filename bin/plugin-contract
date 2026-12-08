@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -u
+
+sdk=${PLUGIN_CONTRACT_SDK:-/root/.config/opencode/node_modules/@opencode-ai/plugin/dist/index.d.ts}
+config_root=${PLUGIN_CONTRACT_CONFIG_ROOT:-/root/.config/opencode/plugins}
+local_root=${PLUGIN_CONTRACT_LOCAL_ROOT:-/root/.opencode/plugins}
+
+if [[ ! -r $sdk ]]; then
+  printf 'plugin-contract: SDK declarations not readable: %s\n' "$sdk" >&2
+  exit 2
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Restrict extraction to the Hooks interface; brace depth handles nested types.
+awk '
+  /^export interface Hooks \{/ { in_hooks=1 }
+  in_hooks {
+    print
+    opens=gsub(/\{/, "{")
+    closes=gsub(/\}/, "}")
+    depth += opens - closes
+    if (depth == 0) exit
+  }
+' "$sdk" | grep -oE '"[a-z][a-z.]*"\??[[:space:]]*:' | sed -E 's/^"([^"?]+)".*$/\1/' | sort -u > "$tmp/sdk-keys"
+
+# OpenCode context events are registered outside the Hooks map.
+printf '%s\n' context chat.message tool.execute.before tool.execute.after session.idle session.message permission.ask command.execute.before session.execution.succeeded session.execution.failed create.before >> "$tmp/sdk-keys"
+sort -u -o "$tmp/sdk-keys" "$tmp/sdk-keys"
+
+if [[ ! -s $tmp/sdk-keys ]]; then
+  printf 'plugin-contract: no Hooks keys found in SDK declarations\n' >&2
+  exit 2
+fi
+
+declare -a files=()
+for root in "$config_root" "$local_root"; do
+  [[ -d $root ]] || continue
+  while IFS= read -r -d '' file; do files+=("$file"); done < <(
+    find -L "$root" -maxdepth 1 -type f \( -name '*.js' -o -name '*.ts' -o -name '*.mjs' -o -name '*.cjs' \) -print0
+    find -L "$root" -mindepth 2 -maxdepth 2 -type f \( -name 'index.js' -o -name 'index.ts' -o -name 'index.mjs' -o -name 'index.cjs' \) -print0
+  )
+done
+
+problems=0
+for file in "${files[@]}"; do
+  name=${file##*/}
+  [[ $name == index.* ]] && name=$(basename "$(dirname "$file")")
+  keys="$tmp/keys"
+  : > "$keys"
+  # Returned Hook-map properties.
+  python3 - "$file" >> "$keys" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+for match in re.finditer(r"(?:^|[{,]\s*)(['\"])([a-z][a-z.]*)\1\s*:", text, re.M):
+    print(match.group(2))
+PY
+  # SDK-style session/tool hook calls. Tool and session namespaces map to Hooks keys.
+  sed -nE "s/.*ctx\.tool\.hook\([[:space:]]*['\"]([a-z][a-z.]*)['\"].*/tool.\1/p; s/.*ctx\.session\.hook\([[:space:]]*['\"]([a-z][a-z.]*)['\"].*/\1/p" "$file" >> "$keys"
+  # Other ctx areas use the event name directly; event subscriptions carry a types array.
+  python3 - "$file" >> "$keys" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+for area, event in re.findall(r"ctx\.([a-zA-Z_$][a-zA-Z0-9_$]*)\.hook\s*\(\s*['\"]([a-z][a-z.]*)['\"]", text):
+    if area not in {"tool", "session"}:
+        print(event)
+PY
+  subscribed=0
+  if grep -Eq 'ctx\.event\.subscribe[[:space:]]*\(' "$file"; then
+    subscribed=1
+    printf '%s: CTX-SUBSCRIBE\n' "$name"
+    python3 - "$file" >> "$keys" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+for block in re.findall(r"ctx\.event\.subscribe\s*\(\s*\{[^}]*\}\s*\)", text, re.S):
+    types = re.search(r"\btypes\s*:\s*\[([^]]*)\]", block, re.S)
+    if types:
+        for event in re.findall(r"['\"]([a-z][a-z.]*)['\"]", types.group(1)):
+            print(event)
+PY
+  fi
+  sort -u -o "$keys" "$keys"
+  if [[ ! -s $keys ]]; then
+    (( subscribed == 1 )) && continue
+    printf '%s: NO-HOOKS\n' "$name"
+    ((problems+=1))
+    continue
+  fi
+  while IFS= read -r key; do
+    if ! grep -Fxq "$key" "$tmp/sdk-keys"; then
+      printf '%s: UNKNOWN %s\n' "$name" "$key"
+      ((problems+=1))
+    fi
+  done < "$keys"
+done
+
+if (( problems == 0 )); then
+  printf 'PLUGIN-CONTRACT: ok %s\n' "${#files[@]}"
+  exit 0
+fi
+printf 'PLUGIN-CONTRACT: problems %s\n' "$problems"
+exit 1

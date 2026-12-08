@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -u
+
+script=$(cd "$(dirname "$0")" && pwd)/plugin-contract
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+passed=0
+failed=0
+
+setup() {
+  rm -rf "$tmp/config" "$tmp/local"
+  mkdir -p "$tmp/config" "$tmp/local"
+  cat > "$tmp/sdk.d.ts" <<'EOF'
+export interface Hooks {
+  "chat.params"?: () => Promise<void>;
+  "tool.execute.before"?: () => Promise<void>;
+}
+EOF
+}
+run_case() {
+  expected=$1 status=$2
+  shift 2
+  output=$(PLUGIN_CONTRACT_SDK="$tmp/sdk.d.ts" PLUGIN_CONTRACT_CONFIG_ROOT="$tmp/config" PLUGIN_CONTRACT_LOCAL_ROOT="$tmp/local" "$script" 2>&1)
+  rc=$?
+  if [[ $rc == "$status" ]] && grep -Fq "$expected" <<<"$output"; then
+    ((passed+=1))
+  else
+    ((failed+=1))
+    printf 'FAIL: expected rc=%s and %s; got rc=%s\n%s\n' "$status" "$expected" "$rc" "$output"
+  fi
+}
+
+setup
+printf '%s\n' 'export const p = async () => ({ "chat.params": async () => {} })' > "$tmp/config/sample.js"
+run_case 'PLUGIN-CONTRACT: ok 1' 0
+
+setup
+printf '%s\n' 'export const p = async () => ({ "chat.nonsense": async () => {} })' > "$tmp/config/sample.js"
+run_case 'UNKNOWN chat.nonsense' 1
+
+setup
+printf '%s\n' 'export const p = async () => ({})' > "$tmp/config/sample.js"
+run_case 'NO-HOOKS' 1
+
+setup
+printf '%s\n' 'ctx.tool.hook("execute.before", () => {})' > "$tmp/config/sample.js"
+run_case 'PLUGIN-CONTRACT: ok 1' 0
+
+setup
+run_case 'PLUGIN-CONTRACT: ok 0' 0
+
+setup
+printf '%s\n' '"chat.params": async () => {}, "tool.execute.before": async () => {}' > "$tmp/config/sample.js"
+run_case 'PLUGIN-CONTRACT: ok 1' 0
+
+setup
+printf '%s\n' 'ctx.session.hook("context", () => {})' > "$tmp/config/sample.js"
+run_case 'PLUGIN-CONTRACT: ok 1' 0
+
+setup
+printf '%s\n' 'ctx.event.subscribe({ types: ["session.idle"] })' > "$tmp/config/sample.js"
+run_case 'CTX-SUBSCRIBE' 0
+run_case 'PLUGIN-CONTRACT: ok 1' 0
+
+printf 'plugin-contract-test: %s passed, %s failed\n' "$passed" "$failed"
+(( failed == 0 ))

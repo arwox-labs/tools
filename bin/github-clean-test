@@ -69,6 +69,12 @@ check 'complete accepts passport reason suffix' grep -q '^WORK: COMPLETE$' "$tmp
 "$script_dir/github-clean" --root "$work" > "$tmp_root/clean.out"
 check 'clean repo skip' grep -q "repo=$repo status=clean" "$tmp_root/clean.out"
 check 'clean RESULT line' has_result "$tmp_root/clean.out"
+check 'RESULT includes skipped field' grep -Eq '^RESULT: .* skipped=[0-9]+$' "$tmp_root/clean.out"
+
+worktree_repo=$work/.worktrees/x
+mkdir -p "$worktree_repo/.git"
+"$script_dir/github-clean" --root "$work" > "$tmp_root/worktree.out"
+check 'worktree repo is omitted and counted as skipped' test "$(grep -c "repo=$worktree_repo" "$tmp_root/worktree.out" || true)" -eq 0 -a "$(sed -n 's/^RESULT: .* skipped=\([0-9][0-9]*\)$/\1/p' "$tmp_root/worktree.out")" -eq 1
 
 printf 'ahead payload\n' > "$repo/ahead.txt"
 git -C "$repo" add ahead.txt
@@ -150,7 +156,7 @@ check 'occupied name did not receive a commit on current branch' test "$(git -C 
 check 'retry branch includes wip marker and process id' has_unique_retry_branch
 check 'retry outcome is explicit' grep -Eq "repo=$fallback_repo status=(committed pushed=(yes|no)|skip reason=branch-failed)" "$tmp_root/fallback.out"
 check 'current branch commit path removed' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
-check 'fallback counter remains zero' grep -q ' fallback=0$' "$tmp_root/fallback.out"
+check 'fallback counter remains zero' grep -q ' fallback=0 skipped=' "$tmp_root/fallback.out"
 check 'no commit-on-current-branch implementation remains' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
 
 printf '%s: %d/%d ok\n' github-clean-test "$passed" "$checks"
