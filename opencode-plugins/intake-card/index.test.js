@@ -15,8 +15,30 @@ test("creates revision 1", () => fixture(async (dir) => {
   const files = await (await import("node:fs/promises")).readdir(dir)
   const card = JSON.parse(await readFile(path.join(dir, files[0]), "utf8"))
   assert.equal(card.revision, 1)
-  assert.equal(card.goal, "Ship intake card")
+  assert.equal(card.chars, "  Ship intake card  ".length)
+  assert.equal(card.sources[0].chars, "  Ship intake card  ".length)
   assert.equal(card.sources.length, 1)
+}))
+
+test("stores a digest without the original message", () => fixture(async (dir) => {
+  const message = "private-intake-phrase-7c2d91 do not persist this request"
+  await recordMessage("s", message, "now", dir)
+  const files = await (await import("node:fs/promises")).readdir(dir)
+  const file = path.join(dir, files[0])
+  const stored = await readFile(file, "utf8")
+  const card = JSON.parse(stored)
+  assert.equal(stored.includes("private-intake-phrase-7c2d91"), false)
+  assert.equal(card.digest.length, 16)
+  assert.equal(card.sources[0].digest.length, 16)
+}))
+
+test("records the message character count", () => fixture(async (dir) => {
+  const message = "count this exact text: 🐈"
+  await recordMessage("s", message, "now", dir)
+  const files = await (await import("node:fs/promises")).readdir(dir)
+  const card = JSON.parse(await readFile(path.join(dir, files[0]), "utf8"))
+  assert.equal(card.chars, message.length)
+  assert.equal(card.sources[0].chars, message.length)
 }))
 
 test("same message is idempotent", () => fixture(async (dir) => {
