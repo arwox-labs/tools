@@ -82,7 +82,7 @@ if cmd=='show':
  r,o,td,proj,state,card=run_case(mut,False,stub,('--queue-dir',str(t/'queue')))
  return r,o,td,proj,state,card,db
 def create_fact():
- r,o,*_=bd_create_case(); assert r.returncode==0 and o['outcome']=='created', (r.returncode,r.stdout,r.stderr)
+ r,o,*_=bd_create_case(); assert r.returncode==0 and o['outcome']=='created' and o['id']=='bd-test-1', (r.returncode,r.stdout,r.stderr)
 test('FACT create and re-read',create_fact)
 def create_hyp():
  r,o,*_=bd_create_case('HYPOTHESIS'); assert r.returncode==0 and o['outcome']=='created', (r.returncode,r.stdout,r.stderr)
@@ -94,7 +94,7 @@ def override():
  r,o,t,p,s,c,db=bd_create_case()
  key=hashlib.sha256(json.dumps([str(p.resolve()),'src',c['subject']],separators=(',',':')).encode()).hexdigest()
  base=s/hashlib.sha1(str(p.resolve()).encode()).hexdigest()/'logs'/'items'/key
- assert r.returncode==0 and o['outcome']=='created', ('initial',r.returncode,o,r.stderr)
+ assert r.returncode==0 and o['outcome']=='created' and o['id']=='bd-test-1', ('initial',r.returncode,o,r.stderr)
  assert all((base/name).is_file() for name in ('proposal.json','metadata.json','receipt.json')), str(base)
  assert list((base/'evidence').glob('*.json')), str(base/'evidence')
  rows=json.loads(db.read_text()); assert len(rows)==1 and rows[0]['id']=='bd-test-1', db.read_text()
@@ -103,7 +103,7 @@ def override():
  env=os.environ.copy(); env['PATH']=str(db.parent)+os.pathsep+env['PATH']
  again=subprocess.run([str(tool),str(cardfile),'--project-dir',str(p),'--state-root',str(s),'--queue-dir',str(t/'queue')],text=True,capture_output=True,env=env)
  second=json.loads(again.stdout)
- assert again.returncode==3 and second['code']=='E_DUPLICATE', ('repeat',again.returncode,second,again.stderr,db.read_text())
+ assert again.returncode==3 and second['code']=='E_DUPLICATE' and second['id']=='bd-test-1', ('repeat',again.returncode,second,again.stderr,db.read_text())
  assert calls.read_text()=='1', calls.read_text()
  assert len(json.loads(db.read_text()))==1, db.read_text()
  proposal=(base/'proposal.json').read_text(); c['claim']='A changed claim must not replace the first proposal.'; cardfile.write_text(json.dumps(c))
