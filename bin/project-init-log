@@ -3,10 +3,11 @@ set -euo pipefail
 exec python3 - "$@" <<'PY'
 import sys, os, json, hashlib, pathlib, re, subprocess, math, fcntl, shlex, shutil, ast
 
-def emit(code, key=None, outcome=None, rc=3):
+def emit(code, key=None, outcome=None, rc=3, issue_id=None):
     out={'code':code}
     if key: out['key']=key
     if outcome: out['outcome']=outcome
+    if issue_id is not None: out['id']=issue_id
     print(json.dumps(out,separators=(',',':')))
     raise SystemExit(rc)
 
@@ -163,7 +164,7 @@ def labels(x):
     if isinstance(value,str): return value.split(',')
     return value if isinstance(value,list) else []
 found=[x for x in listed if isinstance(x,dict) and 'key:'+key in labels(x)]
-if found: emit('E_DUPLICATE',key,rc=3)
+if found: emit('E_DUPLICATE',key,rc=3,issue_id=found[0].get('id'))
 same=set()
 items=root/'logs'/'items'
 if items.exists():
@@ -189,7 +190,8 @@ if res is None or res.returncode: emit('E_DEDUPE_UNAVAILABLE',key,rc=5)
 listed=records(bd('list','--json','--all'))
 if listed is None: emit('E_DEDUPE_UNAVAILABLE',key,rc=5)
 found=[x for x in listed if isinstance(x,dict) and 'key:'+key in labels(x)]
-if len(found)!=1: emit('E_DUPLICATE',key,rc=5)
-(base/'receipt.json').write_text(json.dumps({'id':found[0].get('id'),'outcome':'created'},separators=(',',':')))
-emit('OK',key,'created',0)
+if len(found)!=1: emit('E_DUPLICATE',key,rc=5,issue_id=found[0].get('id') if found else None)
+issue_id=found[0].get('id')
+(base/'receipt.json').write_text(json.dumps({'id':issue_id,'outcome':'created'},separators=(',',':')))
+emit('OK',key,'created',0,issue_id=issue_id)
 PY
