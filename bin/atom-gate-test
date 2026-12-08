@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -u
+
+gate=$(cd -- "$(dirname -- "$0")" && pwd)/atom-gate
+tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/atom-gate-test.XXXXXX") || exit 2
+trap 'rm -rf -- "$tmp"' EXIT
+passed=0
+total=11
+check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
+init_repo() {
+    mkdir -p "$1"
+    git -C "$1" init -q
+    git -C "$1" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm init
+}
+valid_card() {
+    mkdir -p -- "$(dirname -- "$1")"
+    cat >"$1" <<'EOF'
+# Карточка атома
+## Цель
+Реализовать требуемое изменение и сохранить его границы.
+## Проверки и критерии
+Проверить все обязательные сценарии, включая ошибочные входы.
+## Запреты
+Не менять другие файлы и не подключать гейт к хукам.
+## Провал
+Любой красный сценарий или пропуск блокировки означает провал.
+Дополнительный текст для достижения минимального объёма карточки.
+EOF
+}
+english_card() {
+    mkdir -p -- "$(dirname -- "$1")"
+    cat >"$1" <<'EOF'
+# Atom card
+## Goal
+Implement the requested change while preserving the agreed boundaries.
+## Checks
+Verify all required scenarios, including invalid inputs and edge cases.
+## Prohibitions
+Do not modify other files or connect the gate to hooks.
+## Fail
+Any failing scenario or skipped required block means the atom failed.
+Additional text ensures this card is at least 200 characters long.
+EOF
+}
+bold_russian_card() {
+    mkdir -p -- "$(dirname -- "$1")"
+    cat >"$1" <<'EOF'
+**Цель:** Реализовать требуемое изменение и сохранить его границы.
+**Проверки:** Проверить обязательные сценарии, включая ошибочные входы.
+**Запреты:** Не менять другие файлы и не подключать гейт к хукам.
+**Провал:** Любой красный сценарий означает провал этой карточки.
+Дополнительный текст обеспечивает достаточный объём карточки атома.
+EOF
+}
+
+repo=$tmp/inside
+init_repo "$repo"
+output=$("$gate" "$repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: skip empty'* ]] && echo 1 || echo 0 )"
+
+outside=$(mktemp -d "${TMPDIR:-/tmp}/atom-gate-outside.XXXXXX") || exit 2
+init_repo "$outside"
+printf x >"$outside/change"
+git -C "$outside" add change
+output=$("$gate" "$outside" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: skip outside'* ]] && echo 1 || echo 0 )"
+rm -rf -- "$outside"
+
+printf x >"$repo/change"
+git -C "$repo" add change
+output=$("$gate" "$repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: no card'* && "$output" == *'UNBLOCK:'* ]] && echo 1 || echo 0 )"
+
+valid_card "$repo/.agent-work/atoms/work.md"
+git -C "$repo" add .agent-work/atoms/work.md
+output=$("$gate" "$repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* ]] && echo 1 || echo 0 )"
+
+repo2=$tmp/weak
+init_repo "$repo2"
+printf x >"$repo2/change"
+mkdir -p "$repo2/.agent-work/atoms"
+valid_card "$repo2/.agent-work/atoms/work.md"
+sed -i '/Проверк/d' "$repo2/.agent-work/atoms/work.md"
+git -C "$repo2" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo2" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: weak card'* ]] && echo 1 || echo 0 )"
+
+repo4=$tmp/english
+init_repo "$repo4"
+printf x >"$repo4/change"
+english_card "$repo4/.agent-work/atoms/work.md"
+git -C "$repo4" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo4" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* ]] && echo 1 || echo 0 )"
+
+repo5=$tmp/english-weak
+init_repo "$repo5"
+printf x >"$repo5/change"
+english_card "$repo5/.agent-work/atoms/work.md"
+sed -i '/## Checks/,+1d' "$repo5/.agent-work/atoms/work.md"
+git -C "$repo5" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo5" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: weak card'* ]] && echo 1 || echo 0 )"
+
+repo3=$tmp/env-card
+init_repo "$repo3"
+printf x >"$repo3/change"
+git -C "$repo3" add change
+valid_card "$tmp/external-card.md"
+output=$(ATOM_CARD="$tmp/external-card.md" "$gate" "$repo3" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* ]] && echo 1 || echo 0 )"
+
+repo6=$tmp/bold-russian
+init_repo "$repo6"
+printf x >"$repo6/change"
+bold_russian_card "$repo6/.agent-work/atoms/work.md"
+git -C "$repo6" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo6" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* ]] && echo 1 || echo 0 )"
+
+repo7=$tmp/no-goal
+init_repo "$repo7"
+printf x >"$repo7/change"
+bold_russian_card "$repo7/.agent-work/atoms/work.md"
+sed -i '/Цель/d' "$repo7/.agent-work/atoms/work.md"
+git -C "$repo7" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo7" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: weak card'* ]] && echo 1 || echo 0 )"
+
+repo8=$tmp/short-card
+init_repo "$repo8"
+printf x >"$repo8/change"
+mkdir -p "$repo8/.agent-work/atoms"
+printf '%s\n' '**Цель:** цель **Проверки:** проверки **Запреты:** запреты **Провал:** провал' >"$repo8/.agent-work/atoms/work.md"
+git -C "$repo8" add change .agent-work/atoms/work.md
+output=$("$gate" "$repo8" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: weak card'* ]] && echo 1 || echo 0 )"
+
+echo "atom-gate-test: $passed passed, $((total - passed)) failed"
+[[ $passed -eq $total ]]

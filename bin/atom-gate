@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -u
+
+usage() {
+    echo 'usage: atom-gate [repo]' >&2
+    exit 2
+}
+
+[[ $# -le 1 ]] || usage
+repo=${1:-.}
+repo=$(realpath -e -- "$repo" 2>/dev/null) || exit 2
+[[ -d "$repo" ]] || exit 2
+git -C "$repo" rev-parse --show-toplevel >/dev/null 2>&1 || exit 2
+root=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || exit 2
+root=$(realpath -e -- "$root" 2>/dev/null) || exit 2
+
+if git -C "$root" diff --cached --quiet >/dev/null 2>&1; then
+    echo 'ATOM-GATE: skip empty'
+    exit 0
+else
+    git_rc=$?
+fi
+[[ $git_rc -eq 1 ]] || exit 2
+staged=()
+while IFS= read -r -d '' path; do staged+=("$path"); done < <(git -C "$root" diff --cached --name-only -z 2>/dev/null)
+((${#staged[@]} > 0)) || exit 2
+
+case "$root/" in
+    /root/workspaces/projects/*|/root/workspaces/tools/*) ;;
+    *) echo 'ATOM-GATE: skip outside'; exit 0 ;;
+esac
+
+card=
+if [[ -n ${ATOM_CARD:-} ]]; then
+    card=$ATOM_CARD
+    [[ "$card" = /* ]] || card=$root/$card
+else
+    for path in "${staged[@]}"; do
+        if [[ "$path" == .agent-work/atoms/*.md ]]; then
+            card=$root/$path
+            break
+        fi
+    done
+fi
+
+session=${OPENCODE_SESSION_ID:-unknown}
+goal=${ATOM_GOAL:-staged changes}
+unblock() {
+    printf 'UNBLOCK: tools/bin/task-block new --session "%s" --goal "%s" && export ATOM_CARD=<path перенесённой карточки>\n' "$session" "$goal"
+}
+if [[ -z "$card" || ! -f "$card" || ! -r "$card" ]]; then
+    echo 'ATOM-GATE: no card'
+    unblock
+    exit 1
+fi
+
+content=$(cat -- "$card" 2>/dev/null) || exit 2
+length=$(printf '%s' "$content" | wc -m | tr -d '[:space:]')
+if ((length < 200)) || ! grep -Eqi '^[[:space:]#*]*(Цель|Goal)' <<<"$content" || \
+   ! grep -Eqi '^[[:space:]#*]*(Проверк|Check)' <<<"$content" || \
+   ! grep -Eqi '^[[:space:]#*]*(Запрет|Prohibit|Forbidden)' <<<"$content" || \
+   ! grep -Eqi '^[[:space:]#*]*(Провал|Fail)' <<<"$content"; then
+    printf 'ATOM-GATE: weak card %s\n' "$card"
+    unblock
+    exit 1
+fi
+
+echo 'ATOM-GATE: ok'
+exit 0
