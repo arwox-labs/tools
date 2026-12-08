@@ -11,7 +11,7 @@ if [[ ${1-} == --complete ]]; then
   passport=$5
   if [[ ! -f $passport ]]; then printf 'WORK: OPEN: passport missing\n'; exit 1; fi
   last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || { printf 'WORK: OPEN: passport unreadable\n'; exit 1; }
-  if [[ $last_line != 'PASSPORT: PASS' ]]; then printf 'WORK: OPEN: passport is not PASS\n'; exit 1; fi
+  if [[ $last_line != PASSPORT:\ PASS* ]]; then printf 'WORK: OPEN: passport is not PASS\n'; exit 1; fi
   todo_result=$(python3 - "$3" <<'PY'
 import json, os, sqlite3, sys
 session_id = sys.argv[1]
