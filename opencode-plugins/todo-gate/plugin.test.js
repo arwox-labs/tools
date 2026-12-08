@@ -1,7 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, readFileSync, unlinkSync } from "node:fs"
-import plugin, { __resetMemory, CORRECTION, EMPTY_LIST, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, gateTool, setup } from "./index.js"
+import plugin, { __resetMemory, CORRECTION, EMPTY_LIST, EVENT_TYPES, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, gateTool, setup } from "./index.js"
+import { claimsDone } from "./detect.js"
 
 function todoPart(todos) {
   return { type: "tool", name: "todowrite", state: { status: "completed", input: { todos } } }
@@ -48,6 +49,15 @@ test("exports the V2 plugin and injects LAW in the context hook", async () => {
   await fixture.getContextHook()(event)
   assert.deepEqual(event.system, [{ type: "text", text: LAW }])
   cleanup()
+})
+
+test("subscribes to current execution completion events", () => {
+  assert.ok(EVENT_TYPES.includes("session.execution.succeeded"))
+})
+
+test("claimsDone recognizes completion claims and rejects checkpoints", () => {
+  assert.equal(claimsDone("Готово: 3 дефекта исправлены"), true)
+  assert.equal(claimsDone("Контрольная точка: обновите приложение"), false)
 })
 
 test("AC3: gate fires when open todos meet a completion claim", async () => {

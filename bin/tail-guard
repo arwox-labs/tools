@@ -99,6 +99,13 @@ has_acceptance=0
 [[ $text == *'PASSPORT: PASS'* ]] && has_acceptance=1
 while IFS= read -r line; do
   if [[ $line == Проверка:* ]]; then has_acceptance=1; break; fi
+  if [[ $line =~ ^(\*\*)?[[:space:]]*(Готово|Сделано|Выпущено|Завершено)(\*\*)?([[:space:]]*:|[[:space:]]+|:|$) ]]; then
+    # A negated readiness statement is not an acceptance claim.
+    if [[ ! $line =~ ^(\*\*)?[[:space:]]*Не[[:space:]]+Готово([[:space:]]*:|[[:space:]]+|:|$) ]]; then
+      has_acceptance=1
+      break
+    fi
+  fi
 done <<< "$text"
 if (( has_acceptance )); then
   answer_todo=$(python3 -c '
