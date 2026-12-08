@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python3 - <<'PY'
+import os,sys,tempfile,pathlib,json,subprocess,hashlib
+tool=pathlib.Path('/root/workspaces/tools/bin/project-init-log')
+passed=failed=0
+def test(name, fn):
+ global passed,failed
+ try: fn(); passed+=1
+ except Exception as e: failed+=1; print('FAIL '+name+': '+str(e),file=sys.stderr)
+def run_case(mut=None, check=True, stub=None, extra=()):
+ t=pathlib.Path(tempfile.mkdtemp()); proj=t/'project'; proj.mkdir(); (proj/'src').mkdir(); (proj/'src'/'evidence.txt').write_text('line one\nline two\n')
+ state=t/'state'; card={'version':1,'project':str(proj.resolve()),'folder':'src','agent':'tester','run':'run1','subject':'example_issue','kind':'FACT','claim':'Observed behavior in a bounded source.','evidence':[{'kind':'file','ref':str((proj/'src'/'evidence.txt').resolve())+':1-2','observed':'Two lines document the behavior.'}],'change':'Improve the documented behavior','benefit':'Operators can verify the measurable result.','check':'printf 1','before':0,'expected':1}
+ if mut: mut(card,t)
+ f=t/'card.json'; f.write_text(json.dumps(card))
+ env=os.environ.copy(); env['PATH']=str(stub)+os.pathsep+env['PATH'] if stub else env['PATH']
+ args=[str(tool),str(f),*(('--check',) if check else ()), '--project-dir',str(proj),'--state-root',str(state),*extra]
+ r=subprocess.run(args,text=True,capture_output=True,env=env)
+ try: out=json.loads(r.stdout)
+ except: out={}
+ return r,out,t,proj,state,card
+def good():
+ r,o,*_=run_case(); assert r.returncode==0 and o['code']=='OK' and 'key' in o
+test('valid FACT check',good)
+def no_agent():
+ r,o,*_=run_case(lambda c,t:c.pop('agent')); assert r.returncode==2 and o['code']=='E_AGENT'
+test('missing agent',no_agent)
+def empty_fact():
+ r,o,*_=run_case(lambda c,t:c.update(evidence=[])); assert o['code']=='E_EVIDENCE'
+test('empty FACT evidence',empty_fact)
+def no_check():
+ r,o,*_=run_case(lambda c,t:c.pop('check')); assert o['code']=='E_CHECK'
+test('missing check',no_check)
+def duplicate():
+ t=pathlib.Path(tempfile.mkdtemp()); p=t/'p'; p.mkdir(); f=t/'c'; f.write_text('{"version":1,"version":1}')
+ r=subprocess.run([str(tool),str(f),'--check','--project-dir',str(p)],capture_output=True,text=True); assert json.loads(r.stdout)['code']=='E_DUP_FIELD'
+test('duplicate key',duplicate)
+def unknown():
+ r,o,*_=run_case(lambda c,t:c.update(extra='x')); assert o['code']=='E_UNKNOWN_FIELD'
+test('unknown field',unknown)
+def escape():
+ def m(c,t): c['folder']='..'
+ r,o,*_=run_case(m); assert o['code']=='E_FOLDER'
+test('folder escape',escape)
+def secret():
+ marker='sk-abcdefghijklmnopqrstuvwxyz0123456789'; r,o,*_=run_case(lambda c,t:c.update(claim=marker)); assert o['code']=='E_SECRET' and marker not in r.stdout+r.stderr
+test('secret redaction',secret)
+def raw():
+ r,o,*_=run_case(lambda c,t:c.update(claim='Full transcript follows with no secret')); assert o['code']=='E_RAW'
+test('raw transcript',raw)
+def size():
+ r,o,*_=run_case(lambda c,t:c.update(claim='x'*401)); assert o['code']=='E_CLAIM'
+ def pad(c,t): c['_pad']=' '*8000
+ r,o,*_=run_case(pad); assert r.returncode==3 and o['code']=='E_SIZE', (r.returncode,o)
+test('size cap',size)
+def hypothesis():
+ def m(c,t): c.update(kind='HYPOTHESIS',evidence=[]); c.pop('before')
+ r,o,*_=run_case(m); assert o['code']=='OK'
+test('HYPOTHESIS',hypothesis)
+def bd_create_case(kind='FACT', fail=False, initial=()):
+ t=pathlib.Path(tempfile.mkdtemp()); stub=t/'stub'; stub.mkdir(); db=stub/'issues.json'; db.write_text(json.dumps(list(initial)))
+ script='''#!/usr/bin/env python3
+import sys,json,pathlib
+a=sys.argv[1:]
+if '-C' in a: a=a[a.index('-C')+2:]
+p=pathlib.Path(%r)
+cmd=a[0] if a else ''
+if cmd=='list': print(json.dumps(json.loads(p.read_text()))); raise SystemExit
+if cmd=='create':
+ count=p.with_suffix('.calls'); count.write_text(str((int(count.read_text()) if count.exists() else 0)+1))
+ if %r: raise SystemExit(1)
+ md=a[a.index('--metadata')+1]; data=json.loads(pathlib.Path(md[1:]).read_text()); rows=json.loads(p.read_text()); issue={'id':'bd-test-'+str(len(rows)+1),'status':'open','metadata':data}; rows.append(issue); p.write_text(json.dumps(rows)); print('Created '+issue['id']); raise SystemExit
+if cmd=='show':
+ rows=json.loads(p.read_text()); issue=next((x for x in rows if x.get('id')==a[1]),None)
+ if issue is None: raise SystemExit(1)
+ print(json.dumps(issue)); raise SystemExit
+'''%(str(db),fail)
+ (stub/'bd').write_text(script); (stub/'bd').chmod(0o755)
+ def mut(c,tmp):
+  if kind=='HYPOTHESIS': c.update(kind=kind,evidence=[]); c.pop('before')
+ r,o,td,proj,state,card=run_case(mut,False,stub,('--queue-dir',str(t/'queue')))
+ return r,o,td,proj,state,card,db
+def create_fact():
+ r,o,*_=bd_create_case(); assert r.returncode==0 and o['outcome']=='created', (r.returncode,r.stdout,r.stderr)
+test('FACT create and re-read',create_fact)
+def create_hyp():
+ r,o,*_=bd_create_case('HYPOTHESIS'); assert r.returncode==0 and o['outcome']=='created', (r.returncode,r.stdout,r.stderr)
+test('HYPOTHESIS spike create',create_hyp)
+def check_no_writes():
+ r,o,t,p,s,c=run_case(); assert r.returncode==0 and not s.exists()
+test('--check writes nothing',check_no_writes)
+def override():
+ r,o,t,p,s,c,db=bd_create_case()
+ key=hashlib.sha256(json.dumps([str(p.resolve()),'src',c['subject']],separators=(',',':')).encode()).hexdigest()
+ base=s/hashlib.sha1(str(p.resolve()).encode()).hexdigest()/'logs'/'items'/key
+ assert r.returncode==0 and o['outcome']=='created', ('initial',r.returncode,o,r.stderr)
+ assert all((base/name).is_file() for name in ('proposal.json','metadata.json','receipt.json')), str(base)
+ assert list((base/'evidence').glob('*.json')), str(base/'evidence')
+ rows=json.loads(db.read_text()); assert len(rows)==1 and rows[0]['id']=='bd-test-1', db.read_text()
+ calls=db.with_suffix('.calls'); assert calls.read_text()=='1', calls.read_text()
+ cardfile=t/'card.json'; cardfile.write_text(json.dumps(c))
+ env=os.environ.copy(); env['PATH']=str(db.parent)+os.pathsep+env['PATH']
+ again=subprocess.run([str(tool),str(cardfile),'--project-dir',str(p),'--state-root',str(s),'--queue-dir',str(t/'queue')],text=True,capture_output=True,env=env)
+ second=json.loads(again.stdout)
+ assert again.returncode==0 and second['outcome']=='existing', ('repeat',again.returncode,second,again.stderr,db.read_text())
+ assert calls.read_text()=='1', calls.read_text()
+ assert len(json.loads(db.read_text()))==1, db.read_text()
+ assert sorted(x.relative_to(p).as_posix() for x in p.rglob('*'))==['src','src/evidence.txt']
+test('state-root override',override)
+def tree_unchanged():
+ r,o,t,p,s,c=run_case(); assert sorted(x.relative_to(p).as_posix() for x in p.rglob('*'))==['src','src/evidence.txt']
+test('project tree unchanged',tree_unchanged)
+def bd_failure():
+ r,o,*_=bd_create_case(fail=True); assert r.returncode==5 and o['code']=='E_DEDUPE_UNAVAILABLE'
+test('bd failure',bd_failure)
+print('project-init-log-test: %d passed, %d failed'%(passed,failed))
+raise SystemExit(0 if failed==0 else 1)
+PY
