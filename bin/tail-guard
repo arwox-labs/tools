@@ -113,20 +113,28 @@ try:
     if override is not None:
         todos = json.load(sys.stdin) if override == "1" else json.loads(override)
     else:
-        db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
-        rows = db.execute(
-            "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
-            "ORDER BY time_updated DESC, ordinal DESC", (session_id,))
         todos = None
-        for (raw,) in rows:
-            part = json.loads(raw)
-            if part.get("name", "").lower() not in ("todowrite", "todo-write"):
-                continue
-            candidate = part.get("state", {}).get("input", {}).get("todos")
+        try:
+            with open("/tmp/opencode/todo/" + session_id + ".json", encoding="utf-8") as state_file:
+                candidate = json.load(state_file)
             if isinstance(candidate, list):
                 todos = candidate
-                break
-        db.close()
+        except (OSError, ValueError, TypeError):
+            pass
+        if todos is None:
+            db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
+            rows = db.execute(
+                "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
+                "ORDER BY time_updated DESC, ordinal DESC", (session_id,))
+            for (raw,) in rows:
+                part = json.loads(raw)
+                if part.get("name", "").lower() not in ("todowrite", "todo-write"):
+                    continue
+                candidate = part.get("state", {}).get("input", {}).get("todos")
+                if isinstance(candidate, list):
+                    todos = candidate
+                    break
+            db.close()
     if todos is None:
         todos = []
     for item in todos:

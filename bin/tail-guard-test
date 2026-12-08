@@ -4,6 +4,10 @@ set -u
 guard="$(dirname "${BASH_SOURCE[0]}")/tail-guard"
 passed=0
 failed=0
+todo_dir=/tmp/opencode/todo
+session_id="tail-guard-test-$$"
+mkdir -p "$todo_dir"
+trap 'rm -f -- "$todo_dir/$session_id.json"' EXIT
 
 check() {
   local name=$1 expected_rc=$2 expected_text=$3 rc output
@@ -32,6 +36,16 @@ check "ordinary answer is not blocked" 0 "" \
 
 check "acceptance without session is blocked" 1 "ANSWER-GATE: no session" \
   env -u OPENCODE_SESSION_ID -u TODO_GATE_TODOS_JSON \
+  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
+
+printf '[{"content":"file task","status":"in_progress"}]\n' > "$todo_dir/$session_id.json"
+check "state file open todo blocks acceptance" 1 "ANSWER-GATE: todo open file task" \
+  env -u TODO_GATE_TODOS_JSON OPENCODE_SESSION_ID="$session_id" \
+  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
+
+printf '[{"content":"file task","status":"completed"}]\n' > "$todo_dir/$session_id.json"
+check "completed state file allows acceptance" 0 "" \
+  env -u TODO_GATE_TODOS_JSON OPENCODE_SESSION_ID="$session_id" \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
 printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
