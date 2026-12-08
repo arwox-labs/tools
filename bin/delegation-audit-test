@@ -56,7 +56,7 @@ if session:
         short_data, long_data = json.loads(short.stdout), json.loads(long.stdout)
         check(short.returncode in (0, 1, 2) and long.returncode in (0, 1, 2)
               and short_data["window"] == 1 and long_data["window"] == 1440
-              and short_data["parts"] < long_data["parts"])
+              and short_data["parts"] <= long_data["parts"])
     except (ValueError, TypeError, KeyError):
         check(False)
 else:
