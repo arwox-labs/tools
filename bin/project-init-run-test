@@ -2,6 +2,7 @@
 set -u
 
 runner=/root/workspaces/tools/bin/project-init-run
+export PROJECT_INIT_ALLOW_OVERRIDE=1
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 passed=0 failed=0
@@ -37,6 +38,12 @@ printf x > "$reuse/new"
 out=$("$runner" --root "$reuse" --state-root "$state" 2>&1); rc=$?
 if ((rc==0)) && [[ $out == *"REUSED from=none"* ]]; then pass invalidation_new_file; else fail invalidation_new_file 'changed input reused an old proposal'; fi
 
+large="$tmp/large"; mkdir -p "$large"; large_state="$tmp/large-state"
+for i in $(seq 1 2500); do : > "$large/file-$i"; done
+out=$("$runner" --root "$large" --state-root "$large_state" --dry-run 2>&1); rc=$?
+artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if ((rc==0)) && [[ -s $artifact/proposal.json ]]; then pass large_tree_2500_files; else fail large_tree_2500_files "large tree failed: rc=$rc $out"; fi
+
 dryreuse="$tmp/dryreuse"; mkdir -p "$dryreuse"; drystate="$tmp/dryreuse-state"
 "$runner" --root "$dryreuse" --state-root "$drystate" --dry-run >/dev/null 2>&1
 out=$("$runner" --root "$dryreuse" --state-root "$drystate" 2>&1); rc=$?
@@ -57,6 +64,141 @@ case_run state_root_override "$override" DRY-RUN NEEDS EMPTY 0 --dry-run
 oid=$(printf '%s' "$(realpath "$override")" | sha1sum | cut -d' ' -f1)
 out=$("$runner" --root "$override" --state-root "$tmp/id-state" --dry-run 2>&1)
 if [[ $out == *"artifacts=$tmp/id-state/$oid/"* ]]; then pass id_sha1; else fail id_sha1 'artifact id differs from sha1 of canonical root'; fi
+
+denied_state="$tmp/denied-state"
+out=$(env -u PROJECT_INIT_ALLOW_OVERRIDE PROJECT_INIT_STATE_ROOT="$denied_state" "$runner" --root "$override" 2>&1); rc=$?
+if ((rc==2)) && [[ $out == usage:* ]] && [[ ! -e $denied_state ]]; then pass override_denied; else fail override_denied 'override accepted without authorization'; fi
+out=$(PROJECT_INIT_ALLOW_OVERRIDE=1 "$runner" --root "$override" --state-root "$tmp/allowed-state" --dry-run 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *"artifacts=$tmp/allowed-state/"* ]]; then pass override_allowed; else fail override_allowed 'authorized override failed'; fi
+
+env_state="$tmp/env-state"
+out=$(cd "$override" && env -u PROJECT_INIT_ALLOW_OVERRIDE PROJECT_INIT_STATE_ROOT="$env_state" "$runner" --dry-run 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *'artifacts=/root/workspaces/tools/state/project-init/'* ]] && [[ ! -e $env_state ]]; then pass env_state_root_ignored; else fail env_state_root_ignored "environment override was not ignored: rc=$rc $out"; fi
+
+out=$("$runner" --root / 2>&1); rc=$?
+if ((rc==5)) && [[ $out == *'PASSPORT: FAIL: state-root-inside-project'* ]] && [[ $out == *'artifacts=-'* ]]; then pass root_slash_rejected; else fail root_slash_rejected "unexpected rc/output: rc=$rc $out"; fi
+
+symlink_root="$tmp/symlink-root"; mkdir -p "$symlink_root"
+sid=$(printf '%s' "$(realpath "$symlink_root")" | sha1sum | cut -d' ' -f1)
+mkdir -p "$tmp/symlink-state"; ln -s "$symlink_root" "$tmp/symlink-state/$sid"
+before=$(snapshot "$symlink_root"); out=$("$runner" --root "$symlink_root" --state-root "$tmp/symlink-state" 2>&1); rc=$?; after=$(snapshot "$symlink_root")
+if ((rc==5)) && [[ $out == *'PASSPORT: FAIL: state-root-escape'* ]] && [[ $before == "$after" ]]; then pass symlink_state_escape; else fail symlink_state_escape 'symlink state path was not blocked'; fi
+
+checker="$tmp/checker-five"; cat > "$checker" <<'EOF'
+#!/usr/bin/env bash
+printf '{"verdict":"READY"}\n'
+exit 5
+EOF
+chmod +x "$checker"
+checkroot="$tmp/checker-root"; mkdir -p "$checkroot"
+out=$(PROJECT_INIT_CHECK="$checker" "$runner" --root "$checkroot" --state-root "$tmp/checker-state" 2>&1); rc=$?
+if ((rc==5)) && [[ $out == *'verdict=ERROR'* ]] && [[ $out == *'artifacts=-'* ]] && [[ ! -e $tmp/checker-state ]]; then pass checker_rc_blocked; else fail checker_rc_blocked 'checker rc 5 was accepted'; fi
+
+same="$tmp/same-size"; mkdir -p "$same"; printf aa > "$same/a"; same_state="$tmp/same-state"
+"$runner" --root "$same" --state-root "$same_state" >/dev/null 2>&1
+touch -r "$same/a" "$tmp/original-time"
+printf bb > "$same/a"
+touch -r "$tmp/original-time" "$same/a"
+out=$("$runner" --root "$same" --state-root "$same_state" 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]]; then pass invalidation_same_size_edit; else fail invalidation_same_size_edit 'same-size edit reused proposal'; fi
+
+malformed="$tmp/malformed"; mkdir -p "$malformed"; malformed_state="$tmp/malformed-state"
+"$runner" --root "$malformed" --state-root "$malformed_state" --dry-run >/dev/null 2>&1
+mid=$(printf '%s' "$(realpath "$malformed")" | sha1sum | cut -d' ' -f1)
+prior=$(find "$malformed_state/$mid" -mindepth 2 -maxdepth 2 -name proposal.json | head -n1)
+printf '{"root":5}\n' > "$prior"
+out=$("$runner" --root "$malformed" --state-root "$malformed_state" --dry-run 2>&1); rc=$?
+artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if ((rc==0)) && [[ -s $artifact/proposal.json ]]; then pass malformed_prior_root; else fail malformed_prior_root "malformed prior proposal aborted: rc=$rc $out"; fi
+
+rootmismatch="$tmp/root-mismatch"; mkdir -p "$rootmismatch"; rootmismatch_state="$tmp/root-mismatch-state"
+"$runner" --root "$rootmismatch" --state-root "$rootmismatch_state" --dry-run >/dev/null 2>&1
+rid=$(printf '%s' "$(realpath "$rootmismatch")" | sha1sum | cut -d' ' -f1)
+prior=$(find "$rootmismatch_state/$rid" -mindepth 2 -maxdepth 2 -name proposal.json | head -n1)
+python3 - "$prior" <<'PY'
+import json,sys
+p=sys.argv[1]
+d=json.load(open(p))
+d["root"]["path"]="/fixture/other"
+json.dump(d,open(p,"w"))
+PY
+out=$("$runner" --root "$rootmismatch" --state-root "$rootmismatch_state" --dry-run 2>&1); rc=$?
+artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+has_root_mismatch=$(python3 - "$artifact/proposal.json" <<'PY'
+import json,sys
+print(str("root_mismatch" in json.load(open(sys.argv[1]))["findings"]).lower())
+PY
+)
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]] && [[ $has_root_mismatch == true ]]; then pass root_path_mismatch; else fail root_path_mismatch "root path mismatch was not diagnosed: rc=$rc findings=$has_root_mismatch $out"; fi
+
+badquestions="$tmp/badquestions"; mkdir -p "$badquestions"; badquestions_state="$tmp/badquestions-state"
+"$runner" --root "$badquestions" --state-root "$badquestions_state" --dry-run >/dev/null 2>&1
+bid=$(printf '%s' "$(realpath "$badquestions")" | sha1sum | cut -d' ' -f1)
+prior=$(find "$badquestions_state/$bid" -mindepth 2 -maxdepth 2 -name proposal.json | head -n1)
+python3 - "$prior" <<'PY'
+import json,sys
+p=sys.argv[1]
+d=json.load(open(p))
+d["open_questions"]=42
+json.dump(d,open(p,"w"))
+PY
+out=$("$runner" --root "$badquestions" --state-root "$badquestions_state" --dry-run 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]]; then pass malformed_prior_open_questions; else fail malformed_prior_open_questions "wrong-type proposal was reused: rc=$rc $out"; fi
+
+largeedit="$tmp/large-edit"; mkdir -p "$largeedit"; largeedit_state="$tmp/large-edit-state"
+dd if=/dev/zero of="$largeedit/payload" bs=1048577 count=1 status=none
+touch "$tmp/mtime-reference"
+"$runner" --root "$largeedit" --state-root "$largeedit_state" --dry-run >/dev/null 2>&1
+touch -r "$largeedit/payload" "$tmp/mtime-reference"
+printf '\001' | dd of="$largeedit/payload" bs=1 seek=1048576 conv=notrunc status=none
+touch -r "$tmp/mtime-reference" "$largeedit/payload"
+out=$("$runner" --root "$largeedit" --state-root "$largeedit_state" --dry-run 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]]; then pass invalidation_large_file_preserved_mtime; else fail invalidation_large_file_preserved_mtime "large content edit reused proposal: rc=$rc $out"; fi
+
+budget="$tmp/budget"; mkdir -p "$budget"; budget_state="$tmp/budget-state"
+for i in $(seq 1 9); do dd if=/dev/zero of="$budget/file-$i" bs=1048576 count=1 status=none; done
+out=$("$runner" --root "$budget" --state-root "$budget_state" --dry-run 2>&1); rc=$?
+artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+budget_exceeded=$(python3 - "$artifact/proposal.json" <<'PY'
+import json,sys
+print(str(json.load(open(sys.argv[1]))["inputs"]["content_budget_exceeded"]).lower())
+PY
+)
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]] && [[ $budget_exceeded == true ]]; then pass content_hash_budget_exceeded; else fail content_hash_budget_exceeded "budget was not enforced: rc=$rc exceeded=$budget_exceeded $out"; fi
+
+nested="$tmp/nested"; mkdir -p "$nested/sub"; printf a > "$nested/sub/file"; nested_state="$tmp/nested-state"
+"$runner" --root "$nested" --state-root "$nested_state" >/dev/null 2>&1
+printf b > "$nested/sub/file"
+out=$("$runner" --root "$nested" --state-root "$nested_state" 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]]; then pass invalidation_nested_edit; else fail invalidation_nested_edit 'nested edit reused proposal'; fi
+
+# Fake git plumbing keeps this test independent of repository mutation while
+# verifying that a porcelain status change participates in the cache key.
+gitroot="$tmp/git-status"; gitbin="$tmp/fake-bin"; mkdir -p "$gitroot/.git" "$gitbin"
+cat > "$gitbin/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ $* == *'rev-parse HEAD'* ]]; then printf 'fixed-head\n'; exit 0; fi
+if [[ $* == *'status --porcelain -z'* ]]; then
+  if [[ -e "$2/untracked" ]]; then printf '?? untracked\0'; fi
+  exit 0
+fi
+if [[ $* == *'diff HEAD --binary'* ]]; then exit 0; fi
+exit 1
+EOF
+chmod +x "$gitbin/git"
+gitstate="$tmp/git-status-state"
+PATH="$gitbin:$PATH" "$runner" --root "$gitroot" --state-root "$gitstate" >/dev/null 2>&1
+: > "$gitroot/untracked"
+out=$(PATH="$gitbin:$PATH" "$runner" --root "$gitroot" --state-root "$gitstate" 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]]; then pass invalidation_git_status; else fail invalidation_git_status 'git status change reused proposal'; fi
+
+orphan="$tmp/orphan"; mkdir -p "$orphan"; orphan_state="$tmp/orphan-state"
+"$runner" --root "$orphan" --state-root "$orphan_state" >/dev/null 2>&1
+oid=$(printf '%s' "$(realpath "$orphan")" | sha1sum | cut -d' ' -f1)
+first=$(find "$orphan_state/$oid" -mindepth 1 -maxdepth 1 -type d | head -n1)
+rm -f "$first/report.md"
+out=$("$runner" --root "$orphan" --state-root "$orphan_state" 2>&1); rc=$?
+if ((rc==0)) && [[ $out == *'REUSED from=none'* ]]; then pass proposal_requires_report; else fail proposal_requires_report 'proposal without report was reused'; fi
 
 printf 'project-init-run-test: %s passed, %s failed\n' "$passed" "$failed"
 ((failed == 0))

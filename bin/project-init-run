@@ -4,17 +4,23 @@ set -u
 usage='usage: project-init-run [--dry-run] [--root DIR] [--state-root DIR]'
 dry_run=0
 root=.
-state_root=${PROJECT_INIT_STATE_ROOT:-/root/workspaces/tools/state/project-init}
+state_root=/root/workspaces/tools/state/project-init
 seen_dry=0 seen_root=0 seen_state=0
+allow_override=${PROJECT_INIT_ALLOW_OVERRIDE:-0}
+if [[ $allow_override == 1 && -n ${PROJECT_INIT_STATE_ROOT:-} ]]; then
+  state_root=$PROJECT_INIT_STATE_ROOT
+fi
 while (($#)); do
   case $1 in
     --dry-run)
       ((seen_dry == 0)) || { printf '%s\n' "$usage" >&2; exit 2; }
       seen_dry=1; dry_run=1; shift ;;
     --root)
+      [[ $allow_override == 1 ]] || { printf '%s\n' "$usage" >&2; exit 2; }
       ((seen_root == 0 && $# >= 2)) || { printf '%s\n' "$usage" >&2; exit 2; }
       seen_root=1; root=$2; shift 2 ;;
     --state-root)
+      [[ $allow_override == 1 ]] || { printf '%s\n' "$usage" >&2; exit 2; }
       ((seen_state == 0 && $# >= 2)) || { printf '%s\n' "$usage" >&2; exit 2; }
       seen_state=1; state_root=$2; shift 2 ;;
     *) printf '%s\n' "$usage" >&2; exit 2 ;;
@@ -25,9 +31,14 @@ root=$(realpath "$root" 2>/dev/null) || { printf '%s\n' "$usage" >&2; exit 2; }
 [[ -d $root ]] || { printf '%s\n' "$usage" >&2; exit 2; }
 id=$(printf '%s' "$root" | sha1sum | cut -d' ' -f1)
 checker=${PROJECT_INIT_CHECK:-/root/workspaces/tools/bin/project-init-check}
-status_json=$("$checker" --status-json "$root" 2>/dev/null || true)
-verdict=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["verdict"])' <<<"$status_json" 2>/dev/null || printf ERROR)
-case $verdict in READY|NEEDS|INVALID|CONFLICT|OFF) ;; *) verdict=ERROR ;; esac
+status_json=$("$checker" --status-json "$root" 2>/dev/null); checker_rc=$?
+verdict=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["verdict"])' <<<"$status_json" 2>/dev/null) || verdict=
+expected_verdict=
+case $checker_rc in
+  0) expected_verdict=READY ;; 1) expected_verdict=NEEDS ;; 2) expected_verdict=INVALID ;;
+  3) expected_verdict=CONFLICT ;; 4) expected_verdict=OFF ;;
+esac
+if [[ -z $status_json || -z $verdict || -z $expected_verdict || $verdict != "$expected_verdict" ]]; then verdict=ERROR; fi
 
 class=EXISTING
 if [[ -z $(find "$root" -mindepth 1 -maxdepth 1 ! -name .git -print -quit) ]]; then class=EMPTY; fi
@@ -57,13 +68,32 @@ case $verdict in
 esac
 
 state_root=$(realpath -m "$state_root") || exit 5
-case "$state_root/" in "$root/"*)
+path_within() {
+  local dest=$1 prefix_path=${2%/}
+  if [[ -z $prefix_path ]]; then [[ $dest == /* ]];
+  else [[ $dest == "$prefix_path" || $dest == "$prefix_path/"* ]]; fi
+}
+if path_within "$state_root" "$root"; then
   printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
   printf 'REUSED from=-\nPASSPORT: FAIL: state-root-inside-project\n'
-  exit 5 ;;
-esac
+  exit 5
+fi
 id_dir="$state_root/$id"
+resolved_id=$(realpath -m "$id_dir") || resolved_id=
+if ! path_within "$resolved_id" "$state_root" || [[ $resolved_id == "$state_root" ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"; exit 5; fi
+walk=$state_root
+IFS=/ read -r -a id_parts <<< "${id_dir#"$state_root"/}"
+for part in "${id_parts[@]}"; do
+  walk=${walk%/}/$part
+  if [[ -L $walk ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"; exit 5; fi
+done
 mkdir -p "$id_dir" || exit 5
+resolved_id=$(realpath -m "$id_dir") || resolved_id=
+if [[ -L $id_dir ]] || ! path_within "$resolved_id" "$state_root" || [[ $resolved_id == "$state_root" ]]; then
+  rmdir "$id_dir" 2>/dev/null || :
+  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"
+  exit 5
+fi
 prefix="$id_dir/"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 kind=draft; [[ $dry_run == 1 ]] && kind=dryrun
@@ -72,7 +102,15 @@ suffix=0
 while [[ -e $candidate ]]; do
   suffix=$((suffix + 1)); candidate="$id_dir/$kind-$stamp-$suffix"
 done
+resolved_candidate=$(realpath -m "$candidate") || resolved_candidate=
+if ! path_within "$resolved_candidate" "$state_root" || [[ $resolved_candidate == "$state_root" ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"; exit 5; fi
 mkdir "$candidate" || exit 5
+resolved_candidate=$(realpath -m "$candidate") || resolved_candidate=
+if [[ -L $candidate ]] || ! path_within "$resolved_candidate" "$state_root" || [[ $resolved_candidate == "$state_root" ]]; then
+  rmdir "$candidate" 2>/dev/null || :
+  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"
+  exit 5
+fi
 artifacts=$candidate
 
 python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" <<'PY'
@@ -80,41 +118,122 @@ import datetime, hashlib, json, os, pathlib, stat, subprocess, sys
 
 root, root_id, out, prefix, verdict, cls, diagnosis, dry = sys.argv[1:]
 rootp, outp = pathlib.Path(root), pathlib.Path(out)
+prefix_path = prefix.rstrip(os.sep)
 def safe_write(name, data):
     dest = (outp / name).resolve()
-    if not str(dest).startswith(prefix) or str(dest) == str(rootp) or str(dest).startswith(str(rootp) + os.sep):
+    dest_s = str(dest)
+    inside_prefix = dest_s == prefix_path or dest_s.startswith(prefix_path + os.sep)
+    root_s = str(rootp)
+    inside_root = dest_s == root_s or dest_s.startswith(root_s.rstrip(os.sep) + os.sep)
+    if not inside_prefix or inside_root:
         raise RuntimeError("write path escaped artifacts directory or entered project root")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(data, encoding="utf-8")
 
+walk=subprocess.check_output(["find",str(rootp),"-path",str(rootp/".git"),"-prune","-o","-print0"], text=False).split(b"\0")[:-1]
+all_paths=[pathlib.Path(os.fsdecode(raw)) for raw in walk]
+all_paths.sort(key=lambda p: os.fsencode(str(p.relative_to(rootp))))
+tree_count=len(all_paths)
+tree_truncated=tree_count>100000
+tree=[]
+for p in all_paths[:100000]:
+    st=p.lstat()
+    entry={"path":os.fsdecode(os.fsencode(str(p.relative_to(rootp)))),"size":st.st_size,"mtime_ns":st.st_mtime_ns}
+    tree.append(entry)
 entries=[]
 for p in sorted(rootp.iterdir(), key=lambda x: os.fsencode(x.name)):
     st=p.lstat()
     typ="symlink" if stat.S_ISLNK(st.st_mode) else "directory" if stat.S_ISDIR(st.st_mode) else "file" if stat.S_ISREG(st.st_mode) else "other"
     entries.append({"path":p.name,"type":typ,"size":st.st_size})
-try: head=subprocess.check_output(["git","-C",str(rootp),"rev-parse","HEAD"],stderr=subprocess.DEVNULL,text=True).strip()
+try:
+    head=subprocess.check_output(["git","-C",str(rootp),"rev-parse","HEAD"],stderr=subprocess.DEVNULL,text=True).strip()
 except (OSError,subprocess.CalledProcessError): head=None
-inputs={"entries":entries,"git_head":head}
+content_budget_exceeded=False
+git_status_sha=None; git_diff_sha=None
+if head is not None:
+    try:
+        git_status_sha=hashlib.sha256(subprocess.check_output(["git","-C",str(rootp),"status","--porcelain","-z"],stderr=subprocess.DEVNULL)).hexdigest()
+        git_diff_sha=hashlib.sha256(subprocess.check_output(["git","-C",str(rootp),"diff","HEAD","--binary"],stderr=subprocess.DEVNULL)).hexdigest()
+    except (OSError,subprocess.CalledProcessError):
+        head=None; git_status_sha=None; git_diff_sha=None
+inputs={"tree":tree,"tree_count":tree_count,"tree_truncated":tree_truncated,"git_head":head,"git_status_sha":git_status_sha}
+if head is not None:
+    inputs["git_diff_sha"]=git_diff_sha
+else:
+    eligible=[]
+    regular_bytes=0
+    for p in all_paths:
+        try:
+            st=p.lstat()
+            if stat.S_ISREG(st.st_mode):
+                eligible.append((p,st))
+                regular_bytes += st.st_size
+        except OSError:
+            continue
+    eligible.sort(key=lambda pair: os.fsencode(os.fsdecode(os.fsencode(str(pair[0].relative_to(rootp))))))
+    content_budget_exceeded=regular_bytes > 8*1024*1024
+    content_hashes=[]
+    hashed_bytes=0
+    if not content_budget_exceeded:
+        for p,_ in eligible:
+            digest=hashlib.sha256()
+            file_bytes=0
+            try:
+                with p.open("rb") as source:
+                    while True:
+                        chunk=source.read(64*1024)
+                        if not chunk: break
+                        file_bytes += len(chunk)
+                        hashed_bytes += len(chunk)
+                        if hashed_bytes > 8*1024*1024:
+                            content_budget_exceeded=True
+                            break
+                        digest.update(chunk)
+            except OSError:
+                content_budget_exceeded=True
+            if content_budget_exceeded: break
+            content_hashes.append({"path":str(p.relative_to(rootp)),"sha256":digest.hexdigest(),"bytes":file_bytes})
+    inputs["content_hashed"]=len(content_hashes)
+    inputs["content_total"]=len(eligible)
+    inputs["content_sha256"]=content_hashes
+inputs["content_budget_exceeded"]=content_budget_exceeded
 findings=[]
 reused=None
 base=rootp.parent
 # Proposals are considered only from this root's artifact directory.
 id_dir=outp.parent
 prior=[]
+root_mismatch=False
 for p in id_dir.iterdir():
     q=p/"proposal.json"
     if p == outp or not q.is_file(): continue
     try:
         old=json.loads(q.read_text(encoding="utf-8"))
-        if (old.get("schema_version")==1 and old.get("rules_version")=="project-init-v2"
-            and old.get("class")==cls and old.get("root",{}).get("id")==root_id
-            and old.get("inputs")==inputs and isinstance(old.get("findings"),list)):
-            prior.append(p.name)
-    except (OSError,ValueError,TypeError): pass
-if prior:
+        old_root=old.get("root") if isinstance(old,dict) else None
+        report=p/"report.md"
+        valid=(isinstance(old,dict)
+            and type(old.get("schema_version")) is int and old.get("schema_version")==1
+            and isinstance(old.get("rules_version"),str) and old.get("rules_version")=="project-init-v2"
+            and isinstance(old_root,dict) and isinstance(old_root.get("path"),str) and isinstance(old_root.get("id"),str)
+            and isinstance(old.get("inputs"),dict)
+            and isinstance(old.get("class"),str) and old.get("class") in {"EMPTY","EXISTING"}
+            and isinstance(old.get("findings"),list)
+            and isinstance(old.get("open_questions"),list)
+            and (old.get("reused_from") is None or isinstance(old.get("reused_from"),str))
+            and report.is_file() and report.stat().st_size>0)
+        if valid:
+            if not (old.get("root") == {"path":str(rootp),"id":root_id}):
+                root_mismatch=True
+            elif (not content_budget_exceeded and old.get("class")==cls and old.get("inputs")==inputs):
+                prior.append(p.name)
+    except (OSError,ValueError,TypeError,AttributeError): pass
+if content_budget_exceeded:
+    findings.append("content_budget_exceeded:reuse_disabled")
+elif prior:
     reused=sorted(prior)[-1]
 else:
     findings.append("no_matching_valid_proposal")
+if root_mismatch: findings.append("root_mismatch")
 if diagnosis: findings.append("checker_verdict_" + diagnosis.lower())
 proposal={"schema_version":1,"rules_version":"project-init-v2","root":{"path":str(rootp),"id":root_id},"inputs":inputs,"class":cls,"findings":findings,"open_questions":[],"reused_from":reused}
 safe_write("proposal.json",json.dumps(proposal,ensure_ascii=False,indent=2)+"\n")
@@ -123,7 +242,7 @@ report=(f"# Project initialization report\n\n- Generated: {now}\n- Root: `{rootp
 safe_write("report.md",report)
 if dry == "0" and diagnosis == "-":
     if cls=="EMPTY":
-        safe_write("scaffold-plan.md","# Scaffold plan\n\n## Goal\n\nDefine the approved initial scaffold for this project.\n\n## Allowed categories\n\n- Project setup and configuration files\n- Minimal source files required by the approved stack\n\n## Forbidden categories\n\n- Unapproved dependencies or generated artifacts\n- Secrets and environment-specific credentials\n\n## Planned files\n\n- To be agreed after reviewing the project stack and approved template\n\n## Open questions\n\n- Which stack and template are approved?\n")
+        safe_write("scaffold-plan.md","# Scaffold plan\n\n## Goal\n\nDefine the approved initial scaffold for this project.\n\n## Allowed categories\n\n- Directories\n- Documentation\n- Project configuration manifests\n- Declarative skill and plugin declarations\n\n## Forbidden categories\n\n- Application or executable code\n- Installing dependencies\n- Application lock files\n- Scripts and executable hooks\n- Secrets and environment-specific credentials\n\n## Planned files\n\n- To be agreed after reviewing the project stack and approved template\n\n## Open questions\n\n- Which stack and template are approved?\n")
     else:
         safe_write("architecture.md","# Architecture\n\n## Top-level entries\n\n"+"\n".join(f"- `{e['path']}` ({e['type']}, {e['size']} bytes)" for e in entries)+"\n")
         safe_write("gaps.md","# Gaps\n\n- Review the checker findings and confirm missing project setup.\n")
