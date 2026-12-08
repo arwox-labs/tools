@@ -154,6 +154,20 @@ test("gate: shell allowed with in_progress item", () => {
   assert.doesNotThrow(() => gateTool("g-shell-allowed", "shell", { command: "ls" }))
 })
 
+test("gate: git delivery command is allowed without an active item", () => {
+  gateTool("g-git-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
+  assert.doesNotThrow(() => gateTool("g-git-no-active", "shell", { command: "git status" }))
+})
+
+test("gate: non-delivery shell command still requires an active item", () => {
+  gateTool("g-rm-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
+  assert.throws(() => gateTool("g-rm-no-active", "shell", { command: "rm x" }), (error) => error.message === NO_ACTIVE_TODO)
+})
+
+test("gate: git delivery command still requires a non-empty list", () => {
+  assert.throws(() => gateTool("g-git-empty", "shell", { command: "git push" }), (error) => error.message === NEED_LIST)
+})
+
 test("gate: a non-empty list unlocks file edits for that session", () => {
   assert.doesNotThrow(() => gateTool("g-ok", "todowrite", { todos: [{ content: "do x", status: "in_progress" }] }))
   assert.doesNotThrow(() => gateTool("g-ok", "edit", { filePath: "x" }))
