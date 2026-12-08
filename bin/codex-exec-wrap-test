@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -u
+
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$tmp"' EXIT
+
+passed=0
+failed=0
+
+fail() {
+    printf 'not ok - %s\n' "$1"
+    ((failed+=1))
+}
+
+ok() {
+    printf 'ok - %s\n' "$1"
+    ((passed+=1))
+}
+
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/codex" <<'STUB'
+#!/usr/bin/env bash
+printf 'STUB'
+printf ' <%s>' "$@"
+printf '\n'
+STUB
+chmod +x "$tmp/bin/codex"
+
+printf '## Summary\n- [ ] no roadmap\n' >"$tmp/no-roadmap.md"
+printf '## Roadmap\n- [ ] first\n- [x] second\n' >"$tmp/roadmap.md"
+
+output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" "$tmp/no-roadmap.md" -- exec echo blocked 2>&1)
+rc=$?
+if [[ $rc -eq 2 && "$output" == *'CODEX-EXEC-WRAP: no roadmap'* && "$output" != *STUB* ]]; then
+    ok 'missing roadmap rejected with rc=2'
+else
+    fail 'missing roadmap rejected with rc=2'
+fi
+
+output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" "$tmp/roadmap.md" -- exec --model test-model 'hello world' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && "$output" == *'STUB <exec> <--model> <test-model> <hello world>'* ]]; then
+    ok 'roadmap permits transparent codex argument forwarding'
+else
+    fail 'roadmap permits transparent codex argument forwarding'
+fi
+
+output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" 2>&1)
+rc=$?
+if [[ $rc -eq 2 && "$output" == *usage:* ]]; then
+    ok 'no arguments prints usage with rc=2'
+else
+    fail 'no arguments prints usage with rc=2'
+fi
+
+printf 'codex-exec-wrap-test: %d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))

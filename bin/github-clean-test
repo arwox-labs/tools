@@ -34,8 +34,8 @@ check() {
   fi
 }
 has_result() { grep -q '^RESULT: repos=' "$1"; }
-has_unique_retry_branch() { git -C "$fallback_repo" branch --list 'claude/wip-snapshot-[0-9]*-[0-9]*' | grep -Eq 'claude/wip-snapshot-[0-9]{8}T[0-9]{6}Z-[0-9]+(-[0-9]+)?'; }
 check 'script creates and exports atom card' grep -Eq 'github-clean-atom\.md|ATOM_CARD' "$script_dir/github-clean"
+check 'script uses fixed snapshot branch name' grep -q 'codex/sweeper-snapshot' "$script_dir/github-clean"
 
 atom_card=$tmp_root/github-clean-atom.md
 cat > "$atom_card" <<'EOF'
@@ -86,8 +86,8 @@ check 'ahead RESULT field' grep -Eq '^RESULT: .*ahead=[0-9]+' "$tmp_root/ahead.o
 
 printf '\357\273\277untracked payload\n' > "$repo/new.txt"
 "$script_dir/github-clean" --root "$work" > "$tmp_root/dirty.out"
-branch=$(git -C "$repo" branch --list 'claude/wip-snapshot-*' | sed 's/^[* ]*//' | tail -n 1)
-check 'snapshot branch includes unique timestamp and process id' grep -Eq '^claude/wip-snapshot-[0-9]{8}T[0-9]{6}Z-[0-9]+$' <<< "$branch"
+branch=codex/sweeper-snapshot
+check 'snapshot branch has fixed name' grep -qx 'codex/sweeper-snapshot' <<< "$branch"
 check 'dirty commit exists' git -C "$repo" log -1 --format=%s "$branch"
 check 'remote has snapshot branch' git --git-dir="$remote" show-ref --verify --quiet "refs/heads/$branch"
 check 'dirty repo is clean after sweep' test -z "$(git -C "$repo" status --porcelain)"
@@ -138,7 +138,8 @@ git -C "$fallback_repo" add tracked.txt
 git -C "$fallback_repo" commit -m initial >/dev/null
 git -C "$fallback_repo" push -u origin main >/dev/null 2>&1
 git -C "$fallback_repo" switch -c wip-test >/dev/null
-fallback_branch="claude/wip-snapshot-occupied"
+fallback_current_before=$(git -C "$fallback_repo" rev-parse wip-test)
+fallback_branch=codex/sweeper-snapshot
 git -C "$fallback_repo" branch "$fallback_branch"
 printf 'fallback payload\n' > "$fallback_repo/fallback.txt"
 mkdir -p "$tmp_root/mock-bin"
@@ -152,9 +153,9 @@ exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$tmp_root/mock-bin/git"
 REAL_GIT=$real_git PATH="$tmp_root/mock-bin:$PATH" "$script_dir/github-clean" --root "$work" > "$tmp_root/fallback.out" || true
-check 'occupied name did not receive a commit on current branch' test "$(git -C "$fallback_repo" rev-parse wip-test)" = "$(git -C "$fallback_repo" rev-parse "$fallback_branch")"
-check 'retry branch includes wip marker and process id' has_unique_retry_branch
-check 'retry outcome is explicit' grep -Eq "repo=$fallback_repo status=(committed pushed=(yes|no)|skip reason=branch-failed)" "$tmp_root/fallback.out"
+check 'existing snapshot branch does not redirect commit to current branch' test "$(git -C "$fallback_repo" rev-parse wip-test)" = "$fallback_current_before"
+check 'existing snapshot branch is replaced and pushed' grep -q "repo=$fallback_repo status=committed pushed=yes" "$tmp_root/fallback.out"
+check 'remote snapshot branch has latest snapshot commit' test "$(git --git-dir="$fallback_remote" rev-parse "refs/heads/$fallback_branch")" = "$(git -C "$fallback_repo" rev-parse "$fallback_branch")"
 check 'current branch commit path removed' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
 check 'fallback counter remains zero' grep -q ' fallback=0 skipped=' "$tmp_root/fallback.out"
 check 'no commit-on-current-branch implementation remains' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0

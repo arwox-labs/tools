@@ -6,7 +6,7 @@ trap 'rm -rf "${!state_dir_name}"' EXIT
 mkdir -p "${!state_dir_name}" 2>/dev/null || export "${state_dir_name}=$(mktemp -d)"
 gate=/root/workspaces/tools/bin/todo-gate
 passed=0
-total=14
+total=16
 check() { [ "$1" -eq 0 ] && passed=$((passed + 1)); }
 
 output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
@@ -15,7 +15,7 @@ check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: skip no-session'* ]] && ech
 
 output=$(OPENCODE_SESSION_ID=todo-gate-no-such-session-$$ "$gate" 2>&1)
 rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: skip no-todo'* ]] && echo 0 || echo 1 )"
+check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE: no todo'* ]] && echo 0 || echo 1 )"
 
 output=$(env -u OPENCODE_SESSION_ID "$gate" --warn-only 2>&1)
 rc=$?
@@ -27,33 +27,42 @@ check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE:'* ]] && echo 0 || echo 1 )"
 
 output=$(TODO_GATE_TODOS_JSON='[{"content":"Dostavit: commit, push, merge, ship gate","status":"in_progress"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
 rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=1'* ]] && echo 0 || echo 1 )"
 
 output=$(TODO_GATE_TODOS_JSON='[{"content":"deliver PR","status":"in_progress"},{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
 rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=3'* ]] && echo 0 || echo 1 )"
 
 session="todo-gate-first-$$"
 marker="${!state_dir_name}/$session.repeat"
 rm -f "$marker"
 output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
 rc=$?
-check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE[pre-commit]: block'* ]] && echo 0 || echo 1 )"
-check "$( [[ "$output" == *'UNBLOCK: todowrite -> set "write the export module" to in_progress OR mark it completed'* ]] && echo 0 || echo 1 )"
-check "$( [ -f "$marker" ] && echo 0 || echo 1 )"
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=2'* ]] && echo 0 || echo 1 )"
+check "$( [[ "$output" != *'UNBLOCK:'* ]] && echo 0 || echo 1 )"
+check "$( [ ! -f "$marker" ] && echo 0 || echo 1 )"
 output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
 rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE[pre-commit]: warn repeat'* ]] && echo 0 || echo 1 )"
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=2'* ]] && echo 0 || echo 1 )"
 output=$(TODO_GATE_TODOS_JSON='[{"content":"deliver commit","status":"in_progress"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
 rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass'* ]] && echo 0 || echo 1 )"
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=1'* ]] && echo 0 || echo 1 )"
 check "$( [ ! -e "$marker" ] && echo 0 || echo 1 )"
 rm -f "$marker"
 check "$( [ ! -e "$marker" ] && echo 0 || echo 1 )"
 
 output=$(TODO_GATE_TODOS_JSON='[{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=todo-gate-pending-$$ "$gate" 2>&1)
 rc=$?
-check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE[pre-commit]: block'* ]] && echo 0 || echo 1 )"
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=2'* ]] && echo 0 || echo 1 )"
 
-echo "todo-gate-test: $passed/$total ok"
+output=$(TODO_GATE_TODOS_JSON='[{"content":"x","status":"pending"}]' OPENCODE_SESSION_ID=todo-gate-single-pending-$$ "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=1'* ]] && echo 0 || echo 1 )"
+
+output=$(TODO_GATE_TODOS_JSON='[]' OPENCODE_SESSION_ID=todo-gate-empty-$$ "$gate" 2>&1)
+rc=$?
+check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE: empty todo'* ]] && echo 0 || echo 1 )"
+
+failed=$((total - passed))
+echo "todo-gate-test: $passed passed, $failed failed"
 [ "$passed" -eq "$total" ]
