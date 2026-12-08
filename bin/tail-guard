@@ -94,6 +94,57 @@ else
   }
 fi
 
+# Acceptance claims require the current session roadmap to have no open items.
+has_acceptance=0
+[[ $text == *'PASSPORT: PASS'* ]] && has_acceptance=1
+while IFS= read -r line; do
+  if [[ $line == Проверка:* ]]; then has_acceptance=1; break; fi
+done <<< "$text"
+if (( has_acceptance )); then
+  answer_todo=$(python3 -c '
+import json, os, sqlite3, sys
+
+session_id = os.environ.get("OPENCODE_SESSION_ID", "")
+override = os.environ.get("TODO_GATE_TODOS_JSON")
+if override is None and not session_id:
+    print("no session")
+    raise SystemExit
+try:
+    if override is not None:
+        todos = json.load(sys.stdin) if override == "1" else json.loads(override)
+    else:
+        db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
+        rows = db.execute(
+            "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
+            "ORDER BY time_updated DESC, ordinal DESC", (session_id,))
+        todos = None
+        for (raw,) in rows:
+            part = json.loads(raw)
+            if part.get("name", "").lower() not in ("todowrite", "todo-write"):
+                continue
+            candidate = part.get("state", {}).get("input", {}).get("todos")
+            if isinstance(candidate, list):
+                todos = candidate
+                break
+        db.close()
+    if todos is None:
+        todos = []
+    for item in todos:
+        if isinstance(item, dict) and item.get("status") in ("pending", "in_progress"):
+            print("todo open " + str(item.get("content") or item.get("text") or ""))
+            raise SystemExit
+    print("closed")
+except (OSError, sqlite3.Error, ValueError, TypeError):
+    print("todo unavailable")
+' <<< "$text")
+  case $answer_todo in
+    closed) ;;
+    'no session') printf 'ANSWER-GATE: no session\n'; exit 1 ;;
+    'todo open '*) printf 'ANSWER-GATE: %s\n' "$answer_todo"; exit 1 ;;
+    *) printf 'ANSWER-GATE: todo unavailable\n'; exit 1 ;;
+  esac
+fi
+
 # Reject raw dumps in ordinary answer text. This runs before other text checks.
 if (( ! allow_raw )); then
   raw_reason=$(python3 -c '

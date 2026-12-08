@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -u
+
+guard="$(dirname "${BASH_SOURCE[0]}")/tail-guard"
+passed=0
+failed=0
+
+check() {
+  local name=$1 expected_rc=$2 expected_text=$3 rc output
+  shift 3
+  output=$("$@" 2>&1)
+  rc=$?
+  if [[ $rc -eq $expected_rc && $output == *"$expected_text"* ]]; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+    printf 'FAIL: %s (rc=%s output=%s)\n' "$name" "$rc" "$output"
+  fi
+}
+
+check "open todo blocks acceptance" 1 "ANSWER-GATE: todo open task a" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"in_progress"}]' \
+  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
+
+check "completed todo allows acceptance" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
+  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
+
+check "ordinary answer is not blocked" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
+  bash -c 'printf "Обычный ответ\\n" | "$1" -' _ "$guard"
+
+check "acceptance without session is blocked" 1 "ANSWER-GATE: no session" \
+  env -u OPENCODE_SESSION_ID -u TODO_GATE_TODOS_JSON \
+  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
+
+printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
+(( failed == 0 ))
