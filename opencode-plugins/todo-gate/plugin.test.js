@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import plugin, { CORRECTION, EMPTY_LIST, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, gateTool, setup } from "./index.js"
+import { existsSync, readFileSync, unlinkSync } from "node:fs"
+import plugin, { __resetMemory, CORRECTION, EMPTY_LIST, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, gateTool, setup } from "./index.js"
 
 function todoPart(todos) {
   return { type: "tool", name: "todowrite", state: { status: "completed", input: { todos } } }
@@ -203,4 +204,44 @@ test("gate: MCP tools require an in_progress item", () => {
 
 test("gate: read is allowed with an empty list", () => {
   assert.doesNotThrow(() => gateTool("g-read-empty", "read", { filePath: "x" }))
+})
+
+test("todowrite persists its list in the session file", () => {
+  const sessionID = `persist-${process.pid}-file!`
+  const safeID = sessionID.replace(/[^A-Za-z0-9_-]/g, "_")
+  const file = `/tmp/opencode/todo/${safeID}.json`
+  try {
+    gateTool(sessionID, "todowrite", { todos: [{ content: "persist this item", status: "pending" }] })
+    assert.equal(existsSync(file), true)
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), [{ content: "persist this item", status: "pending" }])
+  } finally {
+    if (existsSync(file)) unlinkSync(file)
+  }
+})
+
+test("restores a persisted list after memory is reset", () => {
+  const sessionID = `persist-${process.pid}-restore`
+  const file = `/tmp/opencode/todo/${sessionID}.json`
+  try {
+    gateTool(sessionID, "todowrite", { todos: [{ content: "resume this item", status: "in_progress" }] })
+    __resetMemory()
+    assert.doesNotThrow(() => gateTool(sessionID, "edit", { filePath: "x" }))
+  } finally {
+    if (existsSync(file)) unlinkSync(file)
+    __resetMemory()
+  }
+})
+
+test("does not restore a list after memory reset when its file is gone", () => {
+  const sessionID = `persist-${process.pid}-missing`
+  const file = `/tmp/opencode/todo/${sessionID}.json`
+  try {
+    gateTool(sessionID, "todowrite", { todos: [{ content: "remove this item", status: "in_progress" }] })
+    __resetMemory()
+    if (existsSync(file)) unlinkSync(file)
+    assert.throws(() => gateTool(sessionID, "edit", { filePath: "x" }), (error) => error.message === NEED_LIST)
+  } finally {
+    if (existsSync(file)) unlinkSync(file)
+    __resetMemory()
+  }
 })
