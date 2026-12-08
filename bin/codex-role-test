@@ -5,7 +5,7 @@ runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
 passed=0
-total=3
+total=5
 check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
@@ -41,6 +41,12 @@ Make the change.
 EOF
 output=$(PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && -f "$tmp/out/02-plan-with-roadmap.md" && $(cat "$tmp/out/02-plan-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=plan'*'rc=0'* && "$output" != *'reason=no-roadmap'* ]] && echo 1 || echo 0 )"
+
+output=$(PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-with-roadmap.md" && $(cat "$tmp/out/07-builder-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=builder'*'sandbox=danger-full-access'* && "$output" != *'mismatch=1'* ]] && echo 1 || echo 0 )"
+
+output=$(PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $output == *'WARN: role=verifier declared=read-only effective=danger-full-access mismatch=1'* ]] && echo 1 || echo 0 )"
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]
