@@ -48,5 +48,17 @@ check "completed state file allows acceptance" 0 "" \
   env -u TODO_GATE_TODOS_JSON OPENCODE_SESSION_ID="$session_id" \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
+check "Готово with open todo blocks acceptance" 1 "ANSWER-GATE: todo open task a" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
+  bash -c 'printf "Готово: 3 дефекта исправлены\\n" | "$1" -' _ "$guard"
+
+check "Готово with completed todo allows acceptance" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
+  bash -c 'printf "Готово: 3 дефекта исправлены\\n" | "$1" -' _ "$guard"
+
+check "Контрольная точка does not claim acceptance" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
+  bash -c 'printf "Контрольная точка: обновите приложение\\n" | "$1" -' _ "$guard"
+
 printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
 (( failed == 0 ))
