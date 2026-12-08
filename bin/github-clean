@@ -31,6 +31,7 @@ repos=0
 dirty=0
 committed=0
 pushed=0
+ahead=0
 fallback=0
 fail=0
 utc_stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -51,6 +52,22 @@ while IFS= read -r -d '' repo; do
     ((fail+=1)); continue
   fi
   if [[ -z $status ]]; then
+    upstream_count=$(git -C "$repo" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null || true)
+    if [[ -n $upstream_count && $upstream_count != $'0\t0' && $upstream_count != '0 0' ]]; then
+      ((ahead+=1))
+      if ((dry_run)); then
+        printf 'repo=%s status=ahead dry-run=yes\n' "$repo"
+        continue
+      fi
+      if git -C "$repo" push -u origin HEAD >/dev/null 2>&1; then
+        ((pushed+=1))
+        printf 'repo=%s status=pushed-ahead\n' "$repo"
+      else
+        printf 'repo=%s status=ahead-failed\n' "$repo"
+        ((fail+=1))
+      fi
+      continue
+    fi
     printf 'repo=%s status=clean\n' "$repo"
     continue
   fi
@@ -117,7 +134,7 @@ while IFS= read -r -d '' repo; do
   fi
 done < <(find "$root" -mindepth 1 -maxdepth 4 -type d -print0 2>/dev/null)
 
-printf 'RESULT: repos=%d dirty=%d committed=%d pushed=%d fail=%d fallback=%d\n' "$repos" "$dirty" "$committed" "$pushed" "$fail" "$fallback"
+printf 'RESULT: repos=%d dirty=%d committed=%d pushed=%d ahead=%d fail=%d fallback=%d\n' "$repos" "$dirty" "$committed" "$pushed" "$ahead" "$fail" "$fallback"
 if ((fail == 0)) && { ((dry_run)) || ((dirty == committed && committed == pushed)); }; then
   exit 0
 fi
