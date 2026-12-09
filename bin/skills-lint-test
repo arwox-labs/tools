@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+wrapper="/root/workspaces/tools/bin/skills-lint"
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+mkdir -p "$tmpdir/good" "$tmpdir/bad"
+
+cat >"$tmpdir/good/SKILL.md" <<'EOF'
+---
+name: good
+description: "A clear description for a test skill."
+---
+# Good skill
+EOF
+cat >"$tmpdir/bad/SKILL.md" <<'EOF'
+---
+name: bad-skill
+description: A malformed description: with an unquoted colon
+---
+# Bad skill
+EOF
+
+set +e
+good_output=$("$wrapper" "$tmpdir/good/SKILL.md" 2>&1)
+good_status=$?
+bad_output=$("$wrapper" "$tmpdir/bad/SKILL.md" 2>&1)
+bad_status=$?
+set -e
+
+if [[ $good_status -eq 0 && "$good_output" == *"errors=0"* && $bad_status -eq 1 && "$bad_output" == *"FAIL "* && "$bad_output" == *"errors="* ]]; then
+  printf 'PASS\n'
+  exit 0
+fi
+printf 'FAIL\ngood status=%d output=%s\nbad status=%d output=%s\n' "$good_status" "$good_output" "$bad_status" "$bad_output"
+exit 1

@@ -15,6 +15,21 @@ warn() {
 }
 
 if [ "$name" = "pre-commit" ]; then
+  repo_root=$(git rev-parse --show-toplevel) || exit 1
+  staged_skill_paths=$(git diff --cached --name-only --diff-filter=ACM | awk '$0 == "SKILL.md" || $0 ~ /\/SKILL\.md$/')
+  if [ -n "$staged_skill_paths" ]; then
+    set --
+    while IFS= read -r staged_skill_path; do
+      [ -n "$staged_skill_path" ] && set -- "$@" "$repo_root/$staged_skill_path"
+    done <<EOF_SKILLS
+$staged_skill_paths
+EOF_SKILLS
+    if ! "$repo_root/tools/bin/skills-lint" "$@"; then
+      echo "SKILLS-GATE: block" >&2
+      exit 1
+    fi
+    echo "SKILLS-GATE: pass"
+  fi
   if [ -x /root/workspaces/tools/bin/atom-gate ]; then
     /root/workspaces/tools/bin/atom-gate || exit $?
   fi

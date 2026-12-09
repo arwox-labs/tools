@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+ROOT="/root/workspaces/tools"
+PYTHON="$ROOT/skills-venv/bin/python"
+CLI="$ROOT/skills-venv/bin/tracemantle"
+BASELINE="$ROOT/config/skills-lint-baseline.json"
+
+if [[ ! -x "$CLI" || ! -x "$PYTHON" ]]; then
+  printf 'SKIP no-tracemantle\n'
+  exit 0
+fi
+
+targets=()
+if [[ $# -gt 0 && "$1" == "--changed-since" ]]; then
+  if [[ $# -ne 2 ]]; then
+    printf 'usage: skills-lint --changed-since <git-rev>\n' >&2
+    exit 2
+  fi
+  while IFS= read -r path; do
+    [[ "$path" == */SKILL.md || "$path" == SKILL.md ]] && targets+=("$path")
+  done < <(git diff --name-only "$2" -- 2>/dev/null)
+elif [[ $# -gt 0 ]]; then
+  targets=("$@")
+else
+  while IFS= read -r path; do
+    [[ "$path" == */SKILL.md || "$path" == SKILL.md ]] && targets+=("$path")
+  done < <(git ls-files)
+fi
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+errors=0
+ignored=0
+checked=0
+
+for path in "${targets[@]}"; do
+  [[ -f "$path" ]] || continue
+  checked=$((checked + 1))
+  report="$tmpdir/report.json"
+  "$PYTHON" "$CLI" "$path" --no-color --format json >"$report" 2>/dev/null || true
+  while IFS=$'\t' read -r rule message; do
+    [[ -n "$rule" ]] || continue
+    if "$PYTHON" - "$BASELINE" "$path" "$rule" <<'PY' >/dev/null 2>&1
+import json, os, sys
+baseline, path, rule = sys.argv[1:]
+try:
+    entries = json.load(open(baseline, encoding="utf-8")).get("ignore", [])
+except FileNotFoundError:
+    entries = []
+def norm(value):
+    return os.path.realpath(value)
+raise SystemExit(0 if any(item.get("rule") == rule and norm(item.get("path", "")) == norm(path) for item in entries) else 1)
+PY
+    then
+      ignored=$((ignored + 1))
+    else
+      errors=$((errors + 1))
+      printf 'FAIL %s %s %s\n' "$path" "$rule" "$message"
+    fi
+  done < <("$PYTHON" - "$report" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, json.JSONDecodeError):
+    raise SystemExit(0)
+for result in data.get("results", []):
+    for diagnostic in result.get("diagnostics", []):
+        if diagnostic.get("severity") == "error":
+            message = str(diagnostic.get("message", "")).replace("\t", " ").replace("\n", " ")
+            print(f"{diagnostic.get('rule', 'unknown')}\t{message}")
+PY
+  )
+done
+
+printf 'RESULT: errors=%d ignored=%d checked=%d\n' "$errors" "$ignored" "$checked"
+(( errors == 0 ))
