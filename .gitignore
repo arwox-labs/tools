@@ -56,3 +56,11 @@ docs/codex-audit/**/*.transcript.jsonl
 # снимок Beads и смоук-каталог, генерируются codex-role
 docs/codex-audit/**/bd-open.json
 docs/codex-audit/**/smoke/
+
+# --- agent runtime junk: never committed (owner 09.12) ---
+docs/codex-audit/**/out-*/
+docs/codex-audit/**/*.jsonl
+docs/codex-audit/**/*.out
+docs/codex-audit/**/*.pid
+docs/codex-audit/**/*.lock
+docs/codex-audit/**/.tmp/

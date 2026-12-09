@@ -42,3 +42,11 @@ output/**/*.png
 .DS_Store
 .idea/
 .vscode/
+
+# --- agent runtime junk: never committed (owner 09.12) ---
+docs/codex-audit/**/out-*/
+docs/codex-audit/**/*.jsonl
+docs/codex-audit/**/*.out
+docs/codex-audit/**/*.pid
+docs/codex-audit/**/*.lock
+docs/codex-audit/**/.tmp/
