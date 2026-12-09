@@ -2,6 +2,27 @@
 set -u
 
 projects_root=/root/workspaces/projects
+if [[ ${PROJECT_INIT_ALLOW_OVERRIDE:-0} == 1 && -n ${PROJECT_INIT_PROJECTS_ROOT:-} ]]; then
+  projects_root=$PROJECT_INIT_PROJECTS_ROOT
+fi
+
+usage() {
+  cat <<'USAGE'
+Usage: project-init-check <dir>
+       project-init-check --status-json <dir>
+       project-init-check --all
+       project-init-check --all --status-json
+       project-init-check --roots <file>
+       project-init-check --roots <file> --status-json
+       project-init-check --status-json --roots <file>
+       project-init-check --help
+USAGE
+}
+
+if [[ ${1-} == --help || ${1-} == -h ]]; then
+  usage
+  exit 0
+fi
 
 if [[ ${1-} == --status-json && $# == 2 ]]; then
   python3 - "$0" "$2" <<'PY'
@@ -92,7 +113,7 @@ def index_missing_rules(root, agents_text):
         start = int(m.group(1))
         end = int(m.group(2)) if m.group(2) else start
         covered.update(range(min(start, end), max(start, end) + 1))
-        return bool(required - covered)
+    return bool(required - covered)
 
 try:
     requested = pathlib.Path(requested_root)
@@ -260,7 +281,7 @@ print(f"OK {root}")
 PY
 }
 
-if [[ ${1-} == --all && $# == 2 && ${2-} == --status-json ]] || [[ ${1-} == --roots && $# == 3 && ${3-} == --status-json ]]; then
+if [[ ${1-} == --all && $# == 2 && ${2-} == --status-json ]] || [[ ${1-} == --roots && $# == 3 && ${3-} == --status-json ]] || [[ ${1-} == --status-json && $# == 3 && ${2-} == --roots ]]; then
   python3 - "$0" "$@" <<'PY'
 import json
 import os
@@ -286,10 +307,15 @@ def fail(kind, detail):
 
 try:
     if mode == "--all":
-        listing = subprocess.run(["bash", "-c", "find /root/workspaces/projects -mindepth 1 -maxdepth 1 -type d ! -name '.*' -print0 | sort -z"], check=True, capture_output=True).stdout
-        roots = [pathlib.Path(os.fsdecode(value)) for value in listing.split(b"\0") if value]
+        projects_root = "/root/workspaces/projects"
+        if os.environ.get("PROJECT_INIT_ALLOW_OVERRIDE") == "1" and os.environ.get("PROJECT_INIT_PROJECTS_ROOT"):
+            projects_root = os.environ["PROJECT_INIT_PROJECTS_ROOT"]
+        listing = subprocess.run(["find", projects_root, "-mindepth", "1", "-maxdepth", "1", "-type", "d", "!", "-name", ".*", "-print0"], capture_output=True)
+        roots = sorted(pathlib.Path(os.fsdecode(value)) for value in listing.stdout.split(b"\0") if value)
+        if listing.returncode != 0:
+            fail("listing", {"rc": listing.returncode, "stderr": os.fsdecode(listing.stderr).strip()})
     else:
-        roots_file = pathlib.Path(sys.argv[3])
+        roots_file = pathlib.Path(sys.argv[3] if mode == "--roots" else sys.argv[4])
         text = roots_file.read_text(encoding="utf-8")
         roots = []
         seen = set()
@@ -347,6 +373,26 @@ PY
   exit $?
 fi
 
+if [[ ${1-} == --roots && $# == 2 ]]; then
+  roots_file=${2}
+  if [[ ! -r $roots_file ]]; then
+    printf 'ERROR roots_file: cannot read %s\n' "$roots_file" >&2
+    exit 5
+  fi
+  total=0
+  passed=0
+  while IFS= read -r dir || [[ -n $dir ]]; do
+    dir=${dir%$'\r'}
+    [[ -z $dir || $dir == \#* ]] && continue
+    total=$((total + 1))
+    if check_project "$dir"; then
+      passed=$((passed + 1))
+    fi
+  done < "$roots_file" || { printf 'ERROR roots_file: cannot read %s\n' "$roots_file" >&2; exit 5; }
+  printf 'покрытие: %s/%s\n' "$passed" "$total"
+  exit 0
+fi
+
 if [[ ${1-} == --all && $# == 1 ]]; then
   total=0
   passed=0
@@ -361,7 +407,11 @@ if [[ ${1-} == --all && $# == 1 ]]; then
 fi
 
 if [[ $# != 1 ]]; then
-  printf 'Usage: project-init-check <dir> | --all\n' >&2
+  usage >&2
+  exit 1
+fi
+if [[ ${1-} == -* ]]; then
+  usage >&2
   exit 1
 fi
 check_project "$1"

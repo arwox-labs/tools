@@ -2,6 +2,8 @@
 set -u
 
 runner=/root/workspaces/tools/bin/project-init-run
+runner_source=$(dirname "$runner")/project-init-run
+contract_module=$(dirname "$runner")/_project_init.py
 export PROJECT_INIT_ALLOW_OVERRIDE=1
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -9,6 +11,18 @@ passed=0 failed=0
 pass(){ printf 'ok %s\n' "$1"; passed=$((passed+1)); }
 fail(){ printf 'FAIL %s: %s\n' "$1" "$2"; failed=$((failed+1)); }
 snapshot(){ (cd "$1" && find . -printf '%P\t%y\t%s\t%T@\n' | sort); }
+if python3 - "$runner_source" "$contract_module" <<'PY'
+import ast, pathlib, re, sys
+runner = pathlib.Path(sys.argv[1]).read_text()
+module = ast.parse(pathlib.Path(sys.argv[2]).read_text())
+limits = next(ast.literal_eval(node.value) for node in module.body
+              if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "LIMITS" for t in node.targets))
+assert re.search(r'tree_count\s*>\s*LIMITS\["tree_entries"\]', runner)
+assert 'all_paths[:LIMITS["tree_entries"]]' in runner
+assert runner.count('LIMITS["content_budget_bytes"]') == 2
+print("limits matched")
+PY
+then pass runner_limits_match_contract; else fail runner_limits_match_contract 'runner and module limit references differ'; fi
 case_run(){
   local name=$1 root=$2 expected_mode=$3 expected_verdict=$4 expected_class=$5 expected_rc=$6 before after out rc
   before=$(snapshot "$root")
@@ -95,6 +109,17 @@ chmod +x "$checker"
 checkroot="$tmp/checker-root"; mkdir -p "$checkroot"
 out=$(PROJECT_INIT_CHECK="$checker" "$runner" --root "$checkroot" --state-root "$tmp/checker-state" 2>&1); rc=$?
 if ((rc==5)) && [[ $out == *'verdict=ERROR'* ]] && [[ $out == *'artifacts=-'* ]] && [[ ! -e $tmp/checker-state ]]; then pass checker_rc_blocked; else fail checker_rc_blocked 'checker rc 5 was accepted'; fi
+
+unknown_checker="$tmp/checker-unknown"; cat > "$unknown_checker" <<'EOF'
+#!/usr/bin/env bash
+printf '{"verdict":"UNKNOWN"}\n'
+exit 0
+EOF
+chmod +x "$unknown_checker"
+unknown_root="$tmp/checker-unknown-root"; mkdir -p "$unknown_root"
+out=$(PROJECT_INIT_CHECK="$unknown_checker" "$runner" --root "$unknown_root" --state-root "$tmp/unknown-state" 2>&1); rc=$?
+expected_unknown=$(printf 'PROJECT-INIT mode=FULL verdict=ERROR class=EMPTY artifacts=-\nREUSED from=-\nPASSPORT: FAIL: checker-error')
+if ((rc==5)) && [[ $out == "$expected_unknown" ]] && [[ ! -e $tmp/unknown-state ]]; then pass checker_unknown_verdict_contract; else fail checker_unknown_verdict_contract "unexpected rc/output: rc=$rc $out"; fi
 
 same="$tmp/same-size"; mkdir -p "$same"; printf aa > "$same/a"; same_state="$tmp/same-state"
 "$runner" --root "$same" --state-root "$same_state" >/dev/null 2>&1

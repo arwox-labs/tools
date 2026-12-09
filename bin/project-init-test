@@ -6,7 +6,7 @@ template=/root/workspaces/tools/templates/project-init-passport.md
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=34
+total=44
 
 pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
@@ -207,6 +207,26 @@ if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(
   pass index_missing_rules_conflict
 else fail index_missing_rules_conflict 'ожидались CONFLICT, index_missing_rules и код 3'; fi
 
+index_parity="$tmp/index_coverage_parity"
+mkdir -p "$index_parity/.agent" "$index_parity/docs/passport" "$index_parity/docs"
+printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$index_parity/.agent/init.json"
+printf 'passport\n' > "$index_parity/docs/passport/init.md"
+printf 'Полный контракт: docs/contract.md\n\n§1\n§2\n§3\n' > "$index_parity/AGENTS.md"
+printf '1. rule one\n2. rule two\n3. rule three\n' > "$index_parity/docs/contract.md"
+json_output=$("$checker" --status-json "$index_parity" 2>&1); json_rc=$?
+text_output=$("$checker" "$index_parity" 2>&1); text_rc=$?
+if [[ $json_rc -eq 0 && $text_rc -eq 0 && $(python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' <<< "$json_output") == READY && $text_output == "OK $index_parity" ]]; then pass index_coverage_parity; else fail index_coverage_parity "JSON rc=$json_rc output=$json_output; text rc=$text_rc output=$text_output"; fi
+
+index_parity_missing="$tmp/index_coverage_parity_missing"
+mkdir -p "$index_parity_missing/.agent" "$index_parity_missing/docs/passport" "$index_parity_missing/docs"
+printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$index_parity_missing/.agent/init.json"
+printf 'passport\n' > "$index_parity_missing/docs/passport/init.md"
+printf 'Полный контракт: docs/contract.md\n\n§1\n§2\n' > "$index_parity_missing/AGENTS.md"
+printf '1. rule one\n2. rule two\n3. rule three\n' > "$index_parity_missing/docs/contract.md"
+json_output=$("$checker" --status-json "$index_parity_missing" 2>&1); json_rc=$?
+text_output=$("$checker" "$index_parity_missing" 2>&1); text_rc=$?
+if [[ $json_rc -eq 3 && $text_rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"]+" "+",".join(d["reasons"]))' <<< "$json_output") == *'CONFLICT index_missing_rules'* && $text_output == "CONFLICT $index_parity_missing: index_missing_rules" ]]; then pass index_missing_rule_parity; else fail index_missing_rule_parity "JSON rc=$json_rc output=$json_output; text rc=$text_rc output=$text_output"; fi
+
 broken_contract="$tmp/broken_contract"
 mkdir -p "$broken_contract/.agent" "$broken_contract/docs/passport"
 printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$broken_contract/.agent/init.json"
@@ -254,6 +274,16 @@ then pass verdict_rc_contract; else fail verdict_rc_contract 'checker rc differs
 
 portfolio="$tmp/portfolio"
 mkdir -p "$portfolio"
+listing_output=$(PROJECT_INIT_ALLOW_OVERRIDE=1 PROJECT_INIT_PROJECTS_ROOT="$tmp/no_such_projects_root" "$checker" --all --status-json 2>"$tmp/listing.err"); listing_rc=$?
+if [[ $listing_rc -eq 5 && ! -s "$tmp/listing.err" ]] && python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["complete"] is False and d["rc"] == 5 and d["errors"] and d["errors"][0]["type"] == "listing"' <<< "$listing_output"; then
+  pass portfolio_listing_failure
+else fail portfolio_listing_failure "expected valid incomplete JSON and rc 5, got rc=$listing_rc stderr=$(cat "$tmp/listing.err")"; fi
+
+ignored_output=$(PROJECT_INIT_ALLOW_OVERRIDE=0 PROJECT_INIT_PROJECTS_ROOT="$tmp/no_such_projects_root" "$checker" --all --status-json 2>"$tmp/ignored-listing.err"); ignored_rc=$?
+if [[ $ignored_rc -eq 3 && ! -s "$tmp/ignored-listing.err" ]] && python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["complete"] is True and d["projects"] and all("projects/" in p["target"] for p in d["projects"])' <<< "$ignored_output"; then
+  pass portfolio_override_gate
+else fail portfolio_override_gate "override env was not ignored; rc=$ignored_rc stderr=$(cat "$tmp/ignored-listing.err")"; fi
+
 : > "$portfolio/empty.txt"
 output=$("$checker" --roots "$portfolio/empty.txt" --status-json 2>&1); rc=$?
 if [[ $rc -eq 0 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(str(d["complete"])+" "+str(d["projects"]))' <<< "$output") == 'True []' ]]; then pass portfolio_empty; else fail portfolio_empty 'empty portfolio must be complete with rc 0'; fi
@@ -278,6 +308,23 @@ printf '%s\n' "$parity" > "$portfolio/parity.txt"
 output=$("$checker" --roots "$portfolio/parity.txt" --status-json 2>&1); rc=$?
 single=$("$checker" --status-json "$parity" 2>/dev/null); single_rc=$?
 if [[ $rc -eq $single_rc && $(python3 -c 'import json,sys; d=json.load(sys.stdin); p=d["projects"][0]; print(p["target"]==sys.argv[1] and p["verdict"]==sys.argv[2] and p["reasons"]==json.loads(sys.argv[3])["reasons"])' "$(python3 -c 'import json,sys;print(json.load(sys.stdin)["target"])' <<< "$single")" "$(python3 -c 'import json,sys;print(json.load(sys.stdin)["verdict"])' <<< "$single")" "$single" <<< "$output") == True ]]; then pass portfolio_single_parity; else fail portfolio_single_parity 'portfolio row differs from single-run result'; fi
+
+printf '%s\n' "$tmp/status_status_json_ready" > "$portfolio/ready.txt"
+output=$("$checker" --roots "$portfolio/ready.txt" 2>"$tmp/roots-text.err"); rc=$?
+if [[ $rc -eq 0 && -z $(cat "$tmp/roots-text.err") && $output == *"OK $tmp/status_status_json_ready"* && $output == *'покрытие: 1/1'* ]]; then pass portfolio_text_ready; else fail portfolio_text_ready "expected READY text row and coverage, got rc=$rc output=$output stderr=$(cat "$tmp/roots-text.err")"; fi
+
+reversed=$("$checker" --status-json --roots "$portfolio/ready.txt" 2>"$tmp/roots-reversed.err"); rc=$?
+if [[ $rc -eq 0 && -z $(cat "$tmp/roots-reversed.err") ]] && python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["complete"] and len(d["projects"]) == 1' <<< "$reversed"; then pass portfolio_reversed_order; else fail portfolio_reversed_order "expected JSON in reversed order, got rc=$rc"; fi
+
+help_output=$("$checker" --help 2>"$tmp/help.err"); rc=$?
+if [[ $rc -eq 0 && -z $(cat "$tmp/help.err") && $help_output == *--roots* && $help_output == *--status-json* && $help_output == *--all* && $help_output == *'--status-json --roots'* ]]; then pass help_lists_forms; else fail help_lists_forms 'help output or rc mismatch'; fi
+help_short_output=$("$checker" -h 2>"$tmp/help-short.err"); rc=$?
+if [[ $rc -eq 0 && -z $(cat "$tmp/help-short.err") && $help_short_output == "$help_output" ]]; then pass help_short_alias; else fail help_short_alias 'short help alias mismatch'; fi
+mkdir -p "$tmp/help-cwd/--help"
+(cd "$tmp/help-cwd" && "$checker" --help >/dev/null 2>"$tmp/help-path.err"); rc=$?
+if [[ $rc -eq 0 && ! -s "$tmp/help-path.err" ]]; then pass help_not_path; else fail help_not_path 'help argument was treated as a path'; fi
+unknown_output=$("$checker" --unknown 2>&1); rc=$?
+if [[ $rc -eq 1 && $unknown_output == "$help_output" ]]; then pass unknown_flag_usage; else fail unknown_flag_usage "expected usage and rc 1, got rc=$rc"; fi
 
 printf 'project-init-test: %s passed, %s failed\n' "$ok" "$((total - ok))"
 [[ $ok -eq $total ]]
