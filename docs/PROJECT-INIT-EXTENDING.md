@@ -1,64 +1,66 @@
-# Расширение project-init
+# Extending project-init
 
-Общее правило для каждой recipe: указывайте место декларации, потребителя, обработку verdict, приоритет портфеля и граничный тест. Не фиксируйте число изменяемых файлов заранее. Общая декларативная точка — `/root/workspaces/tools/bin/_project_init.py`.
+General rule for each recipe: specify the declaration point, consumer, verdict handling, portfolio priority, and boundary test. Do not fix the number of files to be changed in advance. The shared declarative point is `/root/workspaces/tools/bin/_project_init.py`.
 
-## Контракт проверок
+This guide applies to project-init skill `version: 5.0`.
 
-`/root/workspaces/tools/bin/project-init-check --status-json DIR` при успешной проверке печатает JSON с `version`, `verdict`, `target`, `reasons` и возвращает код verdict. Если одиночная проверка не может обработать каталог или возникает исключение, она пишет диагностику в stderr, не печатает JSON и возвращает `5`. Текстовая форма `/root/workspaces/tools/bin/project-init-check DIR` возвращает `0` для успеха, `2` для `NEEDS`, `1` для `FAIL`, `3` для `CONFLICT`.
+## Check contract
 
-Портфельные формы `/root/workspaces/tools/bin/project-init-check --all --status-json` и `/root/workspaces/tools/bin/project-init-check --roots FILE --status-json` выдают агрегат JSON для ошибок, обработанных самим агрегатором. Для пустого обхода это `projects:[]`, `complete:true`, код `0`. При обработанной ошибке обхода агрегат содержит `complete:false`, код `5`, ошибки в `errors` и уже собранные строки в `projects`. Полный непустой обход выбирает код по первому verdict в `PRIORITY`. Гарантия агрегата относится только к обработанным ошибкам. Проверено: отсутствующий каталог проекта, указанный внутри списка roots, даёт строку ошибки проекта и `complete:false`. Случай некорректного пути самого файла `--roots` здесь **UNVERIFIED**.
+`/root/workspaces/tools/bin/project-init-check --status-json DIR` prints JSON with `version`, `verdict`, `target`, and `reasons` on a successful check, and returns the verdict code. If a single check cannot process a directory or an exception occurs, it writes diagnostics to stderr, prints no JSON, and returns `5`. The text form `/root/workspaces/tools/bin/project-init-check DIR` returns `0` for success, `2` for `NEEDS`, `1` for `FAIL`, and `3` for `CONFLICT`.
 
-## Новая пара limit/verdict
+Portfolio forms `/root/workspaces/tools/bin/project-init-check --all --status-json` and `/root/workspaces/tools/bin/project-init-check --roots FILE --status-json` return aggregate JSON for errors handled by the aggregator itself. For an empty traversal, this is `projects:[]`, `complete:true`, exit code `0`. For a handled traversal error, the aggregate contains `complete:false`, exit code `5`, errors in `errors`, and rows already collected in `projects`. A complete non-empty traversal selects the exit code by the first verdict in `PRIORITY`. The aggregate guarantee applies only to handled errors. Verified: a missing project directory listed in the roots file produces a project error row and `complete:false`. The case of an invalid path for the `--roots` file itself is **UNVERIFIED** here.
 
-`/root/workspaces/tools/bin/_project_init.py:19-29` задаёт лимиты. Фактические потребители: `agents_max_lines` читает одиночный JSON checker в `/root/workspaces/tools/bin/project-init-check:92-94` и текстовый checker в `/root/workspaces/tools/bin/project-init-check:243-255`; портфельный checker вызывает дочерний checker в `/root/workspaces/tools/bin/project-init-check:349-355`. `tree_entries` и `content_budget_bytes` применяет runner в `/root/workspaces/tools/bin/project-init-run:140-146` и `/root/workspaces/tools/bin/project-init-run:170-201`. `portfolio_roots`, `portfolio_seconds`, `portfolio_per_project_seconds` применяет агрегатор в `/root/workspaces/tools/bin/project-init-check:337-351`. Лимит `128` уникальных корней относится только к `--roots` (`/root/workspaces/tools/bin/project-init-check:337-339`), не к `--all`.
+## New limit/verdict pair
 
-Для обоих JSON-режимов портфеля действуют общий бюджет `120` секунд и бюджет `5` секунд на проект; дочерний запуск и таймаут показаны в `/root/workspaces/tools/bin/project-init-check:344-351`.
+`/root/workspaces/tools/bin/_project_init.py:19-29` defines the limits. Actual consumers: `agents_max_lines` is read by the single-project JSON checker in `/root/workspaces/tools/bin/project-init-check:92-94` and the text checker in `/root/workspaces/tools/bin/project-init-check:243-255`; the portfolio checker invokes the child checker in `/root/workspaces/tools/bin/project-init-check:349-355`. `tree_entries` and `content_budget_bytes` are applied by the runner in `/root/workspaces/tools/bin/project-init-run:140-146` and `/root/workspaces/tools/bin/project-init-run:170-201`. `portfolio_roots`, `portfolio_seconds`, and `portfolio_per_project_seconds` are applied by the aggregator in `/root/workspaces/tools/bin/project-init-check:337-351`. The limit of `128` unique roots applies only to `--roots` (`/root/workspaces/tools/bin/project-init-check:337-339`), not to `--all`.
 
-Локальные дубли: `agents_max_lines=120` в `/root/workspaces/tools/bin/project-init-check:250-255` и ожидание в `/root/workspaces/tools/bin/project-init-test:83`. `project-init-log` пока не читает `LIMITS`; его локальные капы: `log_sources=3` по числу элементов `evidence` в `/root/workspaces/tools/bin/project-init-log:66-67`, `log_records_per_run=3` в `/root/workspaces/tools/bin/project-init-log:175-183`, а размер записи `8192` повторён в `/root/workspaces/tools/bin/project-init-log:31` и `/root/workspaces/tools/bin/project-init-log:92-93`. Не считайте их подключёнными к `LIMITS`.
+Both portfolio JSON modes have a shared budget of `120` seconds and a budget of `5` seconds per project; the child invocation and timeout are shown in `/root/workspaces/tools/bin/project-init-check:344-351`.
 
-- **Декларация:** `/root/workspaces/tools/bin/_project_init.py` содержит `LIMITS`, `VERDICTS`, `PRIORITY`, `rc_for()` и `ARTIFACT_KINDS`.
-- **Потребитель:** `/root/workspaces/tools/bin/project-init-check` читает `LIMITS`, `rc_for()` и `PRIORITY`; `/root/workspaces/tools/bin/project-init-run` читает лимиты, сопоставляет коды checker с verdict и выбирает действия; `/root/workspaces/tools/bin/project-init-log` сохраняет собственные ограничения.
-- **Обработка verdict:** checker возвращает verdict и соответствующий код; `FULL` останавливается на `INVALID`/`CONFLICT`, а агрегатор выбирает результат по `PRIORITY`.
-- **Приоритет portfolio:** задаётся в `PRIORITY` модуля `/root/workspaces/tools/bin/_project_init.py`.
-- **Граничный тест:** `/root/workspaces/tools/bin/project-init-test` для лимитов/verdict; `/root/workspaces/tools/bin/project-init-run-test`, если меняется реакция runner.
+Local duplicates: `agents_max_lines=120` in `/root/workspaces/tools/bin/project-init-check:250-255` and the expected value in `/root/workspaces/tools/bin/project-init-test:83`. `project-init-log` does not read `LIMITS` yet; its local caps are `log_sources=3` for the number of `evidence` items in `/root/workspaces/tools/bin/project-init-log:66-67`, `log_records_per_run=3` in `/root/workspaces/tools/bin/project-init-log:175-183`, and a record size of `8192`, repeated in `/root/workspaces/tools/bin/project-init-log:31` and `/root/workspaces/tools/bin/project-init-log:92-93`. Do not consider these connected to `LIMITS`.
 
-## Новый verdict
+- **Declaration:** `/root/workspaces/tools/bin/_project_init.py` contains `LIMITS`, `VERDICTS`, `PRIORITY`, `rc_for()`, and `ARTIFACT_KINDS`.
+- **Consumer:** `/root/workspaces/tools/bin/project-init-check` reads `LIMITS`, `rc_for()`, and `PRIORITY`; `/root/workspaces/tools/bin/project-init-run` reads limits, maps checker codes to verdicts, and selects actions; `/root/workspaces/tools/bin/project-init-log` maintains its own limits.
+- **Verdict handling:** the checker returns a verdict and corresponding code; `FULL` stops on `INVALID`/`CONFLICT`, and the aggregator selects the result by `PRIORITY`.
+- **Portfolio priority:** defined in `PRIORITY` in `/root/workspaces/tools/bin/_project_init.py`.
+- **Boundary test:** `/root/workspaces/tools/bin/project-init-test` for limits/verdicts; `/root/workspaces/tools/bin/project-init-run-test` if the runner's response changes.
 
-Меняйте согласованно `/root/workspaces/tools/bin/_project_init.py`, `/root/workspaces/tools/bin/project-init-check`, mapping кодов в `/root/workspaces/tools/bin/project-init-run:41-45` и `PRIORITY`. Иначе несовпадающий код/verdict становится `ERROR` в `/root/workspaces/tools/bin/project-init-run:45`. В recipe также проверьте ветку действий runner в `/root/workspaces/tools/bin/project-init-run:53-72`: определить, должен ли новый verdict останавливаться, продолжать обычный путь или разрешать только диагностику. Проверки: fixtures нарушения и обычного состояния в `/root/workspaces/tools/bin/project-init-test`, а при изменении поведения — в `/root/workspaces/tools/bin/project-init-run-test`.
+## New verdict
 
-Не вводите новых кодов отказа. Для `--logs` сохраняйте существующие коды и причины отказа, определённые в `/root/workspaces/tools/bin/project-init-log`.
+Update `/root/workspaces/tools/bin/_project_init.py`, `/root/workspaces/tools/bin/project-init-check`, the code mapping in `/root/workspaces/tools/bin/project-init-run:41-45`, and `PRIORITY` consistently. Otherwise, a mismatched code/verdict becomes `ERROR` in `/root/workspaces/tools/bin/project-init-run:45`. In the recipe, also check the runner's action branch in `/root/workspaces/tools/bin/project-init-run:53-72`: determine whether the new verdict should stop, continue along the normal path, or allow diagnostics only. Tests: violation and normal-state fixtures in `/root/workspaces/tools/bin/project-init-test`, and `/root/workspaces/tools/bin/project-init-run-test` if behavior changes.
 
-## Новая проверка checker
+Do not introduce new failure codes. For `--logs`, preserve the existing codes and failure reasons defined in `/root/workspaces/tools/bin/project-init-log`.
 
-- **Декларация:** отдельная константа в `/root/workspaces/tools/bin/_project_init.py` нужна только для общего лимита или verdict; условие самой проверки находится в `/root/workspaces/tools/bin/project-init-check`.
-- **Потребитель:** checker возвращает verdict/reason; portfolio aggregator включает verdict по `PRIORITY`.
-- **Обработка verdict:** runner сверяет код и verdict; `FULL` останавливается на `INVALID`/`CONFLICT`, а dry-run включает диагноз во внешний результат.
-- **Приоритет portfolio:** новый verdict добавляется в `PRIORITY`, если участвует в выборе общего результата.
-- **Граничный тест:** `/root/workspaces/tools/bin/project-init-test` проверяет fixture нарушения и обычную fixture с точной reason и ожидаемым кодом/verdict.
+## New checker validation
 
-## Новый artifact kind
+- **Declaration:** a separate constant in `/root/workspaces/tools/bin/_project_init.py` is needed only for a shared limit or verdict; the validation condition itself belongs in `/root/workspaces/tools/bin/project-init-check`.
+- **Consumer:** the checker returns a verdict/reason; the portfolio aggregator includes verdicts according to `PRIORITY`.
+- **Verdict handling:** the runner checks the code against the verdict; `FULL` stops on `INVALID`/`CONFLICT`, while dry-run includes the diagnosis in the external result.
+- **Portfolio priority:** add the new verdict to `PRIORITY` if it participates in selecting the overall result.
+- **Boundary test:** `/root/workspaces/tools/bin/project-init-test` checks both a violation fixture and a normal fixture with the exact reason and expected code/verdict.
 
-- **Декларация:** `ARTIFACT_KINDS` в `/root/workspaces/tools/bin/_project_init.py`.
-- **Потребитель:** `/root/workspaces/tools/bin/project-init-run` должен распознать kind и создать его артефакты; декларация сама по себе путь выполнения не включает.
-- **Обработка verdict:** runner сохраняет общий verdict checker; ошибка создания артефакта печатает `PASSPORT: FAIL: ...` и завершается с `5`, успешное создание печатает `PASSPORT: PASS`.
-- **Приоритет portfolio:** artifact kind сам по себе не меняет `PRIORITY`.
-- **Граничный тест:** `/root/workspaces/tools/bin/project-init-run-test` проверяет kind, файлы и содержимое, а также отказ при пропуске/ошибке артефакта.
+## New artifact kind
 
-Контракт результата runner: `NEEDS` может дать `verdict=NEEDS`, код процесса `0` и `PASSPORT: PASS` (`/root/workspaces/tools/bin/project-init-run-test:66`). Диагностический `--dry-run`, если runner доходит до создания внешних артефактов, сохраняет verdict и диагностику, возвращает `rc_for(verdict)` и печатает `PASSPORT: FAIL: <diagnosis>` (`/root/workspaces/tools/bin/project-init-run:245-269`). При отказе `mkdir -p "$id_dir"` или `mkdir "$candidate"` процесс возвращает `5`; checker verdict уже получен, но строка `PROJECT-INIT` его не выводит. Диагностическое сообщение mkdir находится в stderr, строка `PASSPORT` отсутствует (`/root/workspaces/tools/bin/project-init-run:94,111`). Эти 3 наблюдения — разные поля результата, не взаимозаменяемые.
+- **Declaration:** `ARTIFACT_KINDS` in `/root/workspaces/tools/bin/_project_init.py`.
+- **Consumer:** `/root/workspaces/tools/bin/project-init-run` must recognize the kind and create its artifacts; the declaration alone does not enable the execution path.
+- **Verdict handling:** the runner preserves the checker's overall verdict; an artifact creation error prints `PASSPORT: FAIL: ...` and exits with `5`, while successful creation prints `PASSPORT: PASS`.
+- **Portfolio priority:** an artifact kind by itself does not change `PRIORITY`.
+- **Boundary test:** `/root/workspaces/tools/bin/project-init-run-test` checks the kind, files and contents, and failure when an artifact is missing or creation fails.
 
-## Новый стек — отложено
+Runner result contract: `NEEDS` can produce `verdict=NEEDS`, process exit code `0`, and `PASSPORT: PASS` (`/root/workspaces/tools/bin/project-init-run-test:66`). Diagnostic `--dry-run`, if the runner reaches external artifact creation, preserves the verdict and diagnostics, returns `rc_for(verdict)`, and prints `PASSPORT: FAIL: <diagnosis>` (`/root/workspaces/tools/bin/project-init-run:245-269`). If `mkdir -p "$id_dir"` or `mkdir "$candidate"` fails, the process returns `5`; the checker verdict has already been obtained, but the `PROJECT-INIT` line does not print it. The mkdir diagnostic is on stderr, and there is no `PASSPORT` line (`/root/workspaces/tools/bin/project-init-run:94,111`). These 3 observations are different result fields and are not interchangeable.
 
-- **Декларация/данные:** контрактный перечень допустимых стеков и проверка входа — разные вещи. Сегодня справочника нет; `/root/workspaces/tools/bin/init-flag:109,144` принимает строку и сохраняет её без проверки.
-- **Потребитель:** добавляйте значения только вместе с потребителем, который читает справочник и проверяет стек.
-- **Обработка verdict:** условие отказа и verdict ещё не определены; при добавлении потребителя runner должен обрабатывать результат явно.
-- **Приоритет portfolio:** новый verdict, если он потребуется, добавьте в `PRIORITY`.
-- **Граничный тест:** `/root/workspaces/tools/bin/project-init-test` проверяет допустимое и неизвестное значение через нового потребителя.
+## New stack — deferred
 
-## Миграция contract v2 — отложено
+- **Declaration/data:** the contract list of allowed stacks and input validation are separate concerns. There is no registry today; `/root/workspaces/tools/bin/init-flag:109,144` accepts a string and saves it without validation.
+- **Consumer:** add values only together with a consumer that reads the registry and validates the stack.
+- **Verdict handling:** the failure condition and verdict are not yet defined; when adding a consumer, the runner must handle the result explicitly.
+- **Portfolio priority:** add a new verdict to `PRIORITY` if one is needed.
+- **Boundary test:** `/root/workspaces/tools/bin/project-init-test` checks allowed and unknown values through the new consumer.
 
-- **Источник версии:** `/root/workspaces/projects/docs/plans/2026-12-06-init-contract.md` объявляет `сейчас 1`; `/root/workspaces/tools/bin/init-flag:12-23` извлекает версию из заголовка.
-- **Предусловие примера:** целевой каталог содержит непустой `docs/passport/init.md`, действующий `.agent/init.json` и не содержит `.agent/init.off`.
-- **Проверка/запись:** после отдельного решения открыть миграцию выполните `/root/workspaces/tools/bin/init-flag write DIR --contract 2 --stack python` (ожидается код `0`), затем `/root/workspaces/tools/bin/init-flag check DIR` (ожидаются `STATE=resync`, код `11`). У `check` нет `--contract`. Сегодня план ещё объявляет `сейчас 1`, поэтому пример описывает ожидаемый gate, а не разрешение применять миграцию.
-- **Обработка verdict:** до gate миграционное поведение не меняйте. После gate определите совместимое чтение, явное преобразование либо отказ для неподдерживаемой версии.
-- **Приоритет portfolio:** `resync`/код `11` — состояние init-flag, не verdict portfolio.
-- **Граничный тест:** fixture v1/v2 и регрессионная проверка в `/root/workspaces/tools/bin/init-flag-test` и/или `/root/workspaces/tools/bin/project-init-test` должны задавать результат обеих форм.
+## Contract v2 migration — deferred
+
+- **Version source:** `/root/workspaces/projects/docs/plans/2026-12-06-init-contract.md` declares `current: 1`; `/root/workspaces/tools/bin/init-flag:12-23` extracts the version from the heading.
+- **Example precondition:** the target directory contains a non-empty `docs/passport/init.md`, a valid `.agent/init.json`, and no `.agent/init.off`.
+- **Check/write:** after a separate decision to open the migration, run `/root/workspaces/tools/bin/init-flag write DIR --contract 2 --stack python` (expected exit code `0`), then `/root/workspaces/tools/bin/init-flag check DIR` (expected `STATE=resync`, exit code `11`). `check` has no `--contract`. The plan still declares `current: 1` today, so the example describes the expected gate; it is not authorization to apply the migration.
+- **Verdict handling:** do not change migration behavior before the gate. After the gate, define compatible reading, explicit conversion, or rejection of an unsupported version.
+- **Portfolio priority:** `resync`/code `11` is an init-flag state, not a portfolio verdict.
+- **Boundary test:** v1/v2 fixtures and regression checks in `/root/workspaces/tools/bin/init-flag-test` and/or `/root/workspaces/tools/bin/project-init-test` must specify the result for both forms.

@@ -68,7 +68,10 @@ cmd=a[0] if a else ''
 if cmd=='list': print(json.dumps(json.loads(p.read_text()))); raise SystemExit
 if cmd=='create':
  count=p.with_suffix('.calls'); count.write_text(str((int(count.read_text()) if count.exists() else 0)+1))
- if %r: raise SystemExit(1)
+ if %r: sys.stderr.write('spike requires ## Findings'); raise SystemExit(1)
+ if '--type' in a and a[a.index('--type')+1]=='spike':
+  desc=a[a.index('--description')+1]
+  if '## Goal' not in desc or '## Findings' not in desc: sys.stderr.write('spike requires ## Goal and ## Findings'); raise SystemExit(1)
  md=a[a.index('--metadata')+1]; data=json.loads(pathlib.Path(md[1:]).read_text()); labels=a[a.index('--labels')+1].split(','); rows=json.loads(p.read_text()); issue={'id':'bd-test-'+str(len(rows)+1),'status':'open','metadata':data,'labels':labels}; rows.append(issue); p.write_text(json.dumps(rows)); print('Created '+issue['id']); raise SystemExit
 if cmd=='show':
  rows=json.loads(p.read_text()); issue=next((x for x in rows if x.get('id')==a[1]),None)
@@ -116,7 +119,7 @@ def tree_unchanged():
  r,o,t,p,s,c=run_case(); assert sorted(x.relative_to(p).as_posix() for x in p.rglob('*'))==['src','src/evidence.txt']
 test('project tree unchanged',tree_unchanged)
 def bd_failure():
- r,o,*_=bd_create_case(fail=True); assert r.returncode==5 and o['code']=='E_DEDUPE_UNAVAILABLE'
+ r,o,*_=bd_create_case('HYPOTHESIS',fail=True); assert r.returncode==5 and o['code']=='E_BEADS' and 'spike requires ## Findings' in o['detail'], (r.returncode,o,r.stderr)
 test('bd failure',bd_failure)
 def expect(code,mut,rc=3):
  r,o,*_=run_case(mut); assert r.returncode==rc and o.get('code')==code, (r.returncode,o,r.stderr)

@@ -3,11 +3,12 @@ set -euo pipefail
 exec python3 - "$@" <<'PY'
 import sys, os, json, hashlib, pathlib, re, subprocess, math, fcntl, shlex, shutil
 
-def emit(code, key=None, outcome=None, rc=3, issue_id=None):
+def emit(code, key=None, outcome=None, rc=3, issue_id=None, detail=None):
     out={'code':code}
     if key: out['key']=key
     if outcome: out['outcome']=outcome
     if issue_id is not None: out['id']=issue_id
+    if detail is not None: out['detail']=detail[:400]
     print(json.dumps(out,separators=(',',':')))
     raise SystemExit(rc)
 
@@ -157,7 +158,7 @@ try:
     fcntl.flock(lock,fcntl.LOCK_EX)
 except Exception: emit('E_SCAN',key,rc=4)
 def bd(*cmd):
-    try: return subprocess.run(['bd','-C',queue,*cmd],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=60)
+    try: return subprocess.run(['bd','-C',queue,*cmd],text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
     except Exception: return None
 def records(res):
     if res is None or res.returncode: return None
@@ -189,11 +190,15 @@ try:
     (base/'proposal.json').write_text(compact,encoding='utf-8')
     mf=base/'metadata.json'; mf.write_text(json.dumps(card_obj,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8')
 except Exception: emit('E_SCAN',key,rc=4)
-description='\n'.join([obj['kind'],obj['claim'],obj['benefit'],*[e['ref'] for e in ev]])
+if obj['kind']=='FACT':
+    description='\n'.join([obj['kind'],obj['claim'],obj['benefit'],*[e['ref'] for e in ev]])
+else:
+    refs='; '.join(e['ref'] for e in ev) or 'none supplied'
+    description='## Goal\n'+obj['claim']+'\n\n## Findings\n'+obj['benefit']+'; expected: '+str(obj['expected'])+'; evidence: '+refs
 acceptance='Input: '+obj['check']+'; before='+str(obj.get('before','unknown'))+'; expected='+str(obj['expected'])+'; success requires rc=0 and expected result.'
 design='Evidence refs: '+', '.join(e['ref'] for e in ev)
 res=bd('create',obj['change'],'--type','task' if obj['kind']=='FACT' else 'spike','--labels','project-init-feedback,'+obj['kind']+',key:'+key,'--description',description,'--acceptance',acceptance,'--design',design,'--notes','project-init feedback intake','--metadata','@'+str(mf))
-if res is None or res.returncode: emit('E_DEDUPE_UNAVAILABLE',key,rc=5)
+if res is None or res.returncode: emit('E_BEADS',key,rc=5,detail=res.stderr if res is not None else 'bd create could not be executed')
 listed=records(bd('list','--json','--all'))
 if listed is None: emit('E_DEDUPE_UNAVAILABLE',key,rc=5)
 found=[x for x in listed if isinstance(x,dict) and 'key:'+key in labels(x)]
