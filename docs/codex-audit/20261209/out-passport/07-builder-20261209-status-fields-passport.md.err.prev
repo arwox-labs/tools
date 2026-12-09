@@ -1,0 +1,65 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.174.0
+--------
+workdir: /root/workspaces/projects/clients/sanatory-avto/kint-b24
+model: gpt-6-luna
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR, /root/workspaces/projects/clients/sanatory-avto/kint-b24/.agent-work, /root/workspaces/projects/.beads, /root/workspaces/tools/.beads, /root/workspaces/tools/bin, /root/workspaces/tools/config, /root/workspaces/tools/docs, /root/workspaces/tools/state, /root/.local/share/opencode/log, /root/.config/opencode, /root/.agents, /root/.local/state/opencode] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a25aa0-9efb-7782-88dd-3575841e2087
+--------
+user
+# Atom: status-fields-passport (write one passport file)
+
+## Roadmap
+- [ ] Создать docs/passport/20261209-status-fields-live.md с дословными доказательствами
+- [ ] Проверить, что файл создан и содержит строку PASSPORT
+
+## Goal
+Create exactly one new file in the repository kint-b24 with the evidence below. Copy the evidence verbatim; do not add new claims, do not change other files.
+
+File: /root/workspaces/projects/clients/sanatory-avto/kint-b24/docs/passport/20261209-status-fields-live.md
+Language: Russian. Numbers as digits.
+
+## Required content (verbatim data)
+Title: «Живая проверка полей «Статус оплаты» и «Статус заявки» — 09.12.2026». Sections:
+1. Что проверено: read-only запросы к КИНТ (GetBookingList, GetBookingStatus, GetInvoices, PaymentStatusByDocument) и к Bitrix24 (crm.deal.fields, crm.deal.userfield.list, crm.deal.get 232, crm.deal.list).
+2. Подписи полей (crm.deal.fields на портале b24-bit835):
+   UF_CRM_KINT_PAYMENT_STATUS_ENUM => type=enumeration, formLabel=«КИНТ: Статус оплаты»
+   UF_CRM_KINT_KINT_STATUS_ENUM => type=enumeration, formLabel=«КИНТ: Статус заявки»
+3. Список «КИНТ: Статус оплаты», 5 значений: 48 Счетов нет (NO_INVOICE), 50 Ожидание оплаты (AWAITING), 52 Частичная оплата (PARTIAL), 54 Оплачено (PAID), 56 Не определено (UNKNOWN).
+4. Список «КИНТ: Статус заявки», 7 значений: 58 В работе (IN_WORK), 60 Принята (ACCEPTED), 62 Отменена (CANCELED), 64 Отказано (DECLINED), 66 Завершена (COMPLETED), 68 Снята бронь (BOOKING_CANCELED), 70 Не определено (UNKNOWN).
+5. Доказательство, что значения пишет интеграция: всего сделок 81, у всех 81 заполнен UF_CRM_KINT_BOOKING_ID; фактическое использование значений: оплата 48=4, 50=28, 52=44, 54=5; заявка 58=66, 66=15.
+6. Сделка 232: создана 2026-12-09T13:52:45, привязка к заявке e1cib/data/Документ.ЗаявкаПокупателя?ref=935800155d05c80011f1f3be4fdaa459, «КИНТ: Статус оплаты»=50 «Ожидание оплаты», «КИНТ: Статус заявки»=58 «В работе».
+7. Живой расчёт статуса оплаты из КИНТ (PaymentStatusByDocument, FieldMapper::paymentStatus): Выставлено=96000 Оплачено=0 => «Ожидание оплаты»; 132069/101900 => «Частичная оплата»; 0/0 (СуммаДокумента=413800) => «Счетов нет».
+8. Живой статус заявки из КИНТ: GetBookingStatus по 12 заявкам => «В работе» (КодСостояния=0); GetBookingList 51 строка => «В работе». Ранее зафиксированный живой ответ «Снята бронь» (docs/2026-11-30-spec-list-dates-sort.md:11). По вики КИНТ перечислены 5 статусов: Принята, Отменена, В работе, Отказано, Завершена (docs/reviews/2026-11-24-deal-02664.md:54).
+9. Сверка с перечнем владельца:
+   - Оплата: «счетов нет, ожидание, частичная оплата, оплачено, неопределенно» — совпадает по смыслу, на портале формулировки «Счетов нет», «Ожидание оплаты», «Частичная оплата», «Оплачено», «Не определено».
+   - Заявка: владелец назвал 8 значений («принято, в работе, отменено, отказано, завершена, снято, бронь, неопределено»); на портале 7 значений — «В работе», «Принята», «Отменена», «Отказано», «Завершена», «Снята бронь», «Не определено». Отдельных значений «снято» и «бронь» нет, есть одно «Снята бронь».
+10. Не проверено: что значения «Оплачено», «Принята», «Отменена», «Отказано», «Завершена», «Не определено» уже встречались в живых ответах КИНТ в этой сессии — на портале они объявлены, но фактических ответов КИНТ с ними не получено.
+11. Последняя строка файла: `PASSPORT: PASS: оба поля существуют, заполнены интеграцией и содержат значения, соответствующие живым данным КИНТ; расхождение перечня заявки (8 против 7) зафиксировано в разделе 9`.
+
+## Prohibitions
+No other file changes, no git commands, no network calls, no new numeric claims.
+
+## Checks
+`wc -l docs/passport/20261209-status-fields-live.md` and `tail -1` must print the PASSPORT line.
+
+## Fail condition
+File missing or evidence altered.
+
+Назначение: Реализуй согласованное изменение в разрешённых файлах.
+Вход: Атом, план, проект решения и подтверждённые факты.
+Выход: Патч и отчёт о затронутых файлах и выполненных проверках с вердиктом «реализовано» или «заблокировано».
+Границы: Не расширяй объём работ, не выдавай независимый вердикт по своей работе, не пиши паспорт и не коммить.
+
+Книговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+codex
+Задание одновременно требует создать паспортный файл и запрещает писать паспорт. Какое указание приоритетно: создать `docs/passport/20261209-status-fields-live.md` или оставить файлы без изменений?
+tokens used
+19,403
