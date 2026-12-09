@@ -223,6 +223,9 @@ def self_test():
             return 1
         if run('check', d).returncode != 0:
             return 1
+        passport = Path(d) / 'docs' / 'passport' / 'init.md'
+        passport.parent.mkdir(parents=True, exist_ok=True)
+        passport.write_text('self-test passport\n', encoding='utf-8')
         dct = json.loads(p.read_text(encoding='utf-8'))
         dct['contract'] = 'other'
         p.write_text(json.dumps(dct), encoding='utf-8')

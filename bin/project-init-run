@@ -6,6 +6,10 @@ dry_run=0
 root=.
 state_root=/root/workspaces/tools/state/project-init
 seen_dry=0 seen_root=0 seen_state=0
+runner_dir=$(dirname "$(realpath "$0")")
+rc_for() {
+  python3 -c 'import os,sys; sys.path.insert(0, os.path.dirname(sys.argv[1])); from _project_init import rc_for; print(rc_for(sys.argv[2]))' "$runner_dir/_project_init.py" "$1"
+}
 allow_override=${PROJECT_INIT_ALLOW_OVERRIDE:-0}
 if [[ $allow_override == 1 && -n ${PROJECT_INIT_STATE_ROOT:-} ]]; then
   state_root=$PROJECT_INIT_STATE_ROOT
@@ -50,20 +54,20 @@ case $verdict in
   OFF)
     printf 'PROJECT-INIT mode=%s verdict=%s class=- artifacts=-\n' "$mode" "$verdict"
     printf 'REUSED from=-\nPASSPORT: FAIL: off\n'
-    exit 4 ;;
+    exit "$(rc_for "$verdict")" ;;
   INVALID|CONFLICT)
     diagnosis=$verdict
     if [[ $dry_run == 0 ]]; then
       printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
       printf 'REUSED from=-\nPASSPORT: FAIL: %s\n' "${verdict,,}"
-      [[ $verdict == INVALID ]] && exit 2 || exit 3
+      exit "$(rc_for "$verdict")"
     fi ;;
   ERROR)
     diagnosis=ERROR
     if [[ $dry_run == 0 ]]; then
       printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
       printf 'REUSED from=-\nPASSPORT: FAIL: checker-error\n'
-      exit 5
+      exit "$(rc_for "$verdict")"
     fi ;;
 esac
 
@@ -113,10 +117,13 @@ if [[ -L $candidate ]] || ! path_within "$resolved_candidate" "$state_root" || [
 fi
 artifacts=$candidate
 
-python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" <<'PY'
+python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" "$runner_dir/_project_init.py" <<'PY'
 import datetime, hashlib, json, os, pathlib, stat, subprocess, sys
+__file__ = sys.argv[9]
+sys.path.insert(0, os.path.dirname(__file__))
+from _project_init import LIMITS
 
-root, root_id, out, prefix, verdict, cls, diagnosis, dry = sys.argv[1:]
+root, root_id, out, prefix, verdict, cls, diagnosis, dry = sys.argv[1:9]
 rootp, outp = pathlib.Path(root), pathlib.Path(out)
 prefix_path = prefix.rstrip(os.sep)
 def safe_write(name, data):
@@ -134,9 +141,9 @@ walk=subprocess.check_output(["find",str(rootp),"-path",str(rootp/".git"),"-prun
 all_paths=[pathlib.Path(os.fsdecode(raw)) for raw in walk]
 all_paths.sort(key=lambda p: os.fsencode(str(p.relative_to(rootp))))
 tree_count=len(all_paths)
-tree_truncated=tree_count>100000
+tree_truncated=tree_count>LIMITS["tree_entries"]
 tree=[]
-for p in all_paths[:100000]:
+for p in all_paths[:LIMITS["tree_entries"]]:
     st=p.lstat()
     entry={"path":os.fsdecode(os.fsencode(str(p.relative_to(rootp)))),"size":st.st_size,"mtime_ns":st.st_mtime_ns}
     tree.append(entry)
@@ -171,7 +178,7 @@ else:
         except OSError:
             continue
     eligible.sort(key=lambda pair: os.fsencode(os.fsdecode(os.fsencode(str(pair[0].relative_to(rootp))))))
-    content_budget_exceeded=regular_bytes > 8*1024*1024
+    content_budget_exceeded=regular_bytes > LIMITS["content_budget_bytes"]
     content_hashes=[]
     hashed_bytes=0
     if not content_budget_exceeded:
@@ -185,7 +192,7 @@ else:
                         if not chunk: break
                         file_bytes += len(chunk)
                         hashed_bytes += len(chunk)
-                        if hashed_bytes > 8*1024*1024:
+                        if hashed_bytes > LIMITS["content_budget_bytes"]:
                             content_budget_exceeded=True
                             break
                         digest.update(chunk)
@@ -259,8 +266,6 @@ printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=%s\n' "$mode" "$verdi
 printf 'REUSED from=%s\n' "$reused"
 if [[ $diagnosis != - ]]; then
   printf 'PASSPORT: FAIL: %s\n' "${diagnosis,,}"
-  [[ $verdict == INVALID ]] && exit 2
-  [[ $verdict == CONFLICT ]] && exit 3
-  exit 5
+  exit "$(rc_for "$verdict")"
 fi
 printf 'PASSPORT: PASS\n'

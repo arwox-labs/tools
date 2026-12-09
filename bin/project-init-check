@@ -2,15 +2,40 @@
 set -u
 
 projects_root=/root/workspaces/projects
+if [[ ${PROJECT_INIT_ALLOW_OVERRIDE:-0} == 1 && -n ${PROJECT_INIT_PROJECTS_ROOT:-} ]]; then
+  projects_root=$PROJECT_INIT_PROJECTS_ROOT
+fi
+
+usage() {
+  cat <<'USAGE'
+Usage: project-init-check <dir>
+       project-init-check --status-json <dir>
+       project-init-check --all
+       project-init-check --all --status-json
+       project-init-check --roots <file>
+       project-init-check --roots <file> --status-json
+       project-init-check --status-json --roots <file>
+       project-init-check --help
+USAGE
+}
+
+if [[ ${1-} == --help || ${1-} == -h ]]; then
+  usage
+  exit 0
+fi
 
 if [[ ${1-} == --status-json && $# == 2 ]]; then
-  python3 - "$2" <<'PY'
+  python3 - "$0" "$2" <<'PY'
 import json
 import os
 import pathlib
 import sys
 
-READY, NEEDS, INVALID, CONFLICT, OFF = 0, 1, 2, 3, 4
+__file__ = sys.argv[1]
+sys.path.insert(0, os.path.dirname(__file__))
+from _project_init import LIMITS, rc_for
+
+requested_root = sys.argv[2]
 
 class DuplicateKey(ValueError):
     pass
@@ -66,7 +91,7 @@ def desired_state_error(path):
 
 def agents_max_lines(init_data):
     value = init_data.get("agents_max_lines") if isinstance(init_data, dict) else None
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 120
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else LIMITS["agents_max_lines"]
 
 def index_missing_rules(root, agents_text):
     import re
@@ -79,7 +104,9 @@ def index_missing_rules(root, agents_text):
     try:
         contract_text = contract.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        return False
+        return None
+    if not contract_text.strip():
+        return None
     required = {int(m.group(1)) for m in re.finditer(r"(?m)^([0-9]+)\.", contract_text)}
     covered = set()
     for m in re.finditer(r"§\s*([0-9]+)(?:\s*[–-]\s*([0-9]+))?", agents_text):
@@ -89,7 +116,7 @@ def index_missing_rules(root, agents_text):
     return bool(required - covered)
 
 try:
-    requested = pathlib.Path(sys.argv[1])
+    requested = pathlib.Path(requested_root)
     root = requested.resolve(strict=True)
     if not root.is_dir():
         raise OSError("target is not a directory")
@@ -101,7 +128,7 @@ try:
     reasons = []
     agent_dir = root / ".agent"
     if (agent_dir / "init.off").exists():
-        verdict, code = "OFF", OFF
+        verdict, code = "OFF", rc_for("OFF")
         reasons.append("init_off")
     else:
         desired_error = desired_state_error(agent_dir / "project-init.json")
@@ -124,37 +151,46 @@ try:
                 reasons.append("missing_or_empty_passport")
         except OSError:
             reasons.append("missing_or_empty_passport")
+        required_fields = ("version", "stack", "files", "hash", "init_at", "by")
+        if init_data is not None and any(key not in init_data for key in required_fields):
+            reasons.append("corrupt_init_json")
+            init_data = None
         if init_data is not None:
             for name in init_data["files"]:
                 if not (root / name).exists():
                     reasons.append("missing_listed_file")
         agents = root / "AGENTS.md"
-        if agents.exists():
+        if not agents.is_file():
+            reasons.append("missing_agents_md")
+        else:
             try:
                 agents_text = agents.read_text(encoding="utf-8")
                 if len(agents_text.splitlines()) > agents_max_lines(init_data):
                     reasons.append("agents_too_long")
-                if index_missing_rules(root, agents_text):
+                index_result = index_missing_rules(root, agents_text)
+                if index_result is None:
+                    reasons.append("contract_unreadable")
+                elif index_result:
                     reasons.append("index_missing_rules")
             except (OSError, UnicodeError) as exc:
                 raise OSError("cannot read AGENTS.md") from exc
         if desired_error:
-            verdict, code = "INVALID", INVALID
-        elif "corrupt_init_json" in reasons or "agents_too_long" in reasons or "index_missing_rules" in reasons:
-            verdict, code = "CONFLICT", CONFLICT
+            verdict, code = "INVALID", rc_for("INVALID")
+        elif any(reason in reasons for reason in ("corrupt_init_json", "agents_too_long", "index_missing_rules", "contract_unreadable")):
+            verdict, code = "CONFLICT", rc_for("CONFLICT")
         elif len(reasons) > (1 if "missing_init_json" in reasons else 0):
-            verdict, code = "NEEDS", NEEDS
+            verdict, code = "NEEDS", rc_for("NEEDS")
         elif "missing_init_json" in reasons:
-            verdict, code = "NEEDS", NEEDS
+            verdict, code = "NEEDS", rc_for("NEEDS")
         else:
-            verdict, code = "READY", READY
+            verdict, code = "READY", rc_for("READY")
     print(json.dumps({"version": 1, "verdict": verdict, "target": target, "reasons": reasons}, separators=(",", ":")))
     raise SystemExit(code)
 except SystemExit:
     raise
 except Exception as exc:
     print(f"project-init-check: {exc}", file=sys.stderr)
-    raise SystemExit(5)
+    raise SystemExit(rc_for("ERROR"))
 PY
   exit $?
 fi
@@ -227,7 +263,11 @@ if match:
     try:
         contract_text = contract.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        contract_text = ""
+        print(f"CONFLICT {root}: contract_unreadable")
+        raise SystemExit(3)
+    if not contract_text.strip():
+        print(f"CONFLICT {root}: contract_unreadable")
+        raise SystemExit(3)
     required_rules = {int(m.group(1)) for m in re.finditer(r"(?m)^([0-9]+)\.", contract_text)}
     covered = set()
     for m in re.finditer(r"§\s*([0-9]+)(?:\s*[–-]\s*([0-9]+))?", agents_text):
@@ -240,6 +280,118 @@ if match:
 print(f"OK {root}")
 PY
 }
+
+if [[ ${1-} == --all && $# == 2 && ${2-} == --status-json ]] || [[ ${1-} == --roots && $# == 3 && ${3-} == --status-json ]] || [[ ${1-} == --status-json && $# == 3 && ${2-} == --roots ]]; then
+  python3 - "$0" "$@" <<'PY'
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+checker = pathlib.Path(sys.argv[1]).resolve()
+mode = sys.argv[2]
+sys.path.insert(0, str(checker.parent))
+from _project_init import LIMITS, PRIORITY
+
+started = time.monotonic()
+errors = []
+projects = []
+complete = True
+
+def fail(kind, detail):
+    global complete
+    complete = False
+    errors.append({"type": kind, "detail": detail})
+
+try:
+    if mode == "--all":
+        projects_root = "/root/workspaces/projects"
+        if os.environ.get("PROJECT_INIT_ALLOW_OVERRIDE") == "1" and os.environ.get("PROJECT_INIT_PROJECTS_ROOT"):
+            projects_root = os.environ["PROJECT_INIT_PROJECTS_ROOT"]
+        listing = subprocess.run(["find", projects_root, "-mindepth", "1", "-maxdepth", "1", "-type", "d", "!", "-name", ".*", "-print0"], capture_output=True)
+        roots = sorted(pathlib.Path(os.fsdecode(value)) for value in listing.stdout.split(b"\0") if value)
+        if listing.returncode != 0:
+            fail("listing", {"rc": listing.returncode, "stderr": os.fsdecode(listing.stderr).strip()})
+    else:
+        roots_file = pathlib.Path(sys.argv[3] if mode == "--roots" else sys.argv[4])
+        text = roots_file.read_text(encoding="utf-8")
+        roots = []
+        seen = set()
+        for line_no, line in enumerate(text.splitlines(), 1):
+            value = line.strip()
+            if not value or value.startswith('#'):
+                continue
+            path = pathlib.Path(value)
+            if not path.is_absolute():
+                path = pathlib.Path.cwd() / path
+            try:
+                resolved = path.resolve(strict=True)
+            except OSError:
+                resolved = path.resolve()
+            key = str(resolved)
+            if key not in seen:
+                roots.append(resolved)
+                seen.add(key)
+        if len(roots) > LIMITS["portfolio_roots"]:
+            fail("root_limit", {"limit": LIMITS["portfolio_roots"], "actual": len(roots)})
+            roots = roots[:LIMITS["portfolio_roots"]]
+except (OSError, UnicodeError) as exc:
+    roots = []
+    fail("roots_file", str(exc))
+
+for root in roots:
+    remaining = LIMITS["portfolio_seconds"] - (time.monotonic() - started)
+    if remaining <= 0:
+        fail("portfolio_timeout", LIMITS["portfolio_seconds"])
+        break
+    try:
+        child = subprocess.run([str(checker), "--status-json", str(root)], capture_output=True,
+                               text=True, timeout=min(LIMITS["portfolio_per_project_seconds"], remaining))
+        data = json.loads(child.stdout)
+        row = {"target": data["target"], "verdict": data["verdict"], "rc": child.returncode,
+               "reasons": data["reasons"]}
+        projects.append(row)
+    except subprocess.TimeoutExpired:
+        fail("project_timeout", str(root))
+    except Exception as exc:
+        fail("project_status", {"target": str(root), "detail": str(exc)})
+
+counts = {}
+for row in projects:
+    counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+if not complete:
+    result_rc = 5
+elif not projects:
+    result_rc = 0
+else:
+    result_rc = next((rc for verdict in PRIORITY for rc in [next((r["rc"] for r in projects if r["verdict"] == verdict), None)] if rc is not None), 0)
+print(json.dumps({"version": 1, "complete": complete, "projects": projects, "counts": counts, "errors": errors, "rc": result_rc}, separators=(",", ":")))
+raise SystemExit(result_rc)
+PY
+  exit $?
+fi
+
+if [[ ${1-} == --roots && $# == 2 ]]; then
+  roots_file=${2}
+  if [[ ! -r $roots_file ]]; then
+    printf 'ERROR roots_file: cannot read %s\n' "$roots_file" >&2
+    exit 5
+  fi
+  total=0
+  passed=0
+  while IFS= read -r dir || [[ -n $dir ]]; do
+    dir=${dir%$'\r'}
+    [[ -z $dir || $dir == \#* ]] && continue
+    total=$((total + 1))
+    if check_project "$dir"; then
+      passed=$((passed + 1))
+    fi
+  done < "$roots_file" || { printf 'ERROR roots_file: cannot read %s\n' "$roots_file" >&2; exit 5; }
+  printf 'покрытие: %s/%s\n' "$passed" "$total"
+  exit 0
+fi
 
 if [[ ${1-} == --all && $# == 1 ]]; then
   total=0
@@ -255,7 +407,11 @@ if [[ ${1-} == --all && $# == 1 ]]; then
 fi
 
 if [[ $# != 1 ]]; then
-  printf 'Usage: project-init-check <dir> | --all\n' >&2
+  usage >&2
+  exit 1
+fi
+if [[ ${1-} == -* ]]; then
+  usage >&2
   exit 1
 fi
 check_project "$1"

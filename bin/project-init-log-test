@@ -88,7 +88,7 @@ def create_hyp():
  r,o,*_=bd_create_case('HYPOTHESIS'); assert r.returncode==0 and o['outcome']=='created', (r.returncode,r.stdout,r.stderr)
 test('HYPOTHESIS spike create',create_hyp)
 def check_no_writes():
- r,o,t,p,s,c=run_case(); assert r.returncode==0 and not s.exists()
+ r,o,t,p,s,c=run_case(check=True); assert r.returncode==0 and not s.exists()
 test('--check writes nothing',check_no_writes)
 def override():
  r,o,t,p,s,c,db=bd_create_case()
@@ -120,6 +120,8 @@ def bd_failure():
 test('bd failure',bd_failure)
 def expect(code,mut,rc=3):
  r,o,*_=run_case(mut); assert r.returncode==rc and o.get('code')==code, (r.returncode,o,r.stderr)
+def expect_run(code,mut):
+ r,o,*_=run_case(mut,check=False); assert o.get('code')==code,(r.returncode,o,r.stderr)
 def d3():
  t=pathlib.Path(tempfile.mkdtemp()); p=t/'project'; p.mkdir(); (p/'src').mkdir(); (p/'src'/'evidence.txt').write_text('line one\nline two\n')
  card={'version':1,'project':str(p.resolve()),'folder':'.','agent':'tester','run':'run1','subject':'example_issue','kind':'FACT','claim':'Observed bounded source.','evidence':[{'kind':'file','ref':str((p/'src'/'evidence.txt').resolve())+':1-2','observed':'Two lines.'}],'change':'Improve result','benefit':'Verification completion reaches 100%.','check':'printf 0','before':0,'expected':1}
@@ -128,7 +130,9 @@ def d3():
   card['folder']=folder; f=t/'card.json'; f.write_text(json.dumps(card)); r=subprocess.run([str(tool),str(f),'--check','--project-dir',str(p)],text=True,capture_output=True,env={**os.environ,'PROJECT_INIT_AGENT':'tester','PROJECT_INIT_RUN':'run1'}); results.append(json.loads(r.stdout).get('key'))
  assert len(set(results))==1,results
 test('D3 canonical folder aliases',d3)
-test('D4 before mismatch',lambda:expect('E_BEFORE',lambda c,t:c.update(check='printf 2')))
+def before_mismatch():
+ r,o,*_=run_case(lambda c,t:c.update(check='printf 2'),check=False); assert o.get('code')=='E_BEFORE'
+test('D4 before mismatch',before_mismatch)
 test('D5 write command blocked',lambda:expect('E_SCOPE',lambda c,t:c.update(check='npm install')))
 test('D5 true has no numeric check output',lambda:expect('E_CHECK',lambda c,t:c.update(check='true')))
 test('D5 false has no numeric check output',lambda:expect('E_CHECK',lambda c,t:c.update(check='false')))
@@ -136,8 +140,8 @@ test('D5 pip install blocked',lambda:expect('E_SCOPE',lambda c,t:c.update(check=
 def numeric_zero():
  r,o,*_=run_case(lambda c,t:c.update(check='printf 0',before=0)); assert r.returncode==0 and o.get('code')=='OK',(r.returncode,o)
 test('D5 numeric zero check',numeric_zero)
-test('D5 numeric mismatch is E_BEFORE',lambda:expect('E_BEFORE',lambda c,t:c.update(check='printf 7',before=0)))
-test('D5 nonnumeric check blocked',lambda:expect('E_CHECK',lambda c,t:c.update(check='printf nope')))
+test('D5 numeric mismatch is E_BEFORE',lambda:expect_run('E_BEFORE',lambda c,t:c.update(check='printf 7',before=0)))
+test('D5 nonnumeric check blocked',lambda:expect_run('E_CHECK',lambda c,t:c.update(check='printf nope')))
 test('D6 vague benefit blocked',lambda:expect('E_BENEFIT',lambda c,t:c.update(benefit='It will speed up and become powerful.')))
 test('D7 TOML rejected',lambda:expect('E_RAW',lambda c,t:c.update(claim='[provider]\nmodel = "x"')))
 def malformed():
@@ -191,6 +195,28 @@ test('D5 shell launch blocked',lambda:expect('E_SCOPE',lambda c,t:c.update(check
 test('D5 find output blocked',lambda:expect('E_SCOPE',lambda c,t:c.update(check='find . -fprint /tmp/pi-log-out')))
 test('D5 sort output blocked',lambda:expect('E_SCOPE',lambda c,t:c.update(check='sort -o/tmp/pi-log-out')))
 test('D7 multiline JSON rejected',lambda:expect('E_RAW',lambda c,t:c.update(claim='{\n  "model": "x"\n}')))
+def rejected_never_runs(code,mut):
+ def change(c,t):
+  marker=t/'executed'; c['check']="python3 -c \"from pathlib import Path; Path('%s').write_text('ran')\""%marker
+  mut(c,t)
+  change.marker=marker
+ r,o,*_=run_case(change); assert o.get('code')==code,(o,r.stderr); assert not change.marker.exists(),str(change.marker)
+for _code,_mut in (
+ ('E_SECRET',lambda c,t:c.update(claim='sk-abcdefghijklmnopqrstuvwxyz0123456789')),
+ ('E_RAW',lambda c,t:c.update(claim='Full transcript follows')),
+ ('E_SCOPE',lambda c,t:c.update(check='python3 -c "__import__(\'os\').system(\'id\')"')),
+ ('E_CLAIM',lambda c,t:c.update(claim='x'*401)),
+ ('E_EVIDENCE',lambda c,t:c.update(evidence=[])),
+): test('rejected %s card executes no check'%_code,lambda c=_code,m=_mut:rejected_never_runs(c,m))
+test('python3 command denied',lambda:expect('E_SCOPE',lambda c,t:c.update(check="python3 -c \"__import__('os').system('id')\"")))
+test('awk command denied',lambda:expect('E_SCOPE',lambda c,t:c.update(check='awk BEGIN{system("id")}')))
+test('sed e command denied',lambda:expect('E_SCOPE',lambda c,t:c.update(check="sed -n '1e id' /dev/null")))
+test('sed w command denied',lambda:expect('E_SCOPE',lambda c,t:c.update(check="sed -n '1w /tmp/project-init-log-marker' /dev/null")))
+test('sed in-place denied',lambda:expect('E_SCOPE',lambda c,t:c.update(check='sed -ni p /dev/null')))
+def check_flag_no_execution():
+ r,o,t,p,s,c=run_case(lambda c,t:c.update(check="python3 -c \"from pathlib import Path; Path('%s').write_text('ran')\""%(t/'executed')))
+ assert o.get('code')=='E_SCOPE' and not (t/'executed').exists()
+test('--check only validates policy',check_flag_no_execution)
 print('project-init-log-test: %d passed, %d failed'%(passed,failed))
 raise SystemExit(0 if failed==0 else 1)
 PY
