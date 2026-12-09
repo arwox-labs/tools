@@ -281,5 +281,15 @@ if [[ $sandbox == read-only ]] && grep -qiE '^[[:space:]]*(Не могу|Не в
         "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$transcript"
     exit 1
 fi
-printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s runner_sha=%s out=%s%s transcript=%s\n' \
-    "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')" "$transcript"
+if [[ $from_stderr -eq 1 ]]; then
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s from=stderr tree=%s transcript=%s\n' \
+        "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
+    exit 1
+fi
+if grep -qiE '^[[:space:]]*(PASSPORT|VERDICT|RESULT|OUTCOME)[[:space:]]*:[[:space:]]*FAIL|^[[:space:]]*FAIL[[:space:]]*$' "$artifact"; then
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s verdict=fail tree=%s transcript=%s\n' \
+        "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
+    exit 1
+fi
+printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s runner_sha=%s out=%s tree=%s%s transcript=%s\n' \
+    "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')" "$transcript"
