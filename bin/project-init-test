@@ -6,7 +6,7 @@ template=/root/workspaces/tools/templates/project-init-passport.md
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=19
+total=22
 
 pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
@@ -89,6 +89,7 @@ status_case() {
     mkdir -p "$dir/docs/passport"
     printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$dir/.agent/init.json"
     printf 'passport\n' > "$dir/docs/passport/init.md"
+    : > "$dir/AGENTS.md"
   fi
   case $name in
     status_json_ready) write_desired "$dir" '{"schema_version":1,"profiles":[{"id":"base","revision":"1"}]}' ;;
@@ -118,6 +119,25 @@ if status_case status_json_invalid_max_parallel INVALID 2; then pass status_json
 
 if status_case status_json_off OFF 4; then pass status_json_off; else fail status_json_off 'ожидался OFF и код 4'; fi
 
+parity="$tmp/parity_missing_agents"
+mkdir -p "$parity/.agent" "$parity/docs/passport"
+printf '{"files":[]}\n' > "$parity/.agent/init.json"
+printf 'passport\n' > "$parity/docs/passport/init.md"
+output=$($checker --status-json "$parity" 2>&1); json_rc=$?
+legacy_output=$($checker "$parity" 2>&1); legacy_rc=$?
+if [[ $json_rc -ne 0 && $legacy_rc -ne 0 && $(python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' <<< "$output") != READY ]]; then
+  pass readiness_parity_missing_agents
+else fail readiness_parity_missing_agents 'оба режима должны отклонить files=[] без обязательных полей и AGENTS.md'; fi
+
+empty_init="$tmp/empty_init_json"
+mkdir -p "$empty_init/.agent" "$empty_init/docs/passport"
+printf '{}\n' > "$empty_init/.agent/init.json"
+printf 'passport\n' > "$empty_init/docs/passport/init.md"
+output=$($checker --status-json "$empty_init" 2>&1); rc=$?
+if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"]+" "+",".join(d["reasons"]))' <<< "$output") == *'CONFLICT corrupt_init_json'* ]]; then
+  pass empty_init_json_conflict
+else fail empty_init_json_conflict 'ожидались валидный JSON, corrupt_init_json и код 3'; fi
+
 long_agents="$tmp/agents_limit_200"
 mkdir -p "$long_agents/.agent" "$long_agents/docs/passport"
 printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test","agents_max_lines":200}\n' > "$long_agents/.agent/init.json"
@@ -138,6 +158,17 @@ output=$("$checker" --status-json "$index" 2>&1); rc=$?
 if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"]+" "+",".join(d["reasons"]))' <<< "$output") == *'CONFLICT index_missing_rules'* ]]; then
   pass index_missing_rules_conflict
 else fail index_missing_rules_conflict 'ожидались CONFLICT, index_missing_rules и код 3'; fi
+
+broken_contract="$tmp/broken_contract"
+mkdir -p "$broken_contract/.agent" "$broken_contract/docs/passport"
+printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$broken_contract/.agent/init.json"
+printf 'passport\n' > "$broken_contract/docs/passport/init.md"
+printf 'Полный контракт: docs/missing-contract.md\n\n§1\n' > "$broken_contract/AGENTS.md"
+output=$($checker --status-json "$broken_contract" 2>&1); rc=$?
+legacy_output=$($checker "$broken_contract" 2>&1); legacy_rc=$?
+if [[ $rc -eq 3 && "$output" == *'contract_unreadable'* && $legacy_rc -eq 3 && "$legacy_output" == *'contract_unreadable'* ]]; then
+  pass contract_unreadable_both_modes
+else fail contract_unreadable_both_modes 'оба режима должны сообщить contract_unreadable и не READY'; fi
 
 printf 'project-init-test: %s passed, %s failed\n' "$ok" "$((total - ok))"
 [[ $ok -eq $total ]]

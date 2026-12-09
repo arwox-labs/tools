@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 exec python3 - "$@" <<'PY'
-import sys, os, json, hashlib, pathlib, re, subprocess, math, fcntl, shlex, shutil, ast
+import sys, os, json, hashlib, pathlib, re, subprocess, math, fcntl, shlex, shutil
 
 def emit(code, key=None, outcome=None, rc=3, issue_id=None):
     out={'code':code}
@@ -54,14 +54,15 @@ def string(k,code,limit=None):
 if type(obj.get('version')) is not int or obj['version']!=1: emit('E_VERSION',rc=2)
 if obj.get('project')!=project: emit('E_PROJECT',rc=2)
 if obj.get('kind') not in ('FACT','HYPOTHESIS'): emit('E_KIND',rc=2)
-folder=string('folder','E_FOLDER'); fp=os.path.realpath(folder if os.path.isabs(folder) else os.path.join(project,folder))
-if not os.path.isdir(fp) or os.path.commonpath([project,fp])!=project: emit('E_FOLDER',rc=2)
-folder=os.path.relpath(fp,project); obj['folder']=folder
+folder=string('folder','E_FOLDER')
 for k,c,l in [('agent','E_AGENT',128),('run','E_RUN',128),('subject','E_SUBJECT',64),('claim','E_CLAIM',400),('change','E_CHANGE',160),('benefit','E_BENEFIT',300),('check','E_CHECK',512)]: string(k,c,l)
 if os.environ.get('PROJECT_INIT_AGENT') and obj['agent']!=os.environ['PROJECT_INIT_AGENT']: emit('E_AGENT',rc=3)
 if os.environ.get('PROJECT_INIT_RUN') and obj['run']!=os.environ['PROJECT_INIT_RUN']: emit('E_RUN',rc=3)
 if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}',obj['subject']): emit('E_SUBJECT',rc=2)
 if not re.search(r'(?:\d+(?:\.\d+)?\s*(?:%|ms|s|sec|min|hour|seconds?|minutes?|hours?|items?|records?|раз\w*|секунд\w*|минут\w*|час\w*|запис\w*|строк\w*)|(?:rate|latency|throughput|count|доля|время|скорость|количество|число))',obj['benefit'],re.I): emit('E_BENEFIT',rc=3)
+fp=os.path.realpath(folder if os.path.isabs(folder) else os.path.join(project,folder))
+if not os.path.isdir(fp) or os.path.commonpath([project,fp])!=project: emit('E_FOLDER',rc=2)
+folder=os.path.relpath(fp,project); obj['folder']=folder
 ev=obj.get('evidence')
 if not isinstance(ev,list) or len(ev)>3 or (obj['kind']=='FACT' and not ev): emit('E_EVIDENCE',rc=3)
 for e in ev:
@@ -84,11 +85,18 @@ for e in ev:
         except Exception: emit('E_SOURCE_REF',rc=3)
         if lo<1 or hi<lo or hi>lines: emit('E_SOURCE_REF',rc=3)
     elif e['kind']!='standard' or not re.match(r'^https://[^/]+/.+',ref): emit('E_SOURCE_REF',rc=3)
-    if e['kind']=='standard' and re.search(r'https://[^/@:]+:[^/@]+@',ref): emit('E_SECRET',rc=4)
 if obj['kind']=='FACT' and ('before' not in obj): emit('E_BEFORE',rc=3)
 if 'before' in obj and (type(obj['before']) not in (int,float) or not math.isfinite(obj['before'])): emit('E_BEFORE',rc=3)
 if 'expected' not in obj or type(obj.get('expected')) not in (int,float) or not math.isfinite(obj['expected']): emit('E_EXPECTED',rc=3)
 if 'before' in obj and obj['before']==obj['expected']: emit('E_EXPECTED',rc=3)
+compact=json.dumps(obj,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+if len(compact.encode())>8192: emit('E_SIZE',rc=3)
+try:
+    if re.search(r'(?:sk-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|password\s*[:=]\s*\S+|token\s*[:=]\s*\S+|https?://[^/@\s:]+:[^/@]+@|/root/workspaces/secrets/)',compact,re.I): emit('E_SECRET',rc=4)
+    text='\n'.join([obj['claim'],*[str(e.get('observed','')) for e in ev]])
+    if re.search(r'(?:BEGIN (?:OPEN)?CODEX|full transcript|raw transcript|\[transcript\]|"(?:api_key|password|secret|token)"\s*:|^\s*\[[^]]+\]\s*$|^\s*[{[]\s*$|^\s*"[^"\n]+"\s*:\s*.+$|^\s*[A-Za-z0-9_.-]+\s*=\s*.+$|^\s*[A-Za-z0-9_.-]+:\s*.+$)',text,re.I|re.M): emit('E_RAW',rc=3)
+except SystemExit: raise
+except Exception: emit('E_SCAN',rc=4)
 try:
     words=shlex.split(obj['check'])
     rules={
@@ -98,8 +106,8 @@ try:
         ('curl','-o'):'DENY',('curl','-O'):'DENY',
         ('git','add'):'DENY',('git','commit'):'DENY',('git','push'):'DENY',('git','clone'):'DENY',('git','checkout'):'DENY',
         'printf':'ALLOW','echo':'ALLOW','wc':'ALLOW','cat':'ALLOW','head':'ALLOW','tail':'ALLOW','sort':'ALLOW','uniq':'ALLOW',
-        'cut':'ALLOW','tr':'ALLOW','grep':'ALLOW','awk':'ALLOW','jq':'ALLOW','ls':'ALLOW','stat':'ALLOW','find':'ALLOW',
-        'test':'ALLOW','sed':'ALLOW','python3':'ALLOW',
+        'cut':'ALLOW','tr':'ALLOW','grep':'ALLOW','jq':'ALLOW','ls':'ALLOW','stat':'ALLOW','find':'ALLOW',
+        'test':'ALLOW','sed':'ALLOW',
         'true':'NO_NUMBER','false':'NO_NUMBER',':':'NO_NUMBER',
     }
     if not words or '\n' in obj['check'] or '\r' in obj['check'] or '/' in words[0]: emit('E_SCOPE',rc=3)
@@ -108,40 +116,39 @@ try:
     rule=rule or rules.get(command)
     if rule=='DENY' or rule is None: emit('E_SCOPE',rc=3)
     if rule=='NO_NUMBER': emit('E_CHECK',rc=3)
-    if command=='sed' and (len(words)<2 or words[1]!='-n'): emit('E_SCOPE',rc=3)
+    if command=='sed':
+        if len(words)<3 or words[1]!='-n' or any(w=='-i' or w.startswith('-i') for w in words[1:]): emit('E_SCOPE',rc=3)
+        # Permit only print and substitution sed programs. Reject editing, execution,
+        # and write commands even when embedded in -e programs or substitution flags.
+        programs=[]; j=2
+        while j<len(words) and words[j] in ('-e','--expression'):
+            j+=1
+            if j>=len(words): emit('E_SCOPE',rc=3)
+            programs.append(words[j]); j+=1
+        if j<len(words) and words[j].startswith('-e') and words[j]!='-e':
+            programs.append(words[j][2:]); j+=1
+        elif j<len(words) and not words[j].startswith('-'):
+            programs.append(words[j]); j+=1
+        if not programs: emit('E_SCOPE',rc=3)
+        for program in programs:
+            if re.search(r'(^|[;\n])\s*[0-9,$]*\s*[ew](?:\s|$|;)',program) or re.search(r'(^|/)s(.).*?\2[gpI]*w(?:\s|$)',program): emit('E_SCOPE',rc=3)
+            # Substitution syntax with a write flag is rejected regardless of delimiter.
+            if re.search(r'(^|;)\s*s(.).*?\2[^;]*w(?:\s|$|;)',program): emit('E_SCOPE',rc=3)
     if any(w in (';','|','||','&&','>','>>','<','<<','`') or w.startswith('$(') for w in words): emit('E_SCOPE',rc=3)
     if words[0]=='find' and any(w in ('-delete','-exec','-execdir','-ok','-okdir','-fprint','-fprintf','-fprint0','-fls') for w in words): emit('E_SCOPE',rc=3)
     if words[0]=='sort' and any(w in ('-o','--output') or w.startswith('--output=') or (w.startswith('-o') and len(w)>2) for w in words[1:]): emit('E_SCOPE',rc=3)
-    if command=='python3':
-        if len(words)<3 or words[1]!='-c': emit('E_SCOPE',rc=3)
-        try: tree=ast.parse(words[2])
-        except SyntaxError: emit('E_SCOPE',rc=3)
-        for node in ast.walk(tree):
-            if isinstance(node,ast.Call):
-                fn=node.func; name=fn.id if isinstance(fn,ast.Name) else fn.attr if isinstance(fn,ast.Attribute) else ''
-                if name.startswith('write') or name in {'unlink','remove','rmdir','mkdir','makedirs','rename','replace','chmod','chown','symlink','link','truncate','touch'}:
-                    emit('E_SCOPE',rc=3)
-                if name=='open':
-                    mode=node.args[1] if len(node.args)>1 else next((kw.value for kw in node.keywords if kw.arg=='mode'),None)
-                    if isinstance(mode,ast.Constant) and isinstance(mode.value,str) and any(c in mode.value for c in 'wax+'):
-                        emit('E_SCOPE',rc=3)
     executable=shutil.which(words[0],path='/usr/bin:/bin')
     if not executable: emit('E_SCOPE',rc=3)
+except SystemExit: raise
+except Exception: emit('E_CHECK',rc=3)
+key=hashlib.sha256(json.dumps([project,folder,obj['subject']],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+if check: emit('OK',key,rc=0)
+try:
     result=subprocess.run([executable,*words[1:]],cwd=fp,text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10)
     if result.returncode!=0 or not re.fullmatch(r'\s*[+-]?\d+(?:\.\d+)?\s*',result.stdout): emit('E_CHECK',rc=3)
     if 'before' in obj and float(result.stdout.strip())!=float(obj['before']): emit('E_BEFORE',rc=3)
 except SystemExit: raise
 except Exception: emit('E_CHECK',rc=3)
-compact=json.dumps(obj,ensure_ascii=False,separators=(',',':'),allow_nan=False)
-if len(compact.encode())>8192: emit('E_SIZE',rc=3)
-try:
-    if re.search(r'(?:sk-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|password\s*[:=]\s*\S+|token\s*[:=]\s*\S+|https?://[^/@\s:]+:[^/@]+@|/root/workspaces/secrets/)',compact,re.I): emit('E_SECRET',rc=4)
-    text='\n'.join([obj['claim'],*[str(e.get('observed','')) for e in ev]])
-    if re.search(r'(?:BEGIN (?:OPEN)?CODEX|full transcript|raw transcript|\[transcript\]|"(?:api_key|password|secret|token)"\s*:|^\s*\[[^]]+\]\s*$|^\s*[{[]\s*$|^\s*"[^"\n]+"\s*:\s*.+$|^\s*[A-Za-z0-9_.-]+\s*=\s*.+$|^\s*[A-Za-z0-9_.-]+:\s*.+$)',text,re.I|re.M): emit('E_RAW',rc=3)
-except SystemExit: raise
-except Exception: emit('E_SCAN',rc=4)
-key=hashlib.sha256(json.dumps([project,folder,obj['subject']],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
-if check: emit('OK',key,rc=0)
 root=pathlib.Path(state)/hashlib.sha1(project.encode()).hexdigest()
 base=root/'logs'/'items'/key
 locks=root/'locks'; locks.mkdir(parents=True,exist_ok=True)

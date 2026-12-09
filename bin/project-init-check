@@ -79,14 +79,16 @@ def index_missing_rules(root, agents_text):
     try:
         contract_text = contract.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        return False
+        return None
+    if not contract_text.strip():
+        return None
     required = {int(m.group(1)) for m in re.finditer(r"(?m)^([0-9]+)\.", contract_text)}
     covered = set()
     for m in re.finditer(r"§\s*([0-9]+)(?:\s*[–-]\s*([0-9]+))?", agents_text):
         start = int(m.group(1))
         end = int(m.group(2)) if m.group(2) else start
         covered.update(range(min(start, end), max(start, end) + 1))
-    return bool(required - covered)
+        return bool(required - covered)
 
 try:
     requested = pathlib.Path(sys.argv[1])
@@ -124,23 +126,32 @@ try:
                 reasons.append("missing_or_empty_passport")
         except OSError:
             reasons.append("missing_or_empty_passport")
+        required_fields = ("version", "stack", "files", "hash", "init_at", "by")
+        if init_data is not None and any(key not in init_data for key in required_fields):
+            reasons.append("corrupt_init_json")
+            init_data = None
         if init_data is not None:
             for name in init_data["files"]:
                 if not (root / name).exists():
                     reasons.append("missing_listed_file")
         agents = root / "AGENTS.md"
-        if agents.exists():
+        if not agents.is_file():
+            reasons.append("missing_agents_md")
+        else:
             try:
                 agents_text = agents.read_text(encoding="utf-8")
                 if len(agents_text.splitlines()) > agents_max_lines(init_data):
                     reasons.append("agents_too_long")
-                if index_missing_rules(root, agents_text):
+                index_result = index_missing_rules(root, agents_text)
+                if index_result is None:
+                    reasons.append("contract_unreadable")
+                elif index_result:
                     reasons.append("index_missing_rules")
             except (OSError, UnicodeError) as exc:
                 raise OSError("cannot read AGENTS.md") from exc
         if desired_error:
             verdict, code = "INVALID", INVALID
-        elif "corrupt_init_json" in reasons or "agents_too_long" in reasons or "index_missing_rules" in reasons:
+        elif any(reason in reasons for reason in ("corrupt_init_json", "agents_too_long", "index_missing_rules", "contract_unreadable")):
             verdict, code = "CONFLICT", CONFLICT
         elif len(reasons) > (1 if "missing_init_json" in reasons else 0):
             verdict, code = "NEEDS", NEEDS
@@ -227,7 +238,11 @@ if match:
     try:
         contract_text = contract.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        contract_text = ""
+        print(f"CONFLICT {root}: contract_unreadable")
+        raise SystemExit(3)
+    if not contract_text.strip():
+        print(f"CONFLICT {root}: contract_unreadable")
+        raise SystemExit(3)
     required_rules = {int(m.group(1)) for m in re.finditer(r"(?m)^([0-9]+)\.", contract_text)}
     covered = set()
     for m in re.finditer(r"§\s*([0-9]+)(?:\s*[–-]\s*([0-9]+))?", agents_text):
