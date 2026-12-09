@@ -6,7 +6,7 @@ template=/root/workspaces/tools/templates/project-init-passport.md
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=22
+total=34
 
 pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
@@ -68,6 +68,22 @@ if "$init_flag" write "$repeat" --contract 1 --stack node.js && check_state "$re
 else fail changed_manifest_resync 'не удалось подготовить контракт 1 и паспорт'; fail repeat_passport_hash_preserved 'подготовка не прошла'; fail resync_stable 'подготовка не прошла'; fi
 
 checker=/root/workspaces/tools/bin/project-init-check
+if python3 - "$checker" <<'PY'
+import importlib.util
+import pathlib
+import re
+import sys
+
+checker = pathlib.Path(sys.argv[1])
+source = checker.read_text(encoding="utf-8")
+match = re.search(r'def agents_max_lines\(init_data\):.*?else LIMITS\["agents_max_lines"\]', source, re.S)
+spec = importlib.util.spec_from_file_location("_project_init", checker.with_name("_project_init.py"))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+if not match or module.LIMITS["agents_max_lines"] != 120:
+    raise SystemExit(1)
+PY
+then pass checker_default_limit_contract; else fail checker_default_limit_contract 'checker and shared default limit diverged'; fi
 check_case() {
   local name=$1 passport_mode=$2 expected=$3 expected_rc=$4 dir="$tmp/check_$1" output rc
   mkdir -p "$dir/.agent" "$dir/docs/passport"
@@ -138,6 +154,38 @@ if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(
   pass empty_init_json_conflict
 else fail empty_init_json_conflict 'ожидались валидный JSON, corrupt_init_json и код 3'; fi
 
+listed="$tmp/listed_file_type"
+mkdir -p "$listed/.agent" "$listed/docs/passport"
+printf '{"version":1,"stack":"test","files":[1],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$listed/.agent/init.json"
+printf 'passport\n' > "$listed/docs/passport/init.md"
+: > "$listed/AGENTS.md"
+"$checker" --status-json "$listed" > "$tmp/listed-json.out" 2> "$tmp/listed-json.err"; rc=$?
+json_stdout=$(cat "$tmp/listed-json.out"); json_stderr=$(cat "$tmp/listed-json.err")
+if [[ -z $json_stdout && $json_stderr == "project-init-check: unsupported operand type(s) for /: 'PosixPath' and 'int'" && $rc -eq 5 ]]; then pass listed_file_type_json; else fail listed_file_type_json "unexpected stdout/stderr/rc: stdout=$json_stdout stderr=$json_stderr rc=$rc"; fi
+"$checker" "$listed" > "$tmp/listed-text.out" 2> "$tmp/listed-text.err"; rc=$?
+text_stdout=$(cat "$tmp/listed-text.out"); text_stderr=$(cat "$tmp/listed-text.err")
+if [[ $text_stdout == "FAIL $listed: listed file does not exist: 1" && -z $text_stderr && $rc -eq 1 ]]; then pass listed_file_type_text; else fail listed_file_type_text "unexpected stdout/stderr/rc: stdout=$text_stdout stderr=$text_stderr rc=$rc"; fi
+
+duplicate="$tmp/duplicate_corrupt_init_reason"
+mkdir -p "$duplicate/.agent" "$duplicate/docs/passport"
+printf '{}\n' > "$duplicate/.agent/init.json"
+printf 'passport\n' > "$duplicate/docs/passport/init.md"
+: > "$duplicate/AGENTS.md"
+output=$("$checker" --status-json "$duplicate" 2>&1); rc=$?
+reasons=$(python3 -c 'import json,sys; print(",".join(json.load(sys.stdin)["reasons"]))' <<< "$output")
+if [[ $rc -eq 3 && $reasons == corrupt_init_json,corrupt_init_json ]]; then pass duplicate_corrupt_init_reason; else fail duplicate_corrupt_init_reason "expected duplicated reason and rc 3, got rc=$rc reasons=$reasons"; fi
+
+unicode_agents="$tmp/agents_unicode_separator"
+mkdir -p "$unicode_agents/.agent" "$unicode_agents/docs/passport"
+printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test","agents_max_lines":1}\n' > "$unicode_agents/.agent/init.json"
+printf 'passport\n' > "$unicode_agents/docs/passport/init.md"
+printf 'a\342\200\250b' > "$unicode_agents/AGENTS.md"
+output=$("$checker" --status-json "$unicode_agents" 2>&1); rc=$?
+if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"]+" "+",".join(d["reasons"]))' <<< "$output") == 'CONFLICT agents_too_long' ]]; then
+  output=$("$checker" "$unicode_agents" 2>&1); rc=$?
+  if [[ $output == "OK $unicode_agents" && $rc -eq 0 ]]; then pass agents_unicode_separator_modes; else fail agents_unicode_separator_modes "text branch expected OK and rc 0, got rc=$rc output=$output"; fi
+else fail agents_unicode_separator_modes "JSON branch expected CONFLICT agents_too_long and rc 3, got rc=$rc output=$output"; fi
+
 long_agents="$tmp/agents_limit_200"
 mkdir -p "$long_agents/.agent" "$long_agents/docs/passport"
 printf '{"version":1,"stack":"test","files":[],"hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test","agents_max_lines":200}\n' > "$long_agents/.agent/init.json"
@@ -169,6 +217,67 @@ legacy_output=$($checker "$broken_contract" 2>&1); legacy_rc=$?
 if [[ $rc -eq 3 && "$output" == *'contract_unreadable'* && $legacy_rc -eq 3 && "$legacy_output" == *'contract_unreadable'* ]]; then
   pass contract_unreadable_both_modes
 else fail contract_unreadable_both_modes 'оба режима должны сообщить contract_unreadable и не READY'; fi
+
+if python3 - "$checker" "$tmp" <<'PY'
+import importlib.util
+import json
+import pathlib
+import subprocess
+import sys
+
+checker = pathlib.Path(sys.argv[1])
+tmp = pathlib.Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("_project_init", checker.with_name("_project_init.py"))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+fixtures = {
+    "READY": tmp / "status_status_json_ready",
+    "NEEDS": tmp / "status_status_json_needs",
+    "INVALID": tmp / "status_status_json_invalid_unknown_key",
+    "CONFLICT": tmp / "empty_init_json",
+    "OFF": tmp / "status_status_json_off",
+    "ERROR": tmp / "listed_file_type",
+}
+if list(module.VERDICTS) != list(fixtures):
+    raise SystemExit(1)
+for verdict, fixture in fixtures.items():
+    result = subprocess.run([str(checker), "--status-json", str(fixture)], capture_output=True, text=True)
+    if result.returncode != module.rc_for(verdict):
+        raise SystemExit(1)
+    if verdict == "ERROR":
+        if result.stdout:
+            raise SystemExit(1)
+    elif json.loads(result.stdout)["verdict"] != verdict:
+        raise SystemExit(1)
+PY
+then pass verdict_rc_contract; else fail verdict_rc_contract 'checker rc differs from shared verdict contract'; fi
+
+portfolio="$tmp/portfolio"
+mkdir -p "$portfolio"
+: > "$portfolio/empty.txt"
+output=$("$checker" --roots "$portfolio/empty.txt" --status-json 2>&1); rc=$?
+if [[ $rc -eq 0 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(str(d["complete"])+" "+str(d["projects"]))' <<< "$output") == 'True []' ]]; then pass portfolio_empty; else fail portfolio_empty 'empty portfolio must be complete with rc 0'; fi
+
+printf '%s\n%s\n%s\n' "$tmp/status_status_json_ready" "$tmp/status_status_json_needs" "$tmp/status_status_json_off" > "$portfolio/mixed.txt"
+output=$("$checker" --roots "$portfolio/mixed.txt" --status-json 2>&1); rc=$?
+if [[ $rc -eq 1 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["complete"],d["counts"])' <<< "$output") == "True {'READY': 1, 'NEEDS': 1, 'OFF': 1}" ]]; then pass portfolio_mixed_counts; else fail portfolio_mixed_counts 'READY/NEEDS/OFF counts or rc mismatch'; fi
+
+printf '%s\n%s/.\n' "$tmp/status_status_json_ready" "$tmp/status_status_json_ready" > "$portfolio/duplicate.txt"
+output=$("$checker" --roots "$portfolio/duplicate.txt" --status-json 2>&1); rc=$?
+if [[ $rc -eq 0 && $(python3 -c 'import json,sys; print(len(json.load(sys.stdin)["projects"]))' <<< "$output") == 1 ]]; then pass portfolio_duplicate; else fail portfolio_duplicate 'duplicate canonical root was not deduplicated'; fi
+
+printf '%s\n' "$tmp/no_such_project" > "$portfolio/missing.txt"
+output=$("$checker" --roots "$portfolio/missing.txt" --status-json 2>&1); rc=$?
+if [[ $rc -eq 5 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["complete"],bool(d["errors"]) or bool(d["projects"]))' <<< "$output") == 'False True' ]]; then pass portfolio_missing_root; else fail portfolio_missing_root 'missing root must return incomplete with rc 5'; fi
+
+for i in $(seq 1 129); do mkdir -p "$portfolio/root_$i"; printf '%s\n' "$portfolio/root_$i"; done > "$portfolio/too_many.txt"
+output=$("$checker" --roots "$portfolio/too_many.txt" --status-json 2>&1); rc=$?
+if [[ $rc -eq 5 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["complete"],d["rc"])' <<< "$output") == 'False 5' ]]; then pass portfolio_root_limit; else fail portfolio_root_limit '129 roots must be incomplete with rc 5'; fi
+
+printf '%s\n' "$parity" > "$portfolio/parity.txt"
+output=$("$checker" --roots "$portfolio/parity.txt" --status-json 2>&1); rc=$?
+single=$("$checker" --status-json "$parity" 2>/dev/null); single_rc=$?
+if [[ $rc -eq $single_rc && $(python3 -c 'import json,sys; d=json.load(sys.stdin); p=d["projects"][0]; print(p["target"]==sys.argv[1] and p["verdict"]==sys.argv[2] and p["reasons"]==json.loads(sys.argv[3])["reasons"])' "$(python3 -c 'import json,sys;print(json.load(sys.stdin)["target"])' <<< "$single")" "$(python3 -c 'import json,sys;print(json.load(sys.stdin)["verdict"])' <<< "$single")" "$single" <<< "$output") == True ]]; then pass portfolio_single_parity; else fail portfolio_single_parity 'portfolio row differs from single-run result'; fi
 
 printf 'project-init-test: %s passed, %s failed\n' "$ok" "$((total - ok))"
 [[ $ok -eq $total ]]

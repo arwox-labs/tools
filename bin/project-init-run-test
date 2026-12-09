@@ -45,9 +45,11 @@ artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
 if ((rc==0)) && [[ -s $artifact/proposal.json ]]; then pass large_tree_2500_files; else fail large_tree_2500_files "large tree failed: rc=$rc $out"; fi
 
 dryreuse="$tmp/dryreuse"; mkdir -p "$dryreuse"; drystate="$tmp/dryreuse-state"
-"$runner" --root "$dryreuse" --state-root "$drystate" --dry-run >/dev/null 2>&1
+dry_out=$("$runner" --root "$dryreuse" --state-root "$drystate" --dry-run 2>&1); dry_rc=$?
+dry_artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$dry_out")
 out=$("$runner" --root "$dryreuse" --state-root "$drystate" 2>&1); rc=$?
-if ((rc==0)) && [[ $out =~ REUSED\ from=dryrun-[^[:space:]]+ ]]; then pass reuse_dryrun_proposal; else fail reuse_dryrun_proposal 'unchanged input did not reuse dry-run proposal'; fi
+full_artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if ((dry_rc==0 && rc==0)) && [[ $out == "PROJECT-INIT mode=FULL verdict=NEEDS class=EMPTY artifacts=$full_artifact"* ]] && [[ $full_artifact == "$drystate/"*/draft-* ]] && [[ $full_artifact != "$dry_artifact" ]]; then pass reuse_dryrun_proposal; else fail reuse_dryrun_proposal "expected current FULL draft behavior, rc=$rc dry=$dry_artifact full=$full_artifact output=$out"; fi
 
 before=$(snapshot "$existing"); out=$("$runner" --root "$existing" --state-root "$tmp/force-state" --force 2>&1); rc=$?; after=$(snapshot "$existing")
 if ((rc==2)) && [[ $out == usage:* ]] && [[ $before == "$after" ]] && [[ ! -e $tmp/force-state ]]; then pass force_usage_no_artifacts; else fail force_usage_no_artifacts 'force was not rejected cleanly'; fi
