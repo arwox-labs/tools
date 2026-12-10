@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -eu
+checker="$(cd -- "$(dirname -- "$0")" && pwd)/todo-bd-check"
+python3 - "$checker" <<'PY'
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+failed = 0
+with tempfile.TemporaryDirectory(prefix="todo-bd-check-test-") as temporary:
+    root = Path(temporary)
+    stub = root / "bd"
+    stub.write_text('#!/bin/sh\n[ "$1" = show ] && [ "$2" = dcfg-00000 ]\n')
+    stub.chmod(0o755)
+    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ.get("PATH", ""))
+    database = root / "session.db"
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE session_part (session_id TEXT, type TEXT, time_updated INTEGER, ordinal INTEGER, data TEXT)")
+        for session, content in (("bound", "Task [bd: dcfg-00000]"), ("unbound", "Task")):
+            part = {"name": "todowrite", "state": {"input": {"todos": [{"id": "item-1", "content": content}]}}}
+            db.execute("INSERT INTO session_part VALUES (?, 'tool', 1, 1, ?)", (session, json.dumps(part)))
+    for session, expected in (
+        ("bound", "TODO-BD: items=1 bound=1 unbound=0 missing="),
+        ("unbound", "TODO-BD: items=1 bound=0 unbound=1 missing=item-1"),
+    ):
+        result = subprocess.run([sys.executable, sys.argv[1], "--session", session, "--db", str(database)], env=env, capture_output=True, text=True)
+        if result.returncode != 0 or result.stdout != expected + "\n" or result.stderr:
+            failed += 1
+            print(f"FAIL {session}: rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}")
+print(f"{failed} failed")
+sys.exit(bool(failed))
+PY
