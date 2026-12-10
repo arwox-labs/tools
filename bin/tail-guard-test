@@ -72,5 +72,21 @@ check "verification path is allowed" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "Обычный ответ.\\nПроверка: /path\\n" | "$1" -' _ "$guard"
 
+check "valid Дальше" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
+  bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
+
+check "valid Финализация" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
+  bash -c 'printf "**Финализация**\n\n- итог\n" | "$1" -' _ "$guard"
+
+check "Дальше without numbered line" 1 "TAIL-BLOCK:" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
+  bash -c 'printf "**Дальше**\n\nтекст\n" | "$1" -' _ "$guard"
+
+check "Финализация with only prose" 1 "TAIL-BLOCK:" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
+  bash -c 'printf "**Финализация**\n\nтекст\n" | "$1" -' _ "$guard"
+
 printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
 (( failed == 0 ))
