@@ -1,7 +1,7 @@
 export function isDetachedAgentLaunch(command) {
   if (typeof command !== "string") return false;
   const launchesAgent = /codex-role|codex exec|codex-atom|codex-swarm|opencode run|claude /.test(command);
-  const detaches = /nohup|setsid|disown|(?<!&)&(?![&>])/.test(command);
+  const detaches = /nohup|setsid|disown|(?<![&>])&(?![&>])/.test(command);
   return launchesAgent && detaches;
 }
 

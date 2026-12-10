@@ -4,6 +4,7 @@ import plugin, { isDetachedAgentLaunch, setup } from "./index.js";
 
 for (const command of [
   "nohup codex-role builder x",
+  "codex-role builder x &",
   "( codex exec -m x ) &",
   "setsid opencode run",
   "codex-atom x &",
@@ -20,6 +21,7 @@ for (const command of [
   "git status && ls",
   "codex exec -m x && ls",
   "codex-role builder x &> output.log",
+  "codex-role builder x > /tmp/a.log 2>&1",
   "nohup sleep 600 &",
   "setsid git status",
   "claude x",
@@ -66,6 +68,7 @@ test("preserves calls, foreground launchers, tool filtering and argument precede
   assert.deepEqual({ input, output }, original);
   await before({ tool: "read", name: "bash", args: input.args });
   await before({ tool: "bash", args: { command: "git status && ls" } });
+  await before({ tool: "bash", args: { command: "codex-role builder x > /tmp/a.log 2>&1" } });
   await before();
 });
 
