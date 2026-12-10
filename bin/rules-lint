@@ -28,6 +28,7 @@ patterns=(
 names=(commit-ban verify-bypass gate-off lead-writes delegation-off)
 
 conflicts=0
+missing_tools=0
 declare -a findings=()
 for file in "${files[@]}"; do
   for i in "${!patterns[@]}"; do
@@ -58,7 +59,24 @@ for file in "${files[@]}"; do
       findings+=("$file:$line_no: ${names[$i]}: ${line:0:120}")
     done <<<"$matches"
   done
+  matches=$(grep -Eno -- '(tools/)?bin/[A-Za-z0-9._-]+' "$file")
+  grep_rc=$?
+  if ((grep_rc > 1)); then
+    printf 'rules-lint: failed to read %s\n' "$file" >&2
+    exit 2
+  fi
+  while IFS=: read -r line_no token; do
+    [[ -n $line_no ]] || continue
+    if [[ -f /root/workspaces/$token && -x /root/workspaces/$token ]] ||
+       [[ -f /root/workspaces/tools/$token && -x /root/workspaces/tools/$token ]]; then
+      continue
+    fi
+    ((missing_tools += 1))
+    ((conflicts += 1))
+    findings+=("missing-tool: $file:$line_no: $token")
+  done <<<"$matches"
 done
 
-printf 'RULES-LINT: files=%d conflicts=%d\n' "${#files[@]}" "$conflicts"
+printf 'RULES-LINT: files=%d conflicts=%d missing-tool=%d\n' "${#files[@]}" "$conflicts" "$missing_tools"
 printf '%s\n' "${findings[@]}"
+((conflicts == 0))
