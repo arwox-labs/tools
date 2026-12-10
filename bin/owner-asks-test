@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -u
+
+gate=${BASH_SOURCE[0]%/*}/owner-asks
+temp_root="$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work"
+mkdir -p -- "$temp_root" || { printf 'FAIL: no temp dir\n'; exit 2; }
+tmp=$(mktemp -d "$temp_root/owner-asks-test.XXXXXX") || { printf 'FAIL: no temp dir\n'; exit 2; }
+trap 'rm -rf -- "$tmp"' EXIT
+scratch=$tmp
+mkdir -p "$scratch/docs" || { printf 'FAIL 1\n'; exit 1; }
+registry=$scratch/docs/owner-asks.md
+
+fail() {
+    printf 'FAIL %s\n' "$1"
+    exit 1
+}
+
+run_gate() {
+    result=$(bash "$gate" check --project "$scratch" "$@")
+    result_rc=$?
+}
+
+run_gate
+[[ $result_rc == 2 && $result == 'OWNER-ASKS: open=0 done=0' ]] || fail 1
+
+printf '%s\n' \
+    '| ID | статус | доказательство |' \
+    '| --- | --- | --- |' \
+    '| OA-1 | done | command 1 |' \
+    '| OA-2 | done | command 2 |' > "$registry"
+run_gate
+[[ $result_rc == 0 && $result == 'OWNER-ASKS: open=0 done=2' ]] || fail 2
+run_gate --list
+[[ $result_rc == 0 && $result == $'OA-1\tdone\tcommand 1\nOA-2\tdone\tcommand 2\nOWNER-ASKS: open=0 done=2' ]] || fail 2
+
+printf '%s\n' \
+    '| ID | статус | доказательство |' \
+    '| --- | --- | --- |' \
+    '| OA-3 | open | |' \
+    '| OA-4 | open | pending |' > "$registry"
+run_gate
+[[ $result_rc == 1 && $result == $'OA-3\nOA-4\nOWNER-ASKS: open=2 done=0' ]] || fail 3
+
+printf '%s\n' \
+    '| ID | статус | доказательство |' \
+    '| --- | --- | --- |' \
+    '| OA-5 | dropped | Владелец: отменяю запрос. |' > "$registry"
+run_gate
+[[ $result_rc == 0 && $result == 'OWNER-ASKS: open=0 done=0' ]] || fail 4
+
+printf '%s\n' \
+    '| ID | статус | доказательство |' \
+    '| --- | --- | --- |' \
+    '| OA-6 | dropped |   |' > "$registry"
+run_gate
+[[ $result_rc == 1 && $result == $'OA-6\nOWNER-ASKS: open=1 done=0' ]] || fail 5
+
+printf 'PASS 5/5\n'

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -u
+
+usage() {
+    printf 'Usage: owner-asks check [--project DIR] [--list]\n' >&2
+    exit 2
+}
+
+[[ ${1-} == check ]] || usage
+shift
+project=
+list=0
+while (( $# )); do
+    case $1 in
+        --project)
+            (( $# >= 2 )) && [[ -n $2 ]] || usage
+            project=$2
+            shift 2
+            ;;
+        --list) list=1; shift ;;
+        *) usage ;;
+    esac
+done
+
+if [[ -z $project ]]; then
+    project=$PWD
+    candidate=$project
+    while :; do
+        if [[ -d $candidate/.git || -f $candidate/.git ]]; then
+            project=$candidate
+            break
+        fi
+        [[ $candidate == / ]] && break
+        candidate=${candidate%/*}
+        [[ -n $candidate ]] || candidate=/
+    done
+fi
+
+registry=$project/docs/owner-asks.md
+if [[ ! -f $registry ]]; then
+    printf 'OWNER-ASKS: open=0 done=0\n'
+    exit 2
+fi
+
+awk -v list="$list" '
+function trim(value) {
+    sub(/^[[:space:]]+/, "", value)
+    sub(/[[:space:]]+$/, "", value)
+    return value
+}
+{
+    line = trim($0)
+    sub(/^\|/, "", line)
+    sub(/\|$/, "", line)
+    split(line, cells, "|")
+    id = trim(cells[1])
+    status = trim(cells[2])
+    evidence = trim(cells[3])
+    if (id !~ /^OA-[0-9]+$/ || status !~ /^(open|done|dropped)$/)
+        next
+    if (list)
+        printf "%s\t%s\t%s\n", id, status, evidence
+    if (status == "open" || (status == "dropped" && evidence == "")) {
+        open++
+        print id
+    } else if (status == "done") {
+        done++
+    }
+}
+END {
+    printf "OWNER-ASKS: open=%d done=%d\n", open, done
+    exit (open > 0 ? 1 : 0)
+}
+' "$registry"
