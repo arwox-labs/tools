@@ -1,0 +1,1 @@
+RESULT atom-branch-owner-rule.md 0
