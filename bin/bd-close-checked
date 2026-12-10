@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -u
+
+id=${1-}
+if (( $# > 0 )); then shift; fi
+evidence=
+reason='Verified'
+
+while (( $# > 0 )); do
+    case $1 in
+        --evidence)
+            if (( $# < 2 )); then
+                printf '%s\n' 'REFUSED: evidence required' >&2
+                exit 2
+            fi
+            evidence=$2
+            shift 2
+            ;;
+        --reason)
+            if (( $# < 2 )); then
+                printf '%s\n' 'ERROR: --reason requires text' >&2
+                exit 2
+            fi
+            reason=$2
+            shift 2
+            ;;
+        *)
+            printf 'ERROR: unexpected argument: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z $evidence ]]; then
+    printf '%s\n' 'REFUSED: evidence required' >&2
+    exit 2
+fi
+if [[ -z $id || $id == -* ]]; then
+    printf '%s\n' 'ERROR: task id required' >&2
+    exit 2
+fi
+
+bash -c "$evidence"
+evidence_status=$?
+if (( evidence_status != 0 )); then
+    printf 'REFUSED: evidence failed (exit %s)\n' "$evidence_status" >&2
+    exit 1
+fi
+
+bd close "$id" -r "$reason | evidence: $evidence | exit 0"
+close_status=$?
+if (( close_status == 0 )); then
+    printf 'CLOSED %s evidence=%s\n' "$id" "$evidence"
+fi
+exit "$close_status"

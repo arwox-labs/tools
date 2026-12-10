@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory(prefix="todo-bd-check-test-") as temporary:
     stub.write_text('#!/bin/sh\n[ "$1" = show ] && [ "$2" = dcfg-00000 ]\n')
     stub.chmod(0o755)
     env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ.get("PATH", ""))
+    env.pop("TODO_BD_STRICT", None)
     database = root / "session.db"
     with sqlite3.connect(database) as db:
         db.execute("CREATE TABLE session_part (session_id TEXT, type TEXT, time_updated INTEGER, ordinal INTEGER, data TEXT)")
@@ -31,6 +32,16 @@ with tempfile.TemporaryDirectory(prefix="todo-bd-check-test-") as temporary:
         if result.returncode != 0 or result.stdout != expected + "\n" or result.stderr:
             failed += 1
             print(f"FAIL {session}: rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}")
+    expected = "TODO-BD: items=1 bound=0 unbound=1 missing=item-1\n"
+    for label, flags, strict_env, expected_rc in (
+        ("default", [], env, 0),
+        ("strict flag", ["--strict"], env, 1),
+        ("strict environment", [], dict(env, TODO_BD_STRICT="1"), 1),
+    ):
+        result = subprocess.run([sys.executable, sys.argv[1], "--session", "unbound", "--db", str(database), *flags], env=strict_env, capture_output=True, text=True)
+        if result.returncode != expected_rc or result.stdout != expected or result.stderr:
+            failed += 1
+            print(f"FAIL {label}: rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}")
 print(f"{failed} failed")
 sys.exit(bool(failed))
 PY
