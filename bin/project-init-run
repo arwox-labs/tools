@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -u
 
+if [[ $# == 1 && $1 == --logs ]]; then
+  printf '%s\n' '{"code":"E_LOG_CARD_REQUIRED","source":"Build CARD from the current project run'"'"'s observed command, exit status and relevant output or verified file:line evidence. Build the card using schema and save CARD outside the project in writable scratch space.","schema":"/root/.agents/skills/project-init/references/log-card.md","next":"/root/workspaces/tools/bin/project-init-log \"$CARD\""}' >&2
+  exit 2
+fi
+
 usage='usage: project-init-run [--dry-run] [--root DIR] [--state-root DIR]'
 dry_run=0
 root=.
