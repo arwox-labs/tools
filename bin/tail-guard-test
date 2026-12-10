@@ -12,10 +12,11 @@ trap 'rm -f -- "$todo_dir/$session_id.json"' EXIT
 check() {
   local name=$1 expected_rc=$2 expected_text=$3 rc output
   shift 3
-  output=$("$@" 2>&1)
+  output=$(env -u TAIL_PERMISSIVE -u TAIL_STRICT "$@" 2>&1)
   rc=$?
   if [[ $rc -eq $expected_rc && $output == *"$expected_text"* ]]; then
     passed=$((passed + 1))
+    printf 'PASS: %s\n' "$name"
   else
     failed=$((failed + 1))
     printf 'FAIL: %s (rc=%s output=%s)\n' "$name" "$rc" "$output"
@@ -23,53 +24,53 @@ check() {
 }
 
 check "open todo blocks acceptance" 1 "ANSWER-GATE: todo open task a" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"in_progress"}]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"in_progress"}]' \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
 check "completed todo allows acceptance" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
 check "ordinary answer is not blocked" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
   bash -c 'printf "Обычный ответ\\n" | "$1" -' _ "$guard"
 
 check "acceptance without session is blocked" 1 "ANSWER-GATE: no session" \
-  env -u OPENCODE_SESSION_ID -u TODO_GATE_TODOS_JSON \
+  env -u OPENCODE_SESSION_ID -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
 printf '[{"content":"file task","status":"in_progress"}]\n' > "$todo_dir/$session_id.json"
 check "state file open todo blocks acceptance" 1 "ANSWER-GATE: todo open file task" \
-  env -u TODO_GATE_TODOS_JSON OPENCODE_SESSION_ID="$session_id" \
+  env -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 OPENCODE_SESSION_ID="$session_id" \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
 printf '[{"content":"file task","status":"completed"}]\n' > "$todo_dir/$session_id.json"
 check "completed state file allows acceptance" 0 "" \
-  env -u TODO_GATE_TODOS_JSON OPENCODE_SESSION_ID="$session_id" \
+  env -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 OPENCODE_SESSION_ID="$session_id" \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
 check "Готово with open todo blocks acceptance" 1 "ANSWER-GATE: todo open task a" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
   bash -c 'printf "Готово: 3 дефекта исправлены\\n" | "$1" -' _ "$guard"
 
 check "Готово with completed todo allows acceptance" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
   bash -c 'printf "Готово: 3 дефекта исправлены\\n" | "$1" -' _ "$guard"
 
 check "Контрольная точка does not claim acceptance" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
   bash -c 'printf "Контрольная точка: обновите приложение\\n" | "$1" -' _ "$guard"
 
 check "runner metadata is rejected" 1 "ANSWER-GUARD: technical line" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "RUNNER role=builder … rc=0\\n" | "$1" -' _ "$guard"
 
 check "atom sha is rejected" 1 "ANSWER-GUARD: technical line" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "atom_sha=abc\\n" | "$1" -' _ "$guard"
 
 check "verification path is allowed" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "Обычный ответ.\\nПроверка: /path\\n" | "$1" -' _ "$guard"
 
 check "valid Дальше" 0 "" \
@@ -87,6 +88,18 @@ check "Дальше without numbered line" 1 "TAIL-BLOCK:" \
 check "Финализация with only prose" 1 "TAIL-BLOCK:" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
   bash -c 'printf "**Финализация**\n\nтекст\n" | "$1" -' _ "$guard"
+
+check "default blocks text without terminal block" 1 "TAIL-BLOCK" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  bash -c 'printf "Обычный ответ\n" | "$1" -' _ "$guard"
+
+check "permissive warns on text without terminal block" 0 "WARN" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_PERMISSIVE=1 \
+  bash -c 'printf "Обычный ответ\n" | "$1" -' _ "$guard"
+
+check "default accepts Дальше with numbered line" 0 "" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
 
 printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
 (( failed == 0 ))
