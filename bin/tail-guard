@@ -174,11 +174,11 @@ else:
       ;;
   esac
   if [[ -n $reason ]]; then
-    if [[ ${TAIL_STRICT-} == 1 ]]; then
+    if [[ ${TAIL_PERMISSIVE-} == 1 ]]; then
+      printf 'TAIL-BLOCK: WARN %s\n' "$reason" >&2
+    else
       printf 'TAIL-BLOCK: %s\n' "$reason" >&2
       [[ $previous_status -ne 0 ]] || previous_status=1
-    else
-      printf 'TAIL-BLOCK: WARN %s\n' "$reason" >&2
     fi
   fi
   exit "$previous_status"

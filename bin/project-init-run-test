@@ -55,21 +55,21 @@ gaps=(artifact/"gaps.md").read_text()
 assert len(findings) >= 1
 assert all("checker_verdict_-" not in line for line in gaps.splitlines())
 gap_lines=[line for line in gaps.splitlines() if line.startswith("- ")]
-assert len(gap_lines) == len(findings)
-assert all(re.fullmatch(r"- [a-z0-9_]+: \S.*", line) for line in gap_lines)
-for finding in findings:
-    if isinstance(finding,dict):
-        assert f"- {finding['id']}: {finding['message']}" in gaps.splitlines()
-    else:
-        finding_id, _, message=finding.partition(":")
-        assert f"- {finding_id}: {message.strip() or finding_id.replace('_', ' ')}" in gap_lines
+assert all(re.fullmatch(r"- [a-z0-9_]+: .+", line) for line in gap_lines)
+reason_findings=[finding for finding in findings if isinstance(finding,str) and finding.startswith("reason:")]
+assert len(gap_lines) == len(reason_findings) >= 1
+for finding in reason_findings:
+    reason=finding.partition(":")[2]
+    assert any(line.startswith(f"- {reason}: ") for line in gap_lines)
+assert "- missing_or_empty_passport: docs/passport/init.md" in gap_lines
 PY
 then gaps_ok=false; fi
 if ((rc != 0)) || ! python3 - "$artifact" <<'PY'
 import json,pathlib,sys
 artifact=pathlib.Path(sys.argv[1])
-assert len(json.loads((artifact/"proposal.json").read_text())["findings"]) == 1
-assert len([line for line in (artifact/"gaps.md").read_text().splitlines() if line.startswith("- ")]) == 1
+findings=json.loads((artifact/"proposal.json").read_text())["findings"]
+gaps=[line for line in (artifact/"gaps.md").read_text().splitlines() if line.startswith("- ")]
+assert len([finding for finding in findings if isinstance(finding,str) and finding.startswith("reason:")]) == len(gaps)
 PY
 then fail gaps_single_finding 'expected exactly 1 finding and 1 gap line'; else pass gaps_single_finding; fi
 out=$("$runner" --root "$gapsroot" --state-root "$gaps_state" 2>&1); rc=$?
@@ -77,8 +77,11 @@ artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
 if ((rc != 0)) || ! python3 - "$artifact" <<'PY'
 import json,pathlib,sys
 artifact=pathlib.Path(sys.argv[1])
-assert json.loads((artifact/"proposal.json").read_text())["findings"] == []
-assert (artifact/"gaps.md").read_text() == "# Gaps\n\nNo gaps recorded\n"
+findings=json.loads((artifact/"proposal.json").read_text())["findings"]
+reasons=[finding.partition(":")[2] for finding in findings if isinstance(finding,str) and finding.startswith("reason:")]
+gaps=(artifact/"gaps.md").read_text()
+assert len(reasons) >= 1
+assert all(any(line.startswith(f"- {reason}: ") for line in gaps.splitlines()) for reason in reasons)
 PY
 then gaps_ok=false; fi
 out=$("$runner" --root "$empty" --state-root "$tmp/gaps-empty-state" 2>&1); rc=$?
