@@ -1,0 +1,86 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.174.0
+--------
+workdir: /root/workspaces/tools/docs/codex-audit/20261210
+model: gpt-6.2-astra
+provider: openai
+approval: never
+sandbox: read-only
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a25fe0-4f16-7493-91ca-eaae9be519af
+--------
+user
+SANDBOX: read-only. You cannot write files. Print the entire report to stdout; it is captured as the artifact. Do not attempt to create files.
+# ATOM H — verify the Clearfy nonce defect on the live server
+
+## Roadmap
+- [ ] Quote the two live plugin lines that build and check the nonce
+- [ ] Prove the mismatch with a wp eval nonce test
+- [ ] State the fix and whether an update exists
+
+## Goal
+Independently confirm or refute: Clearfy 2.4.3 creates the Clear Cache nonce for `wclearfy_cache_delete` but verifies `wclearfy_cache_delete_action`, so every Clear Cache click ends in «Ссылка, по которой вы перешли, устарела».
+
+## Allowed files
+Read-only role: write nothing. Print the report to stdout.
+
+## Access
+`/root/workspaces/projects/clients/planeta-autostekla/scripts/beget-ssh '<cmd>'`; root `/home/a/autostsp/planeta-autostekla.ru/public_html`.
+
+## Contract
+1. `grep -rn 'wclearfy_cache_delete' <root>/wp-content/plugins/clearfy/ | head -20` — quote every hit with file:line.
+2. Confirm the installed plugin path: `wp plugin get clearfy --field=version --allow-root --path=<root>` and `wp plugin list --name=clearfy --fields=name,status,version,update,update_version --allow-root --path=<root>`.
+3. Prove the mismatch on the live tree:
+   `wp eval '$n=wp_create_nonce("wclearfy_cache_delete"); var_dump(wp_verify_nonce($n,"wclearfy_cache_delete"), wp_verify_nonce($n,"wclearfy_cache_delete_action"));' --allow-root --path=<root>`
+   Expected under the hypothesis: `int(1) bool(false)`.
+4. Check whether a plugin update exists (`wp plugin update --dry-run clearfy --allow-root --path=<root>`); report the offered version if any, and whether the newer build still contains the same pair of strings — only if the newer source is available locally, otherwise state it is unknown.
+5. Verdict: defect confirmed / not confirmed, with the quoted lines. Then one fix recommendation: update the plugin, or patch the handler to verify the same action the button signs, or both. Name the file and the exact line to change.
+
+## Checks
+1. Report quotes the line with `wp_create_nonce(` and the line with `check_admin_referer(`.
+2. Report contains the literal `wp eval` output.
+3. Report names one fix with file:line.
+
+## Prohibitions
+No file change, no plugin update, no cache flush, no DB write, no git, max 6 SSH connections.
+
+## Fail condition
+No quoted live lines, or no wp eval output, or a verdict without a fix.
+
+Открытые атомы Beads: /root/workspaces/tools/docs/codex-audit/20261210/bd-open.json (снимок, только чтение)
+
+Назначение: Независимо проверь результат по каждому критерию приёмки атома.
+Вход: Атом, итоговые изменения и фактические результаты проверок.
+Выход: Отчёт по критериям со свежими доказательствами, вердиктом PASS, FAIL или BLOCKED и последней строкой `PASSPORT: PASS` или `PASSPORT: FAIL: причина` — её копирует в паспорт лид.
+Границы: Не проверяй свою реализацию, не правь код, не коммить; сам файл паспорта не создаёшь (sandbox read-only), пишешь строку вердикта в свой артефакт.
+
+Книговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.
+
+Навыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.
+
+Файлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.
+codex
+Проверю установленную версию, исходник Clearfy и сведения об обновлении через указанный SSH-скрипт. В отчёте отмечу, какие критерии подтверждены на сервере.
+codex
+**ATOM H — BLOCKED.** Дефект Clearfy на `planeta-autostekla.ru` не подтверждён и не опровергнут. Локальная оболочка вернула код `126` при запуске указанного SSH-скрипта. Установлено 0 SSH-соединений.
+
+```text
+/bin/bash: line 4: /root/workspaces/projects/clients/planeta-autostekla/scripts/beget-ssh: Permission denied
+```
+
+| Критерий | Результат |
+|---|---|
+| Строки с `wp_create_nonce(` и `check_admin_referer(` | Исходник с сервера не получен. Цитат и подтверждённых `файл:строка` нет. |
+| Вывод `wp eval` | Команда не выполнялась. Фактического вывода нет. |
+| Исправление с указанием строки | Если исходник подтвердит гипотезу, в обработчике Clear Cache следует заменить аргумент `check_admin_referer()` с `wclearfy_cache_delete_action` на `wclearfy_cache_delete`. Файл и номер строки неизвестны. |
+| Версия и обновление | Установленная версия `2.4.3` не проверена. Доступность обновления и наличие исправления в новой сборке неизвестны. |
+
+**Дальнейшие шаги**
+
+- Повторить проверку из среды с разрешённым запуском `beget-ssh`. До получения фактических результатов атом остаётся открытым.
+
+PASSPORT: FAIL: запуск beget-ssh запрещён, цитаты из установленного плагина и вывод wp eval не получены.
+tokens used
+18,422
