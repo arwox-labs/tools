@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -eu
+
+tool="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/skills-lint"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir "$scratch/example"
+skill="$scratch/example/SKILL.md"
+passed=0
+failed=0
+
+assert_status() {
+    local expected=$1 label=$2 input=$3 actual=0
+    "$tool" "$input" > /dev/null || actual=$?
+    if [[ $actual -eq $expected ]]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        printf 'FAIL: %s expected=%s actual=%s\n' "$label" "$expected" "$actual"
+    fi
+}
+
+write_skill() {
+    printf '%s\n' '---' "name: $1" "$2" '---' "$3" > "$skill"
+}
+
+description='description: A sufficiently detailed skill description.'
+write_skill example "$description" 'Useful body.'
+assert_status 0 valid "$skill"
+write_skill example '' 'Useful body.'
+assert_status 1 missing-description "$skill"
+write_skill example 'description: Short.' 'Useful body.'
+assert_status 1 short-description "$skill"
+write_skill different "$description" 'Useful body.'
+assert_status 1 name-mismatch "$skill"
+write_skill example "$description" 'TODO: finish this body.'
+assert_status 1 unfinished-body "$skill"
+assert_status 2 missing-file "$scratch/missing/SKILL.md"
+
+printf 'skills-lint-test: %s passed, %s failed\n' "$passed" "$failed"
+[[ $failed -eq 0 ]]

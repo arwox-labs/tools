@@ -4,7 +4,12 @@ set -u
 gate=/root/workspaces/tools/bin/delegation-gate
 session_id=${OPENCODE_SESSION_ID:-}
 passed=0
-total=6
+total=11
+
+temp_repo=$(mktemp -d) || exit 1
+trap 'rm -rf "$temp_repo"' EXIT
+cd "$temp_repo" || exit 1
+git init -q || exit 1
 
 check() {
   if [ "$1" -eq 0 ]; then
@@ -39,6 +44,41 @@ check "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 output=$(DELEGATION_GATE_AUDIT=/bin/false OPENCODE_SESSION_ID="$session_id" "$gate" --warn-only 2>&1)
 rc=$?
 check "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+
+printf '#!/usr/bin/env bash\nexit 2\n' > "$temp_repo/audit-stub"
+chmod +x "$temp_repo/audit-stub"
+message_file=$(git rev-parse --git-path COMMIT_EDITMSG) || exit 1
+printf 'Test commit\n\nDELEGATION-EXEMPT: approved exception\n' > "$message_file"
+output=$(DELEGATION_GATE_AUDIT="$temp_repo/audit-stub" OPENCODE_SESSION_ID=gate-test "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 0 ] && [ "$output" = 'GATE: exempt delegation' ] && echo 0 || echo 1)"
+
+printf 'Test commit with DELEGATION-EXEMPT: embedded prose\n\nDELEGATION-EXEMPT: \n' > "$message_file"
+output=$(DELEGATION_GATE_AUDIT="$temp_repo/audit-stub" OPENCODE_SESSION_ID=gate-test "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 1 ] && [ "$output" = 'GATE: block delegation audit failed' ] && echo 0 || echo 1)"
+
+cat > "$temp_repo/audit-stub" <<'STUB'
+#!/usr/bin/env bash
+if [ "${3:-}" = --json ]; then
+  printf '{"verdict":"FAIL","write_repo":%s,"codex":%s,"shell_budgeted":124}\n' "$STUB_WRITE_REPO" "$STUB_CODEX"
+else
+  printf 'verdict=FAIL write_repo=%s codex=%s shell_budgeted=124\n' "$STUB_WRITE_REPO" "$STUB_CODEX"
+fi
+exit 2
+STUB
+
+output=$(STUB_WRITE_REPO=0 STUB_CODEX=26 DELEGATION_GATE_AUDIT="$temp_repo/audit-stub" OPENCODE_SESSION_ID=gate-test "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass over-budget (shell_budgeted=124 codex=26): delegate next atom'* ]] && echo 0 || echo 1)"
+
+output=$(STUB_WRITE_REPO=2 STUB_CODEX=26 DELEGATION_GATE_AUDIT="$temp_repo/audit-stub" OPENCODE_SESSION_ID=gate-test "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 1 ] && [[ "$output" == *'GATE: block delegation audit failed'* ]] && echo 0 || echo 1)"
+
+output=$(STUB_WRITE_REPO=0 STUB_CODEX=0 DELEGATION_GATE_AUDIT="$temp_repo/audit-stub" OPENCODE_SESSION_ID=gate-test "$gate" 2>&1)
+rc=$?
+check "$([ "$rc" -eq 1 ] && [[ "$output" == *'GATE: block delegation audit failed'* ]] && echo 0 || echo 1)"
 
 echo "delegation-gate-test: $passed/$total ok"
 [ "$passed" -eq "$total" ]

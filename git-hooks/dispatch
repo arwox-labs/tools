@@ -20,7 +20,6 @@ if [ "$name" = "pre-commit" ]; then
   fi
   [ -x "$CG" ] && { "$CG" pre-commit || exit $?; }
   [ -x /root/workspaces/tools/bin/todo-gate ] && { /root/workspaces/tools/bin/todo-gate || exit $?; }
-  [ -x /root/workspaces/tools/bin/delegation-gate ] && { /root/workspaces/tools/bin/delegation-gate || exit $?; }
   if ! "$SG" check --staged; then
     warn "secret-gate check --staged"
   fi

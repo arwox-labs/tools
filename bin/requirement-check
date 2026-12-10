@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+""":"
+exec python3 "$0" "$@"
+":"""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check request markers against completed session todos.")
+    parser.add_argument("--request", required=True)
+    parser.add_argument("--session", required=True)
+    parser.add_argument("--db", default="/root/.local/share/opencode/opencode.db")
+    args = parser.parse_args()
+    try:
+        markers = set(re.findall(r"\[R[0-9]+\]", Path(args.request).read_text(encoding="utf-8")))
+        states = {}
+        uri = Path(args.db).resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True)
+        try:
+            rows = connection.execute(
+                "SELECT data FROM session_part WHERE session_id = ? "
+                "ORDER BY time_created, time_updated, message_id, ordinal",
+                (args.session,),
+            )
+            for (raw,) in rows:
+                part = json.loads(raw)
+                if part.get("tool") != "todowrite" and part.get("type") != "todowrite":
+                    continue
+                state = part.get("state", {})
+                for container in (state.get("input"), part.get("input"), state.get("output")):
+                    if not isinstance(container, dict):
+                        continue
+                    for todo in container.get("todos", []):
+                        if isinstance(todo, dict) and isinstance(todo.get("content"), str):
+                            states[todo["content"]] = todo.get("status")
+        finally:
+            connection.close()
+        covered = set()
+        for content, status in states.items():
+            if status == "completed":
+                covered.update(markers.intersection(re.findall(r"\[R[0-9]+\]", content)))
+        missing = sorted(markers - covered, key=lambda marker: (int(marker[2:-1]), marker))
+        missing_text = ",".join(marker[1:-1] for marker in missing) or "none"
+        print(f"REQUIREMENT-CHECK: markers={len(markers)} covered={len(covered)} missing={missing_text}")
+        return 1 if missing else 0
+    except (OSError, UnicodeError, sqlite3.Error, ValueError, TypeError, AttributeError) as error:
+        print(f"requirement-check: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
