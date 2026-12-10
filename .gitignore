@@ -58,3 +58,7 @@ docs/codex-audit/**/bd-open.json
 docs/codex-audit/**/smoke/
 
 docs/codex-audit/*/out-*/
+
+# agent run leftovers (atom gitignore-prev)
+*.prev
+*.transcript.jsonl.prev
