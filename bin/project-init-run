@@ -122,13 +122,19 @@ if [[ -L $candidate ]] || ! path_within "$resolved_candidate" "$state_root" || [
 fi
 artifacts=$candidate
 
-python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" "$runner_dir/_project_init.py" <<'PY'
+python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" "$runner_dir/_project_init.py" "$status_json" <<'PY'
 import datetime, hashlib, json, os, pathlib, stat, subprocess, sys
 __file__ = sys.argv[9]
 sys.path.insert(0, os.path.dirname(__file__))
 from _project_init import LIMITS
 
 root, root_id, out, prefix, verdict, cls, diagnosis, dry = sys.argv[1:9]
+status = json.loads(sys.argv[10])
+if "reasons" not in status:
+    raise SystemExit("checker status JSON missing reasons; fields: " + ", ".join(sorted(status)))
+reasons = status["reasons"]
+if not isinstance(reasons, list) or not all(isinstance(reason, str) for reason in reasons):
+    raise SystemExit("checker status JSON reasons is not a string array")
 rootp, outp = pathlib.Path(root), pathlib.Path(out)
 prefix_path = prefix.rstrip(os.sep)
 def safe_write(name, data):
@@ -210,6 +216,7 @@ else:
     inputs["content_sha256"]=content_hashes
 inputs["content_budget_exceeded"]=content_budget_exceeded
 findings=[]
+findings.extend(f"reason:{reason}" for reason in reasons)
 reused=None
 base=rootp.parent
 # Proposals are considered only from this root's artifact directory.
@@ -258,12 +265,14 @@ if dry == "0" and diagnosis == "-":
     else:
         safe_write("architecture.md","# Architecture\n\n## Top-level entries\n\n"+"\n".join(f"- `{e['path']}` ({e['type']}, {e['size']} bytes)" for e in entries)+"\n")
         gap_lines=[]
-        for finding in findings:
-            if isinstance(finding,dict):
-                gap_lines.append(f"- {finding['id']}: {finding['message']}")
-            else:
-                finding_id, _, message=finding.partition(":")
-                gap_lines.append(f"- {finding_id}: {message.strip() or finding_id.replace('_', ' ')}")
+        for reason in reasons:
+            if reason == "missing_or_empty_passport": path="docs/passport/init.md"
+            elif reason == "missing_agents_md": path="AGENTS.md"
+            elif reason == "missing_listed_file":
+                path=reason.partition(":")[2].strip() or "."
+            elif reason == "missing_init_json" or "init" in reason: path=".agent/init.json"
+            else: path="."
+            gap_lines.append(f"- {reason.partition(':')[0]}: {path}")
         safe_write("gaps.md","# Gaps\n\n"+("\n".join(gap_lines) if gap_lines else "No gaps recorded")+"\n")
         (outp/"files").mkdir()
 PY
