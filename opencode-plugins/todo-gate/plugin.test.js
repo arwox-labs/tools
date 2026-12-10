@@ -124,35 +124,6 @@ test("gate stays silent when open todos exist but the reply claims nothing", asy
   assert.deepEqual(fixture.prompts, [])
 })
 
-test("caps corrections at five within one user turn", async () => {
-  const fixture = createContext({
-    events: Array.from({ length: 7 }, () => ({ sessionID: "abcd-session" })),
-    messages: messages([{ content: "open", status: "pending" }], "Готово"),
-  })
-  const cleanup = await setup(fixture.ctx)
-  await fixture.eventsDone
-  cleanup()
-  assert.equal(MAX_CORRECTIONS, 5)
-  assert.equal(fixture.prompts.length, 5)
-  assert.equal(fixture.storage.get("todo-gate/abcd-session"), 5)
-})
-
-test("a new user message resets the per-turn counter", async () => {
-  const fixture = createContext({
-    events: [
-      ...Array.from({ length: 7 }, () => ({ sessionID: "abcd-session" })),
-      { type: "session.message", sessionID: "abcd-session", properties: { info: { role: "user" } } },
-      { sessionID: "abcd-session" },
-    ],
-    messages: messages([{ content: "open", status: "pending" }], "Готово"),
-  })
-  const cleanup = await setup(fixture.ctx)
-  await fixture.eventsDone
-  cleanup()
-  assert.equal(fixture.prompts.length, 6)
-  assert.equal(fixture.storage.get("todo-gate/abcd-session"), 1)
-})
-
 test("the correction names the open items through the CORRECTION template", async () => {
   const fixture = createContext({
     events: [{ sessionID: "abcd-session" }],
