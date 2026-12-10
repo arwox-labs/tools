@@ -56,3 +56,5 @@ docs/codex-audit/**/*.transcript.jsonl
 # снимок Beads и смоук-каталог, генерируются codex-role
 docs/codex-audit/**/bd-open.json
 docs/codex-audit/**/smoke/
+
+docs/codex-audit/*/out-*/
