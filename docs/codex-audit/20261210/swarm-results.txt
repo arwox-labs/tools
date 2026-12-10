@@ -1,1 +1,0 @@
-RESULT atom-graph-first-rule.md 0
