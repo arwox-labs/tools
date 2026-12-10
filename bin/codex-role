@@ -28,8 +28,8 @@ role_spec() {
         designer)   echo "gpt-6.2-astra high read-only 4" ;;
         explorer)   echo "gpt-6-luna low read-only 5" ;;
         analyst)    echo "gpt-6.2-astra high read-only 6" ;;
-        builder)    echo "gpt-6-luna medium workspace-write 7" ;;
-        tester)     echo "gpt-6-luna medium workspace-write 8" ;;
+        builder)    echo "gpt-6.1-sol medium workspace-write 7" ;;
+        tester)     echo "gpt-6.1-sol medium workspace-write 8" ;;
         verifier)   echo "gpt-6.2-astra medium read-only 9" ;;
         reviewer)   echo "gpt-6.2-astra high read-only 10" ;;
         integrator) echo "gpt-6-luna medium workspace-write 11" ;;
