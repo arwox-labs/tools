@@ -95,10 +95,12 @@ def agents_max_lines(init_data):
 
 def index_missing_rules(root, agents_text):
     import re
-    match = re.search(r"(?m)^Полный контракт:\s*(\S.*?)\s*$", agents_text)
+    match = re.search(r"(?m)^Полный контракт:\s*(.*?)\s*$", agents_text)
     if not match:
         return False
-    contract = pathlib.Path(match.group(1))
+    value = match.group(1)
+    contract_path = value.split(maxsplit=1)[0].strip("`")
+    contract = pathlib.Path(contract_path.rstrip(".,;"))
     if not contract.is_absolute():
         contract = root / contract
     try:
@@ -255,9 +257,12 @@ if lines > limit:
     raise SystemExit(1)
 agents_text = agents.read_text(encoding="utf-8")
 import re
-match = re.search(r"(?m)^Полный контракт:\s*(\S.*?)\s*$", agents_text)
+match = re.search(r"(?m)^Полный контракт:\s*(.*?)\s*$", agents_text)
 if match:
-    contract = pathlib.Path(match.group(1))
+    value = match.group(1)
+    quoted = re.search(r"`([^`]+)`", value)
+    contract_path = quoted.group(1) if quoted else re.split(r"[\s(`]", value, maxsplit=1)[0]
+    contract = pathlib.Path(contract_path.rstrip(".,;"))
     if not contract.is_absolute():
         contract = root / contract
     try:
