@@ -756,12 +756,12 @@ $f"; done
     ;;
   purge)
     [[ -f $BK/ledger.tsv ]] || refuse 'нет ledger.tsv'
-    n1=$(find "$BK" -maxdepth 1 -type f \( -name '*.bundle' -o -name '*.bundle.diff' \) -mtime +14 | wc -l)
-    n2=0; [[ -d $BK/files ]] && n2=$(find "$BK/files" -type f -mtime +14 | wc -l)
+    n1=$(find "$BK" -maxdepth 1 -type f \( -name '*.bundle' -o -name '*.bundle.diff' \) -mtime +5 | wc -l)
+    n2=0; [[ -d $BK/files ]] && n2=$(find "$BK/files" -type f -mtime +5 | wc -l)
     n=$((n1+n2))
-    find "$BK" -maxdepth 1 -type f \( -name '*.bundle' -o -name '*.bundle.diff' \) -mtime +14 -delete
+    find "$BK" -maxdepth 1 -type f \( -name '*.bundle' -o -name '*.bundle.diff' \) -mtime +5 -delete
     if [[ -d $BK/files ]]; then
-      find "$BK/files" -type f -mtime +14 -delete
+      find "$BK/files" -type f -mtime +5 -delete
       find "$BK/files" -mindepth 1 -type d -empty -delete
     fi
     log purge "$n" - - - - purged
