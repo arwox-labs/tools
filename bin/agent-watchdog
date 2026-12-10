@@ -1,9 +1,10 @@
 #!/bin/bash
 
 usage() {
-    printf '%s\n' 'Usage: agent-watchdog [--ps-file PATH] [--max-age SEC] [--kill] [--help]' \
+    printf '%s\n' 'Usage: agent-watchdog [--ps-file PATH] [--max-age SEC] [--io-sample SEC] [--kill] [--help]' \
         'Report agent processes and locks older than SEC (default: 3600).' \
-        '--kill sends SIGTERM to reported processes; locks are only reported.'
+        '--io-sample sets the IO sampling pause (default: 3 seconds).' \
+        '--kill requires explicit --max-age and sends SIGTERM only to idle overage processes; locks are only reported.'
 }
 
 fail() {
@@ -12,6 +13,8 @@ fail() {
 }
 
 max_age=3600
+explicit_max_age=0
+io_sample=3
 ps_file=
 use_file=0
 do_kill=0
@@ -27,6 +30,13 @@ while (( $# )); do
             (( $# >= 2 )) || fail '--max-age requires seconds'
             [[ $2 =~ ^[0-9]+$ && ${#2} -le 18 ]] || fail 'invalid --max-age'
             max_age=$((10#$2))
+            explicit_max_age=1
+            shift 2
+            ;;
+        --io-sample)
+            (( $# >= 2 )) || fail '--io-sample requires seconds'
+            [[ $2 =~ ^[0-9]+$ && ${#2} -le 18 ]] || fail 'invalid --io-sample'
+            io_sample=$((10#$2))
             shift 2
             ;;
         --kill) do_kill=1; shift ;;
@@ -34,6 +44,22 @@ while (( $# )); do
         *) fail "unknown argument: $1" ;;
     esac
 done
+
+if (( do_kill && ! explicit_max_age )); then
+    printf '%s\n' 'REFUSE: --kill requires explicit --max-age' >&2
+    exit 2
+fi
+
+read_write_bytes() {
+    local key value rest
+    while read -r key value rest; do
+        if [[ $key == write_bytes: && $value =~ ^[0-9]+$ && ${#value} -le 18 ]]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    done
+    return 1
+}
 
 if (( use_file )); then
     [[ -f $ps_file && -r $ps_file ]] || fail 'cannot read --ps-file'
@@ -55,8 +81,24 @@ while IFS= read -r row; do
     [[ ${#pid_text} -le 10 && ${#age_text} -le 18 ]] || fail 'invalid process numbers'
     pid=$((10#$pid_text))
     age=$((10#$age_text))
-    (( pid > 1 && pid != $$ && age > max_age )) || continue
+    (( pid > 1 && pid != $$ )) || continue
     [[ $args == *'codex exec'* || $args == *'.runner-'* || $args == *'codex-role'* ]] || continue
+    delta=unknown
+    before=$( { read_write_bytes < "/proc/$pid/io"; } 2>/dev/null) || before=
+    sleep "$io_sample" || fail 'IO sampling pause failed'
+    after=$( { read_write_bytes < "/proc/$pid/io"; } 2>/dev/null) || after=
+    if [[ -n $before && -n $after ]] && (( 10#$after >= 10#$before )); then
+        delta=$((10#$after - 10#$before))
+    fi
+    printf 'IO pid=%s delta=%s\n' "$pid" "$delta"
+    if (( do_kill )); then
+        if (( age < max_age )) || [[ $delta != 0 ]]; then
+            printf 'KEPT pid=%s io-active\n' "$pid"
+            continue
+        fi
+    else
+        (( age > max_age )) || continue
+    fi
     printf 'OVERAGE pid=%s age=%s cmd=%s\n' "$pid" "$age" "${args:0:60}"
     if (( do_kill )); then
         if kill -TERM -- "$pid"; then
