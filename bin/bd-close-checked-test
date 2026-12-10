@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -u
+
+tool_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$scratch"' EXIT
+export BD_CHECKED_CALLS="$scratch/calls"
+export PATH="$scratch:$PATH"
+
+cat > "$scratch/bd" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$BD_CHECKED_CALLS"
+STUB
+chmod +x "$scratch/bd"
+
+failed=0
+check() {
+    local name=$1
+    shift
+    if "$@"; then
+        printf 'PASS %s\n' "$name"
+    else
+        printf 'FAIL %s\n' "$name"
+        failed=$((failed + 1))
+    fi
+}
+
+bash "$tool_dir/bd-close-checked" test-id > "$scratch/output" 2>&1
+status=$?
+check 'missing evidence exits 2' test "$status" -eq 2
+check 'missing evidence refuses' grep -Fxq 'REFUSED: evidence required' "$scratch/output"
+check 'missing evidence never calls bd' test ! -e "$BD_CHECKED_CALLS"
+
+bash "$tool_dir/bd-close-checked" test-id --evidence false > "$scratch/output" 2>&1
+status=$?
+check 'failed evidence exits 1' test "$status" -eq 1
+check 'failed evidence refuses' grep -Fxq 'REFUSED: evidence failed (exit 1)' "$scratch/output"
+check 'failed evidence never calls bd' test ! -e "$BD_CHECKED_CALLS"
+
+bash "$tool_dir/bd-close-checked" test-id --evidence true --reason 'Test verified' > "$scratch/output" 2>&1
+status=$?
+check 'passing evidence exits 0' test "$status" -eq 0
+printf '%s\n' close test-id -r 'Test verified | evidence: true | exit 0' > "$scratch/expected"
+check 'passing evidence closes exactly once with evidence' cmp -s "$scratch/expected" "$BD_CHECKED_CALLS"
+check 'passing evidence reports close' grep -Fxq 'CLOSED test-id evidence=true' "$scratch/output"
+
+printf '%s failed\n' "$failed"
+(( failed == 0 ))

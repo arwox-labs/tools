@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Report todo-to-Beads coverage without enforcing a gate."""
+"""Report todo-to-Beads coverage; opt in to enforcement with --strict or TODO_BD_STRICT=1."""
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -42,6 +43,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", required=True)
     parser.add_argument("--db", default="/root/.local/share/opencode/opencode.db")
+    parser.add_argument("--strict", action="store_true", default=os.environ.get("TODO_BD_STRICT") == "1",
+                        help="exit 1 for unbound items (also enabled by TODO_BD_STRICT=1)")
     args = parser.parse_args()
     if not args.session.strip():
         parser.error("--session must not be empty")
@@ -78,7 +81,7 @@ def main():
             item_id = item.get("id", index) if isinstance(item, dict) else index
             missing.append(re.sub(r"[\s,=]+", "_", str(item_id)))
     print(f"TODO-BD: items={len(todos)} bound={bound} unbound={len(missing)} missing={','.join(missing)}")
-    return 0
+    return 1 if args.strict and missing else 0
 
 
 if __name__ == "__main__":
