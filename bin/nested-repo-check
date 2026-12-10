@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+root=/root/workspaces/projects
+json=0
+allowlist=(.agent-work .codex-kit)
+extra_allow=()
+
+usage() { printf 'Usage: %s [--root PATH] [--json] [--allow PATH]...\n' "${0##*/}" >&2; }
+while (($#)); do
+  case $1 in
+    --root) (($# >= 2)) || { usage; exit 2; }; root=$2; shift 2 ;;
+    --json) json=1; shift ;;
+    --allow) (($# >= 2)) || { usage; exit 2; }; extra_allow+=("$2"); shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+[[ -d $root ]] || { printf 'nested-repo-check: root is not a directory: %s\n' "$root" >&2; exit 2; }
+root=$(cd -- "$root" && pwd -P) || exit 2
+git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1 || {
+  printf 'nested-repo-check: root is not a Git repository: %s\n' "$root" >&2; exit 2;
+}
+
+is_allowed() {
+  local rel=$1 entry
+  for entry in "${allowlist[@]}" "${extra_allow[@]}"; do
+    [[ $rel == "$entry" || $rel == "$entry"/* ]] && return 0
+  done
+  return 1
+}
+
+nested=0; unignored=0; allowlisted=0
+violations=()
+while IFS= read -r -d '' git_entry; do
+  [[ $git_entry == "$root/.git" ]] && continue
+  rel=${git_entry#"$root"/}
+  rel=${rel%/.git}
+  ((nested+=1))
+  if is_allowed "$rel"; then
+    ((allowlisted+=1))
+    continue
+  fi
+  err=$(git -C "$root" check-ignore -q -- "$rel" 2>&1)
+  rc=$?
+  if ((rc == 0)); then
+    continue
+  elif ((rc == 1)); then
+    ((unignored+=1)); violations+=("$rel")
+  else
+    printf '%s\n' "$err" >&2
+    exit 2
+  fi
+done < <(find "$root" -maxdepth 3 -name .git -print0 2>&1)
+
+if ((json)); then
+  python3 -c 'import json,sys; print(json.dumps({"nested":int(sys.argv[1]),"unignored":int(sys.argv[2]),"allowlisted":int(sys.argv[3]),"violations":sys.argv[4:]}, ensure_ascii=False))' \
+    "$nested" "$unignored" "$allowlisted" "${violations[@]}"
+else
+  for path in "${violations[@]}"; do printf 'NESTED: %s\n' "$path"; done
+  printf 'RESULT: nested=%d unignored=%d allowlisted=%d\n' "$nested" "$unignored" "$allowlisted"
+fi
+((unignored == 0))

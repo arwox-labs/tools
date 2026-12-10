@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=/root/workspaces/projects
+while (($#)); do
+  case $1 in
+    --root) (($# >= 2)) || { printf 'Usage: %s [--root PATH]\n' "${0##*/}" >&2; exit 2; }; root=$2; shift 2 ;;
+    *) printf 'Usage: %s [--root PATH]\n' "${0##*/}" >&2; exit 2 ;;
+  esac
+done
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+repo=$tmp/parent
+mkdir -p "$repo/a/.git" "$repo/b/.git"
+git -C "$repo" init -q
+printf 'a/\n' > "$repo/.gitignore"
+mkdir -p "$repo/.git"
+
+checker=$(cd -- "$(dirname -- "$0")" && pwd -P)/nested-repo-check
+set +e
+output=$("$checker" --root "$repo" 2>&1)
+status=$?
+set -e
+[[ $status == 1 ]] || { printf 'expected exit 1, got %s:\n%s\n' "$status" "$output" >&2; exit 1; }
+[[ $(printf '%s\n' "$output" | grep -c '^NESTED: ') == 1 ]] || { printf 'expected exactly 1 violation:\n%s\n' "$output" >&2; exit 1; }
+[[ $(printf '%s\n' "$output" | grep '^NESTED: ') == 'NESTED: b' ]] || { printf 'unexpected violation:\n%s\n' "$output" >&2; exit 1; }
+[[ $(printf '%s\n' "$output" | tail -n 1) == 'RESULT: nested=2 unignored=1 allowlisted=0' ]] || { printf 'unexpected result line:\n%s\n' "$output" >&2; exit 1; }
+"$checker" --root "$repo" --allow b >/dev/null
+printf 'nested-repo-check-test: PASS\n'
