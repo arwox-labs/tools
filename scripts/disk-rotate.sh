@@ -26,6 +26,7 @@ DR_TEST_ONLY=${DR_TEST_ONLY:-}
 # DR_USED_KB_BEFORE / DR_USED_KB_AFTER: тест-подмены занятого места (КБ), как DR_USAGE_PCT
 DR_TEST_IRREPLACEABLE_DIR=${DR_TEST_IRREPLACEABLE_DIR:-}
 DR_TEST_REPLACEABLE_DIR=${DR_TEST_REPLACEABLE_DIR:-}
+DR_TEST_CACHEDIR_ROOT=${DR_TEST_CACHEDIR_ROOT:-}
 DR_JOURNAL_COPY=${DR_JOURNAL_COPY:-/root/workspaces/system/tools/scripts/data/disk-rotate-deletions.tsv}
 # /tmp: верхний уровень чистит cleanup_tmp (spec dcfg-oglfz); возраст и лимит за прогон.
 DR_TMP_ROOT=${DR_TMP_ROOT:-/tmp}
@@ -372,6 +373,41 @@ journal_row() { # class action path size snapshot restore reason -> 10-коло�
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$(date -Iseconds)" "$RUN_ID" "$JOURNAL_MODE" "$@" >>"$DR_JOURNAL"
+}
+
+scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+  local root path first count=0 matches=""
+  local roots=()
+  if [ -n "$DR_TEST_CACHEDIR_ROOT" ]; then
+    roots=("$DR_TEST_CACHEDIR_ROOT")
+  else
+    roots=("${TOP5_DIRS[@]}")
+  fi
+  for root in "${roots[@]}"; do
+    [ -d "$root" ] || continue
+    while IFS= read -r -d '' path; do
+      count=$((count + 1))
+      if [ "$(basename "$path")" = __pycache__ ]; then
+        matches+="$path"$'\n'
+      elif [ -f "$path/CACHEDIR.TAG" ]; then
+        IFS= read -r first <"$path/CACHEDIR.TAG" || first=""
+        if [ "$first" = 'Signature: 8a477f597d28d172789f06886806bc55' ]; then
+          matches+="$path"$'\n'
+        fi
+      fi
+      [ "$count" -lt 20000 ] || break
+    done < <(find -P "$root" -maxdepth 4 -type d -print0 2>/dev/null)
+    [ "$count" -lt 20000 ] || break
+  done
+  printf 'CACHEDIR-SCOUT\n'
+  if [ -n "$matches" ]; then
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      printf '%s\n' "$path"
+      journal_row cachedir-scout found "$path" - - - discovery-only
+    done <<<"${matches%$'\n'}"
+  fi
+  send_alert "CACHEDIR-SCOUT${matches:+$'\n'}${matches%$'\n'}" || true
 }
 
 # Верхний уровень /tmp: удаляет старые записи каждый прогон (spec dcfg-oglfz).
@@ -1475,6 +1511,7 @@ zones_check() { # end of run/dry-run; журналирует зону claude и 
 
 if [ "$MODE" = run ] || [ "$MODE" = dry-run ]; then
   zones_check
+  scout_cachedir
 fi
 
 # Состояние exhausted: классы отработали, а занятость после уборки выше 88% (код 3).
