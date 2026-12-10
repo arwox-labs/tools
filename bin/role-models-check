@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Reject concrete GPT models in role rows, including Markdown tables.
+files=(/root/.config/opencode/ROLE-MODELS.md /root/workspaces/projects/docs/DELEGATION-CANON.md)
+for file in "${files[@]}"; do
+    [[ -f "$file" ]] || { printf 'ROLE-MODELS: files=2 drift=0\n'; exit 2; }
+done
+roles='builder|tester|integrator|analyst|verifier|reviewer|guard|plan|critic|designer|explorer|reporter|log-auditor'
+matches=$(grep -nE '^[[:space:]]*(\|[[:space:]]*)?`?('"$roles"')`?[[:space:]]+(\|[[:space:]]*)?`?gpt-' "${files[@]}")
+rc=$?
+(( rc <= 1 )) || exit 2
+count=0
+if [[ -n "$matches" ]]; then
+    while IFS= read -r line; do ((count+=1)); done <<< "$matches"
+fi
+printf 'ROLE-MODELS: files=2 drift=%s\n' "$count"
+if (( count > 0 )); then
+    printf '%s\n' "$matches" | cut -d: -f1,2
+    exit 1
+fi
+exit 0
