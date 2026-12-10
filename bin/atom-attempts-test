@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+exec python3 - "$(dirname -- "${BASH_SOURCE[0]}")/atom-attempts" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+tool = sys.argv[1]
+passed = 0
+failed = 0
+
+with tempfile.TemporaryDirectory(prefix="atom-attempts-test-") as state:
+    environment = dict(os.environ, ATOM_ATTEMPTS_DIR=state)
+
+    def run(*arguments):
+        return subprocess.run(["bash", tool, *arguments], env=environment, text=True, capture_output=True, timeout=10)
+
+    def check(condition, name):
+        global passed, failed
+        if condition:
+            passed += 1
+        else:
+            failed += 1
+            print(f"FAIL: {name}")
+
+    first = run("record", "--op", "site-health-scan", "--result", "fail", "--note", "atom-original: failed")
+    second = run("record", "--op", "site-health-scan", "--result", "fail", "--note", "atom-renamed: failed")
+    blocked = run("check", "--op", "site-health-scan")
+    key = hashlib.sha1(b"site-health-scan").hexdigest()[:12]
+    path = Path(state) / f"{key}.json"
+    data = json.loads(path.read_text()) if path.exists() else {}
+    check(first.returncode == second.returncode == 0 and blocked.returncode == 3
+          and blocked.stdout == "ATTEMPTS: BLOCKED\n"
+          and len(data.get("records", [])) == 2
+          and all(record.get("time", "").endswith("Z") for record in data.get("records", [])),
+          "2 failures block the operation across atom renaming")
+
+    success = run("record", "--op", "site-health-scan", "--result", "ok", "--note", "success after recovery")
+    listing = run("list")
+    still_blocked = run("check", "--op", "site-health-scan")
+    check(success.returncode == listing.returncode == 0 and listing.stdout == "2 ok site-health-scan\n"
+          and still_blocked.returncode == 3 and still_blocked.stdout == "ATTEMPTS: BLOCKED\n",
+          "success preserves the failure count")
+
+    unknown = run("check", "--op", "unknown-operation")
+    check(unknown.returncode == 0 and unknown.stdout == "ATTEMPTS: 0\n", "unknown operation starts at 0")
+
+print(f"atom-attempts-test: {passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
+PY

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -eu
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+preflight="$(cd -- "$(dirname -- "$0")" && pwd)/atom-preflight"
+passed=0
+failed=0
+
+cat > "$scratch/role.md" <<'EOF'
+## Files
+- example.txt (create)
+EOF
+cat > "$scratch/core.md" <<'EOF'
+## Contract
+mv readme.html backup.html
+EOF
+cat > "$scratch/expect.md" <<'EOF'
+## Contract
+curl https://example.test/ -> 302
+EOF
+python3 - "$scratch/big.md" <<'PY'
+import sys
+from pathlib import Path
+Path(sys.argv[1]).write_text("x" * 5000, encoding="utf-8")
+PY
+cat > "$scratch/valid.md" <<'EOF'
+## Files
+- example.txt (edit)
+## Contract
+curl -s -o /dev/null -w '%{http_code}' https://example.test/
+edit example.txt
+curl https://example.test/ -> 200
+EOF
+
+check() {
+    local expected_rc=$1 expected=$2 actual rc=0
+    shift 2
+    actual=$(bash "$preflight" "$@") || rc=$?
+    if [[ "$rc" == "$expected_rc" && "$actual" == "$expected" ]]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        printf 'fixture %s: expected rc=%s %s; got rc=%s %s\n' \
+            "$1" "$expected_rc" "$expected" "$rc" "$actual" >&2
+    fi
+}
+
+check 1 'PREFLIGHT: FAIL: ROLE-WRITE-MISMATCH' "$scratch/role.md" --role critic
+check 1 'PREFLIGHT: FAIL: CORE-FILE-OP' "$scratch/core.md"
+check 1 'PREFLIGHT: FAIL: EXPECT-NO-BASELINE' "$scratch/expect.md"
+check 1 'PREFLIGHT: FAIL: ATOM-TOO-BIG' "$scratch/big.md"
+check 0 'PREFLIGHT: PASS' "$scratch/valid.md" --role builder
+printf 'atom-preflight-test: %s passed, %s failed\n' "$passed" "$failed"
+[[ "$failed" == 0 ]]

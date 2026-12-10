@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+
+def fail(code):
+    print(f"PREFLIGHT: FAIL: {code}")
+    sys.exit(1)
+
+
+args = sys.argv[1:]
+if len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--role"):
+    fail("INVALID-ARGS")
+try:
+    card = Path(args[0]).read_text(encoding="utf-8")
+except (OSError, UnicodeError):
+    fail("CARD-READ-ERROR")
+role = args[2] if len(args) == 3 else ""
+lines = card.splitlines()
+
+
+def section(name):
+    match = re.search(
+        rf"^## {name}\b[^\n]*\n(.*?)(?=^## |\Z)",
+        card, re.MULTILINE | re.DOTALL,
+    )
+    return match.group(1) if match else ""
+
+
+readonly = {
+    "critic", "verifier", "analyst", "plan", "designer", "reviewer",
+    "guard", "explorer", "reporter", "log-auditor",
+}
+if role in readonly and re.search(r"\((?:create|edit)\)", section("Files")):
+    fail("ROLE-WRITE-MISMATCH")
+
+if len(card) > 3500 or sum(bool(re.search(r"\bcurl\b|\bwp\s+", line)) for line in lines) > 6:
+    fail("ATOM-TOO-BIG")
+
+# A measurement qualifies only before the first change in Contract.
+contract = section("Contract")
+change = re.search(
+    r"\b(?:mv|rm|unlink|chmod|touch|install|cp|tee|patch)\b|"
+    r"\bsed\s+[^\n]*-i\b|\bwp\s+(?:option|config|plugin|theme)\s+"
+    r"(?:set|update|delete|install|activate|deactivate)\b|"
+    r"\b(?:edit|create|modify)\b|правк|измен|примен",
+    contract, re.IGNORECASE,
+)
+before_change = contract[:change.start()] if change else contract
+measured = any(
+    re.search(r"\bcurl\s+.*(?<!\S)-w(?:\s|['\"]|$)", line)
+    for line in before_change.splitlines()
+)
+expectation = re.search(r"->\s*`?(?:302|200)\b", card)
+if expectation and not re.search(r"\bbaseline\b", card, re.IGNORECASE) and not measured:
+    fail("EXPECT-NO-BASELINE")
+
+core = r"(?:readme\.html|wp-config\.php|wp-settings\.php|wp-load\.php|index\.php|license\.txt)"
+for line in lines:
+    if re.search(r"\b(?:blocked|checksums)\b", line, re.IGNORECASE):
+        continue
+    # Keep operations and their operands in the same shell command.
+    for command in re.split(r"[;\n]|&&|\|\|", line):
+        if re.search(r"\b(?:mv|rm|unlink|chmod)\s+[^;\n]*?(?<![\w.-])" + core + r"(?![\w.-])", command):
+            fail("CORE-FILE-OP")
+
+print("PREFLIGHT: PASS")
+PY
