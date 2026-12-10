@@ -30,7 +30,9 @@ def main():
             )
             for (raw,) in rows:
                 part = json.loads(raw)
-                if part.get("tool") != "todowrite" and part.get("type") != "todowrite":
+                # OpenCode stores the tool name in name.
+                if (part.get("tool") != "todowrite" and part.get("type") != "todowrite"
+                        and part.get("name") != "todowrite"):
                     continue
                 state = part.get("state", {})
                 for container in (state.get("input"), part.get("input"), state.get("output")):
