@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+
+parser = argparse.ArgumentParser(description="Track failures by operation, independently of atom names.")
+commands = parser.add_subparsers(dest="command", required=True)
+for name in ("check", "record"):
+    command = commands.add_parser(name)
+    command.add_argument("--op", required=True)
+    if name == "record":
+        command.add_argument("--result", choices=("fail", "ok"), required=True)
+        command.add_argument("--note", required=True)
+commands.add_parser("list")
+args = parser.parse_args()
+directory = Path(os.environ.get("ATOM_ATTEMPTS_DIR", "/root/workspaces/tools/state/atom-attempts"))
+
+
+def read_record(path, operation=None):
+    with path.open(encoding="utf-8") as source:
+        data = json.load(source)
+    if not isinstance(data.get("operation"), str) or not isinstance(data.get("records"), list):
+        raise ValueError(f"Invalid state: {path}")
+    if operation is not None and data["operation"] != operation:
+        raise ValueError(f"Operation key collision: {path}")
+    for record in data["records"]:
+        if record.get("result") not in ("fail", "ok"):
+            raise ValueError(f"Invalid result: {path}")
+    return data
+
+
+def failures(data):
+    return sum(record["result"] == "fail" for record in data["records"])
+
+
+try:
+    if args.command == "list":
+        for path in sorted(directory.glob("*.json")):
+            data = read_record(path)
+            last_result = data["records"][-1]["result"] if data["records"] else "-"
+            print(f'{failures(data)} {last_result} {data["operation"]}')
+    else:
+        if not args.op or "\n" in args.op or "\r" in args.op:
+            parser.error("--op must be nonempty and contain no line breaks")
+        key = hashlib.sha1(args.op.encode("utf-8")).hexdigest()[:12]
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{key}.json"
+        with (directory / f"{key}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = read_record(path, args.op) if path.exists() else {"operation": args.op, "records": []}
+            if args.command == "check":
+                count = failures(data)
+                print("ATTEMPTS: BLOCKED" if count >= 2 else f"ATTEMPTS: {count}")
+                sys.exit(3 if count >= 2 else 0)
+            data["records"].append({
+                "time": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "result": args.result,
+                "note": args.note,
+            })
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False) as target:
+                    temporary = target.name
+                    json.dump(data, target, ensure_ascii=False)
+                    target.write("\n")
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.replace(temporary, path)
+                temporary = None
+            finally:
+                if temporary is not None:
+                    os.remove(temporary)
+except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    print(f"atom-attempts: {error}", file=sys.stderr)
+    sys.exit(1)
+PY
