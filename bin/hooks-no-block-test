@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -u
+
+passed=0
+failed=0
+dispatch=/root/workspaces/tools/git-hooks/dispatch
+pre_commit=/root/workspaces/projects/.githooks/pre-commit
+
+pass() {
+    printf 'PASS: %s\n' "$1"
+    passed=$((passed + 1))
+}
+
+fail() {
+    printf 'FAIL: %s\n' "$1"
+    failed=$((failed + 1))
+}
+
+check_no_gate() {
+    local hook=$1 count status
+    count=$(grep -c 'delegation-gate' "$hook")
+    status=$?
+    if [[ $status -eq 1 && $count == 0 ]]; then
+        pass "$hook contains 0 delegation-gate references"
+    else
+        fail "$hook must contain 0 delegation-gate references (grep status=$status, count=$count)"
+    fi
+}
+
+check_no_gate "$dispatch"
+check_no_gate "$pre_commit"
+
+if bash -n "$dispatch" && bash -n "$pre_commit"; then
+    pass 'bash -n passes on both hooks'
+else
+    fail 'bash -n must pass on both hooks'
+fi
+
+if (
+    cd /root/workspaces/projects || exit 1
+    if ! git diff --cached --quiet --exit-code; then
+        printf 'Precondition failed: staged changes exist or staged status is unavailable\n' >&2
+        exit 1
+    fi
+    git hook run pre-commit
+); then
+    pass 'pre-commit exits 0 with no staged changes'
+else
+    fail 'pre-commit must exit 0 with no staged changes'
+fi
+
+printf 'hooks-no-block-test: %d passed, %d failed\n' "$passed" "$failed"
+[[ $failed -eq 0 ]]
