@@ -1,10 +1,11 @@
-import { claimsDone, openTodos } from "./detect.js"
+import { abandonedWork, defersWork, openTodos } from "./detect.js"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 export const LAW = "TODO-GATE [owner 07.12, HARD, every agent, every session]: the todo list is the roadmap and the acceptance record of THIS session. Every session keeps its OWN list in its OWN directory — its own roadmap: what I am doing now, what is left, what is already done. Rules the SYSTEM enforces: (1) create a todo list with todowrite BEFORE doing work; (2) an empty list is rejected — fill SMART items, each with a clear, checkable result; (3) while any item is pending or in_progress you may NOT claim done/pass/success/gotovo/vyplneno; (4) a new task starts a NEW list; (5) never drop items silently — a dropped item is unfinished work. Close each item with todowrite and fresh evidence."
 
 export const CORRECTION = "Your reply claims completion while the todo list still has open items: <list>. Either finish them now and update todowrite, or state honestly which are open using exactly one line 'Контрольная точка: <owner action>' per item that truly needs the owner. Do not end with a partial status."
+export const TAIL_CORRECTION = "TAIL-GATE: в списке остаются незакрытые пункты, а ответ переносит работу на потом. Закрой пункты сейчас либо оформи перенос одной строкой 'Контрольная точка: <действие владельца>' для каждого пункта, который реально требует владельца."
 export const TECHNICAL_CORRECTION = "технические подтверждения в ответе владельцу запрещены: перенеси их в паспорт и ответь словами"
 export const MAX_CORRECTIONS = 5
 export const EVENT_TYPES = ["session.idle", "session.message", "session.execution.succeeded", "session.execution.failed"]
@@ -137,7 +138,7 @@ export async function setup(ctx) {
           if (stateOf(sessionID).todos.length) stateOf(sessionID).armed = true
           continue
         }
-        if (!technical && !claimsDone(text)) {
+        if (!technical && !abandonedWork(text)) {
           ctx.storage.set("todo-gate/" + sessionID, 0)
           continue
         }
@@ -147,7 +148,7 @@ export async function setup(ctx) {
         if (count >= MAX_CORRECTIONS) continue
         ctx.storage.set(key, count + 1)
         const list = open.map((todo) => todo.content).join("; ")
-        await ctx.session.prompt({ sessionID, text: technical ? TECHNICAL_CORRECTION : CORRECTION.replace("<list>", list) })
+        await ctx.session.prompt({ sessionID, text: technical ? TECHNICAL_CORRECTION : defersWork(text) ? TAIL_CORRECTION : CORRECTION.replace("<list>", list) })
       }
     } catch (error) {
       if (error?.name !== "AbortError") throw error

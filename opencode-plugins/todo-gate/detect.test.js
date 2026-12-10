@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { claimsDone, openTodos } from "./detect.js"
+import { abandonedWork, claimsDone, defersWork, openTodos } from "./detect.js"
 
 function todoPart(todos) {
   return { type: "tool", name: "todowrite", state: { status: "completed", input: { todos }, output: { todos }, metadata: { todos } } }
@@ -67,4 +67,21 @@ test("AC2: claimsDone is false for negations", () => {
 
 test("AC2: claimsDone is false for a control-point line", () => {
   assert.equal(claimsDone("Контрольная точка: done elsewhere"), false)
+})
+
+test("defersWork catches the reported Russian and English tail phrasings", () => {
+  for (const text of ["Следующий атом — каталог скилов", "Проверка Sol 6.1 — следующим ходом", "Оставлю на следующий ход", "next step: dedupe"]) {
+    assert.equal(defersWork(text), true, text)
+  }
+})
+
+test("defersWork ignores control points and fenced code", () => {
+  assert.equal(defersWork("Контрольная точка: дать доступ"), false)
+  assert.equal(defersWork("```txt\nlater\n```"), false)
+})
+
+test("abandonedWork combines deferral and completion detection", () => {
+  assert.equal(abandonedWork("later"), true)
+  assert.equal(abandonedWork("Готово"), true)
+  assert.equal(abandonedWork("Продолжаю работу"), false)
 })

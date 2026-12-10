@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { openItems, openTodos } from "./detect.js"
-import { NEED_LIST, NO_ACTIVE_TODO, gateTool } from "./index.js"
+import { NEED_LIST, NO_ACTIVE_TODO, TAIL_CORRECTION, gateTool, setup, __resetMemory } from "./index.js"
 
 const snapshot = (...todos) => ({
   type: "tool",
@@ -78,4 +78,42 @@ test("todowrite remains available before a list exists", () => {
 
 test("task is denied without a todo list", () => {
   assert.throws(() => gateTool("index-task-blocked", "task", {}), (error) => error.message === NEED_LIST)
+})
+
+test("idle hook corrects a deferral while todos remain open", async () => {
+  __resetMemory()
+  const prompts = []
+  const messages = [
+    { info: { role: "assistant" }, parts: [snapshot({ content: "finish dedupe", status: "pending" })] },
+    { info: { role: "assistant" }, parts: [{ type: "text", text: "Следующий атом — каталог скилов" }] },
+  ]
+  const ctx = {
+    session: {
+      hook: async () => {},
+      context: async () => messages,
+      prompt: async (prompt) => prompts.push(prompt),
+    },
+    event: { subscribe: async function* () { yield { type: "session.idle", sessionID: "tail-deferral-test" } } },
+    storage: { get: () => 0, set: () => {} },
+  }
+  const stop = await setup(ctx)
+  await new Promise((resolve) => setImmediate(resolve))
+  stop()
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].text, TAIL_CORRECTION)
+})
+
+test("idle hook does not correct a deferral when no todos remain open", async () => {
+  __resetMemory()
+  const prompts = []
+  const messages = [{ info: { role: "assistant" }, parts: [snapshot({ content: "finish dedupe", status: "completed" }), { type: "text", text: "later" }] }]
+  const ctx = {
+    session: { hook: async () => {}, context: async () => messages, prompt: async (prompt) => prompts.push(prompt) },
+    event: { subscribe: async function* () { yield { type: "session.idle", sessionID: "tail-no-open-test" } } },
+    storage: { get: () => 0, set: () => {} },
+  }
+  const stop = await setup(ctx)
+  await new Promise((resolve) => setImmediate(resolve))
+  stop()
+  assert.equal(prompts.length, 0)
 })
