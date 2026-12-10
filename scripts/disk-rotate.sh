@@ -1465,6 +1465,11 @@ elif [ "$MODE" != report ]; then
   fi
 fi
 
+if [ "$MODE" = run ]; then
+  # safe-delete retention purge (owner 11.12: 5 days)
+  /root/workspaces/tools/bin/safe-delete purge >>"$DR_LOG" 2>&1 || true
+fi
+
 if { [ "$MODE" = run ] || [ "$MODE" = dry-run ]; } && { [ "$DR_TEST_ONLY" != 1 ] || [ -n "${DR_YC:-}" ]; }; then s3_line; fi
 
 pct_after=$(use_pct)
