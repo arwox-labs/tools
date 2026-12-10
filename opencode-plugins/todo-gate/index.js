@@ -144,7 +144,6 @@ export async function setup(ctx) {
 
         const key = "todo-gate/" + sessionID
         const count = Number(ctx.storage.get(key)) || 0
-        if (count >= MAX_CORRECTIONS) continue
         ctx.storage.set(key, count + 1)
         const list = open.map((todo) => todo.content).join("; ")
         await ctx.session.prompt({ sessionID, text: technical ? TECHNICAL_CORRECTION : CORRECTION.replace("<list>", list) })

@@ -1,12 +1,61 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { openItems, openTodos } from "./detect.js"
-import { NEED_LIST, NO_ACTIVE_TODO, gateTool } from "./index.js"
+import { CORRECTION, NEED_LIST, NO_ACTIVE_TODO, gateTool, setup } from "./index.js"
 
 const snapshot = (...todos) => ({
   type: "tool",
   name: "todowrite",
   state: { status: "completed", input: { todos } },
+})
+
+async function collectCorrections(todos, text, count) {
+  const prompts = []
+  const storage = new Map()
+  let finishEvents
+  const eventsDone = new Promise((resolve) => { finishEvents = resolve })
+  const sessionID = "index-corrections"
+  const cleanup = await setup({
+    session: {
+      async hook() {},
+      async context() {
+        return [{ info: { role: "assistant" }, parts: [snapshot(...todos), { type: "text", text }] }]
+      },
+      async prompt(prompt) { prompts.push(prompt) },
+    },
+    storage,
+    event: {
+      async *subscribe() {
+        for (let index = 0; index < count; index++) {
+          yield { type: "session.execution.succeeded", sessionID }
+        }
+        finishEvents()
+      },
+    },
+  })
+  try {
+    await eventsDone
+    return prompts
+  } finally {
+    cleanup()
+  }
+}
+
+test("sends a correction on every message while items stay open", async () => {
+  const prompts = await collectCorrections([{ content: "open", status: "pending" }], "Готово", 7)
+  assert.equal(prompts.length, 7)
+  assert.equal(prompts[5].text, CORRECTION.replace("<list>", "open"))
+  assert.equal(prompts[6].text, CORRECTION.replace("<list>", "open"))
+})
+
+test("no correction when the list is closed", async () => {
+  const prompts = await collectCorrections([{ content: "open", status: "completed" }], "Проверка: /root/x.md", 1)
+  assert.deepEqual(prompts, [])
+})
+
+test("correction survives repeated identical claims", async () => {
+  const prompts = await collectCorrections([{ content: "open", status: "pending" }], "Готово", 3)
+  assert.deepEqual(prompts.map((prompt) => prompt.text), Array(3).fill(CORRECTION.replace("<list>", "open")))
 })
 
 test("openItems retains roadmap item omitted from a later snapshot", () => {
