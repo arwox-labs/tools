@@ -1,0 +1,45 @@
+#!/bin/bash
+
+watchdog=${BASH_SOURCE[0]%/*}/agent-watchdog
+fixture=$(mktemp) || exit 1
+trap 'rm -f -- "$fixture"' EXIT
+printf '%s\n' '111 100 codex exec --foo' '222 7200 codex exec --bar' '333 10 sleep 9' > "$fixture"
+
+passed=0
+count_overage() {
+    overages=0
+    overage_line=
+    while IFS= read -r line; do
+        if [[ $line == OVERAGE\ * ]]; then
+            ((overages += 1))
+            overage_line=$line
+        fi
+    done <<< "$output"
+}
+
+output=$("$watchdog" --ps-file "$fixture" --max-age 3600)
+rc=$?
+count_overage
+if (( rc == 1 && overages == 1 )) && [[ $overage_line == 'OVERAGE pid=222 age=7200 cmd=codex exec --bar' ]]; then
+    ((passed += 1))
+fi
+
+output=$("$watchdog" --ps-file "$fixture" --max-age 9000)
+rc=$?
+count_overage
+if (( rc == 0 && overages == 0 )); then
+    ((passed += 1))
+fi
+
+"$watchdog" --ps-file "$fixture/missing" >/dev/null 2>&1
+if (( $? == 2 )); then
+    ((passed += 1))
+fi
+
+"$watchdog" --help >/dev/null
+if (( $? == 0 )); then
+    ((passed += 1))
+fi
+
+printf 'PASS %s/4\n' "$passed"
+(( passed == 4 ))

@@ -1,0 +1,82 @@
+#!/bin/bash
+
+usage() {
+    printf '%s\n' 'Usage: agent-watchdog [--ps-file PATH] [--max-age SEC] [--kill] [--help]' \
+        'Report agent processes and locks older than SEC (default: 3600).' \
+        '--kill sends SIGTERM to reported processes; locks are only reported.'
+}
+
+fail() {
+    printf 'agent-watchdog: %s\n' "$*" >&2
+    exit 2
+}
+
+max_age=3600
+ps_file=
+use_file=0
+do_kill=0
+while (( $# )); do
+    case $1 in
+        --ps-file)
+            (( $# >= 2 )) || fail '--ps-file requires a path'
+            ps_file=$2
+            use_file=1
+            shift 2
+            ;;
+        --max-age)
+            (( $# >= 2 )) || fail '--max-age requires seconds'
+            [[ $2 =~ ^[0-9]+$ && ${#2} -le 18 ]] || fail 'invalid --max-age'
+            max_age=$((10#$2))
+            shift 2
+            ;;
+        --kill) do_kill=1; shift ;;
+        --help) usage; exit 0 ;;
+        *) fail "unknown argument: $1" ;;
+    esac
+done
+
+if (( use_file )); then
+    [[ -f $ps_file && -r $ps_file ]] || fail 'cannot read --ps-file'
+    # Read with Bash so a failed open is also an input error.
+    process_rows=$(< "$ps_file") || fail 'cannot read --ps-file'
+else
+    process_rows=$(ps -eo pid,etimes,args) || fail 'ps failed'
+fi
+
+result=0
+while IFS= read -r row; do
+    [[ $row =~ ^[[:space:]]*PID[[:space:]] ]] && continue
+    [[ $row =~ ^[[:space:]]*$ ]] && continue
+    [[ $row =~ ^[[:space:]]*([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+(.*)$ ]] \
+        || fail 'invalid process row'
+    pid_text=${BASH_REMATCH[1]}
+    age_text=${BASH_REMATCH[2]}
+    args=${BASH_REMATCH[3]}
+    [[ ${#pid_text} -le 10 && ${#age_text} -le 18 ]] || fail 'invalid process numbers'
+    pid=$((10#$pid_text))
+    age=$((10#$age_text))
+    (( pid > 1 && pid != $$ && age > max_age )) || continue
+    [[ $args == *'codex exec'* || $args == *'.runner-'* || $args == *'codex-role'* ]] || continue
+    printf 'OVERAGE pid=%s age=%s cmd=%s\n' "$pid" "$age" "${args:0:60}"
+    if (( do_kill )); then
+        if kill -TERM -- "$pid"; then
+            printf 'KILLED pid=%s\n' "$pid"
+        else
+            result=2
+        fi
+    else
+        result=1
+    fi
+done <<< "$process_rows"
+
+printf -v now '%(%s)T' -1
+shopt -s nullglob dotglob
+for lock in /root/workspaces/projects/.agent-work/out/*.lock; do
+    [[ -f $lock ]] || continue
+    modified=$(stat -c %Y -- "$lock") || fail 'cannot stat lock file'
+    age=$((now - modified))
+    if (( age > max_age )); then
+        printf 'LOCK path=%s age=%s\n' "$lock" "$age"
+    fi
+done
+exit "$result"
