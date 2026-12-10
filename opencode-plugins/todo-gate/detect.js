@@ -2,6 +2,7 @@ const done = /^\s*[-*•]?\s*(\*\*)?([a-z]+\s+)?(done|pass|success|выполн�
 const summary = /^\s*(\*\*)?(Итог|Status|Результат|Result)(\*\*)?\s*[:：]\s*(\*\*)?(все|all)(?![а-яёa-z])/im
 const negated = /(не\s+(выполнено|готово|закрыто|завершено|готовы)|not\s+done)/i
 const checkpoint = /^\s*(\*\*)?Контрольная точка:/i
+const finalize = /(Проверка:|задача закрыта|открытых пунктов нет|хвостов нет|финализация)/i
 
 function todosOf(part) {
   return part?.state?.input?.todos ?? part?.state?.output?.todos ?? part?.state?.metadata?.todos ?? []
@@ -32,6 +33,6 @@ export function claimsDone(text) {
   const lines = String(text ?? "").split(/\r?\n/)
   return lines.some((line) => {
     if (checkpoint.test(line) || negated.test(line)) return false
-    return done.test(line) || summary.test(line)
+    return done.test(line) || summary.test(line) || finalize.test(line)
   })
 }
