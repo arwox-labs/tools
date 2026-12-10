@@ -1,1 +1,2 @@
 RESULT atom-graph-first-rule.md 0
+RESULT atom-probe-diag.md 0
