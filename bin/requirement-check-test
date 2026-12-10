@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Run requirement-check contract cases using temporary fixtures."""
+
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    checker = Path(__file__).resolve().with_name("requirement-check")
+    cases = [
+        ("full coverage", "[R1] first\n[R2] second\n", [
+            {"content": "[R1] first", "status": "completed"},
+            {"content": "[R2] second", "status": "completed"},
+        ], 0, "RESULT: requirements=2 covered=2\n"),
+        ("missing R3", "[R1] first\n[R2] second\n[R3] third\n", [
+            {"content": "[R1] [R2]", "status": "completed"},
+        ], 1, "MISSING [R3] third\nRESULT: requirements=3 covered=2\n"),
+        ("repeated marker", "[R1] first\n[R1] repeated\n", [
+            {"content": "[R1]", "status": "completed"},
+        ], 0, "RESULT: requirements=1 covered=1\n"),
+        ("in_progress excluded", "[R1] first\n", [
+            {"content": "[R1]", "status": "in_progress"},
+        ], 1, "MISSING [R1] first\nRESULT: requirements=1 covered=0\n"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="requirement-check-") as temporary:
+        request = Path(temporary) / "request.txt"
+        todos_file = Path(temporary) / "todos.json"
+        for index, (name, requirements, todos, rc, output) in enumerate(cases):
+            request.write_text(requirements, encoding="utf-8")
+            todos_json = json.dumps(todos)
+            todos_file.write_text(todos_json, encoding="utf-8")
+            arguments = (["--todos", str(todos_file)] if index % 2 == 0
+                         else ["--todos-json", todos_json])
+            try:
+                result = subprocess.run(
+                    [str(checker), "--request", str(request), *arguments],
+                    capture_output=True, text=True, encoding="utf-8", check=False,
+                )
+            except OSError:
+                print(f"FAIL {name}")
+                return 1
+            if (result.returncode != rc or result.stdout != output
+                    or result.stderr):
+                print(f"FAIL {name}")
+                return 1
+        session = os.environ.get("RC_TEST_SESSION")
+        if session:
+            try:
+                connection = sqlite3.connect(
+                    "file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True
+                )
+                try:
+                    row = connection.execute(
+                        "SELECT data FROM session_part "
+                        "WHERE session_id = ? AND type = 'tool' "
+                        "AND json_extract(data, '$.name') IN ('todowrite', 'todo-write') "
+                        "ORDER BY time_updated DESC LIMIT 1", (session,),
+                    ).fetchone()
+                finally:
+                    connection.close()
+                todos = json.loads(row[0])["state"]["input"]["todos"] if row else []
+                if not todos:
+                    raise ValueError("session has no todos")
+                covered = any(todo["status"] == "completed" and "[R1]" in todo["content"]
+                              for todo in todos)
+                request.write_text("[R1] session\n", encoding="utf-8")
+                result = subprocess.run(
+                    [str(checker), "--request", str(request), "--session", session],
+                    capture_output=True, text=True, encoding="utf-8", check=False,
+                )
+                output = ("" if covered else "MISSING [R1] session\n")
+                output += f"RESULT: requirements=1 covered={int(covered)}\n"
+                if (result.returncode != (0 if covered else 1)
+                        or result.stdout != output or result.stderr):
+                    raise ValueError("unexpected session result")
+            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                print("FAIL session")
+                return 1
+    print("PASS 5/5" if session else "PASS 4/4 SKIP session")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
