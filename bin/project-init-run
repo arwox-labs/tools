@@ -246,7 +246,7 @@ elif prior:
 else:
     findings.append("no_matching_valid_proposal")
 if root_mismatch: findings.append("root_mismatch")
-if diagnosis: findings.append("checker_verdict_" + diagnosis.lower())
+if diagnosis and diagnosis != "-": findings.append(f"checker_verdict_{diagnosis.lower()}")
 proposal={"schema_version":1,"rules_version":"project-init-v2","root":{"path":str(rootp),"id":root_id},"inputs":inputs,"class":cls,"findings":findings,"open_questions":[],"reused_from":reused}
 safe_write("proposal.json",json.dumps(proposal,ensure_ascii=False,indent=2)+"\n")
 now=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -257,7 +257,14 @@ if dry == "0" and diagnosis == "-":
         safe_write("scaffold-plan.md","# Scaffold plan\n\n## Goal\n\nDefine the approved initial scaffold for this project.\n\n## Allowed categories\n\n- Directories\n- Documentation\n- Project configuration manifests\n- Declarative skill and plugin declarations\n\n## Forbidden categories\n\n- Application or executable code\n- Installing dependencies\n- Application lock files\n- Scripts and executable hooks\n- Secrets and environment-specific credentials\n\n## Planned files\n\n- To be agreed after reviewing the project stack and approved template\n\n## Open questions\n\n- Which stack and template are approved?\n")
     else:
         safe_write("architecture.md","# Architecture\n\n## Top-level entries\n\n"+"\n".join(f"- `{e['path']}` ({e['type']}, {e['size']} bytes)" for e in entries)+"\n")
-        safe_write("gaps.md","# Gaps\n\n- Review the checker findings and confirm missing project setup.\n")
+        gap_lines=[]
+        for finding in findings:
+            if isinstance(finding,dict):
+                gap_lines.append(f"- {finding['id']}: {finding['message']}")
+            else:
+                finding_id, _, message=finding.partition(":")
+                gap_lines.append(f"- {finding_id}: {message.strip() or finding_id.replace('_', ' ')}")
+        safe_write("gaps.md","# Gaps\n\n"+("\n".join(gap_lines) if gap_lines else "No gaps recorded")+"\n")
         (outp/"files").mkdir()
 PY
 write_rc=$?

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Read-only inventory: commands in the registry are descriptions, never executed.
+set -u
+registry=/root/.agents/skills/project-init/references/checks.tsv
+if [[ ! -f $registry ]]; then
+  printf 'MISSING: %s\n' "$registry"
+  exit 1
+fi
+awk -F '\t' '
+  NR == 1 {
+    if ($0 != "id\twhat\tcommand\texpected") {
+      print "ROW-INVALID: 1"
+      failed = 1
+      exit 1
+    }
+    next
+  }
+  {
+    if (NF != 4 || $1 == "" || $2 == "" || $3 == "" || $4 == "") {
+      print "ROW-INVALID: " NR
+      failed = 1
+      exit 1
+    }
+    if (seen[$1]++) {
+      print "DUPLICATE-ID: " $1
+      failed = 1
+      exit 1
+    }
+    ids[++count] = $1
+  }
+  END {
+    if (failed) exit 1
+    if (NR == 0) {
+      print "ROW-INVALID: 1"
+      exit 1
+    }
+    printf "CHECKS: %d\n", count
+    for (i = 1; i <= count; i++) print ids[i]
+  }
+' "$registry"

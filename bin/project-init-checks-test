@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -u
+registry=/root/.agents/skills/project-init/references/checks.tsv
+validator=/root/workspaces/tools/bin/project-init-checks
+passed=0
+failed=0
+assert_result() {
+  if [[ $1 == 0 ]]; then
+    printf 'PASS: %s\n' "$2"
+    passed=$((passed + 1))
+  else
+    printf 'FAIL: %s\n' "$2"
+    failed=$((failed + 1))
+  fi
+}
+output=$("$validator")
+status=$?
+assert_result "$status" 'validator exits 0'
+actual=$(awk 'END { print (NR > 0 ? NR - 1 : 0) }' "$registry")
+count_status=$?
+reported=${output%%$'\n'*}
+if [[ $count_status == 0 && $reported == "CHECKS: $actual" ]]; then
+  assert_result 0 'CHECKS count equals registry data rows'
+else
+  assert_result 1 'CHECKS count equals registry data rows'
+fi
+if awk -F '\t' 'NR > 1 { if (seen[$1]++) bad = 1 } END { exit bad }' "$registry" &&
+   awk 'NR > 1 { if (seen[$0]++) bad = 1 } END { exit bad }' <<< "$output"; then
+  assert_result 0 'no duplicate ids in registry or output'
+else
+  assert_result 1 'no duplicate ids in registry or output'
+fi
+if awk -F '\t' 'NR > 1 { if (length($4) < length("ok")) bad = 1 } END { exit bad }' "$registry"; then
+  assert_result 0 'every registry expectation is at least as long as ok'
+else
+  assert_result 1 'every registry expectation is at least as long as ok'
+fi
+printf 'TESTS: %d passed, %d failed\n' "$passed" "$failed"
+((failed == 0))
