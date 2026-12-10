@@ -221,6 +221,12 @@ setsid timeout "$timeout_s" codex exec -m "$model" \
     -s "$launch_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
     </dev/null >"$artifact" 2>"$artifact.err" &
 pgid=$!
+hb_start=$SECONDS
+while kill -0 "$pgid" 2>/dev/null; do
+    sleep 15
+    kill -0 "$pgid" 2>/dev/null || break
+    printf 'RUNNING role=%s elapsed=%ss out=%s\n' "$role" "$((SECONDS - hb_start))" "$artifact" >&2
+done
 wait $pgid; rc=$?
 transcript=none
 if [[ $session_snapshot_ok -eq 0 ]] ||
