@@ -190,7 +190,7 @@ def split_limited(content, max_bytes):
     return chunks
 
 
-def archive_one(repo, sid, parent, meta, messages, source, max_bytes, dry_run, created=None, updated=None, tokens=None, base_created=None):
+def archive_one(base, sid, parent, meta, messages, source, max_bytes, dry_run, created=None, updated=None, tokens=None, base_created=None):
     created = created if created is not None else meta.get("time_created")
     updated = updated if updated is not None else meta.get("time_updated")
     tokens = tokens or {"input": meta.get("tokens_input", 0), "cache_read": meta.get("tokens_cache_read", 0), "output": meta.get("tokens_output", 0)}
@@ -209,7 +209,7 @@ def archive_one(repo, sid, parent, meta, messages, source, max_bytes, dry_run, c
         entries.append({"session": sid, "agent": meta.get("agent") or "unknown", "file": rel.as_posix(),
                         "sha256": hashlib.sha256(piece).hexdigest(), "bytes": len(piece), "messages": len(messages)})
         if not dry_run:
-            target = repo / "docs" / "agent-runs" / rel
+            target = base / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(target.name + ".tmp")
             tmp.write_bytes(piece)
@@ -217,7 +217,7 @@ def archive_one(repo, sid, parent, meta, messages, source, max_bytes, dry_run, c
     return date, entries
 
 
-def export_session(repo, sid, max_bytes, dry_run):
+def export_session(base, sid, max_bytes, dry_run):
     try:
         conn = sqlite3.connect(DB_URI, uri=True)
     except sqlite3.Error as exc:
@@ -230,7 +230,7 @@ def export_session(repo, sid, max_bytes, dry_run):
             visited.add(current)
             table, meta = get_session(conn, current)
             messages = session_messages(conn, table, current)
-            date, entries = archive_one(repo, current, parent if parent is not None else meta.get("parent_id"), meta, messages,
+            date, entries = archive_one(base, current, parent if parent is not None else meta.get("parent_id"), meta, messages,
                                         "opencode-v2" if table == "session_v2" else "opencode-v1", max_bytes, dry_run, base_created=root_created or meta.get("time_created"))
             exported.setdefault(date, []).extend(entries)
             for child in children(conn, table, current):
@@ -293,9 +293,9 @@ def rollout_data(path):
     return session_id, meta, messages, created or updated, updated or created, tokens
 
 
-def write_manifests(repo, manifests, dry_run):
+def write_manifests(archive_dir, manifests, dry_run):
     for date, new_entries in manifests.items():
-        base = repo / "docs" / "agent-runs" / date
+        base = archive_dir / date
         manifest_path = base / "manifest.json"
         existing = []
         if manifest_path.exists():
@@ -317,24 +317,26 @@ def main(argv=None):
     mode.add_argument("--session", metavar="SES_ID")
     mode.add_argument("--codex", metavar="ROLLOUT_JSONL")
     parser.add_argument("--repo", required=True, metavar="PATH")
+    parser.add_argument("--dir", metavar="PATH", help="Override the archive output directory.")
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, metavar="N")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if args.max_bytes < 256:
         parser.error("--max-bytes must be at least 256")
     repo = Path(args.repo).resolve()
+    base = Path(args.dir).resolve() if args.dir else repo / ".agent-work" / "agent-runs"
     try:
         if args.session:
-            manifests = export_session(repo, args.session, args.max_bytes, args.dry_run)
+            manifests = export_session(base, args.session, args.max_bytes, args.dry_run)
         else:
             sid, meta, messages, created, updated, tokens = rollout_data(args.codex)
             meta["time_created"] = created
-            day, entries = archive_one(repo, sid, None, meta, messages, "codex-rollout", args.max_bytes, args.dry_run,
+            day, entries = archive_one(base, sid, None, meta, messages, "codex-rollout", args.max_bytes, args.dry_run,
                                        created=created, updated=updated, tokens=tokens)
             manifests = {day: entries}
-        write_manifests(repo, manifests, args.dry_run)
+        write_manifests(base, manifests, args.dry_run)
         for date, entries in manifests.items():
-            for item in entries: print(repo / "docs" / "agent-runs" / item["file"])
+            for item in entries: print(base / item["file"])
         return 0
     except MissingSession:
         print(f"session not found: {args.session}", file=sys.stderr)

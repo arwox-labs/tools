@@ -3,10 +3,10 @@ set -u
 
 usage() {
   cat <<'EOF'
-Usage: agent-runs-save [--session SES_ID] [--repo PATH] [--no-commit]
+Usage: agent-runs-save [--session SES_ID] [--repo PATH] [--dir PATH] [--no-commit]
        agent-runs-save --help
 
-Export a session transcript to docs/agent-runs and commit it on an unprotected branch unless --no-commit is set.
+Export a session transcript to <repo>/.agent-work/agent-runs (or --dir PATH) and commit it on an unprotected branch unless --no-commit is set.
 EOF
 }
 
@@ -20,6 +20,7 @@ die() {
 session=${OPENCODE_SESSION_ID:-}
 repo_arg=
 repo_set=0
+dir_arg=
 no_commit=0
 
 while (($#)); do
@@ -37,6 +38,12 @@ while (($#)); do
       (($# >= 2)) || die 2 'usage: --repo requires a path'
       repo_arg=$2
       repo_set=1
+      shift 2
+      ;;
+    --dir)
+      (($# >= 2)) || die 2 'usage: --dir requires a path'
+      [[ -n $2 ]] || die 2 'usage: --dir requires a nonempty path'
+      dir_arg=$2
       shift 2
       ;;
     --no-commit)
@@ -111,9 +118,13 @@ print(h.hexdigest())
 PY
 }
 
-before_hash=$(tree_hash "$repo/docs/agent-runs") || die 4 'cannot inspect archive directory'
+archive_dir=${dir_arg:-.agent-work/agent-runs}
+[[ $archive_dir == /* ]] || archive_dir="$repo/$archive_dir"
+archive_dir=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$archive_dir") || die 4 'cannot resolve archive directory'
 
-archive_output=$("$archive" --session "$session" --repo "$repo" 2>&1)
+before_hash=$(tree_hash "$archive_dir") || die 4 'cannot inspect archive directory'
+
+archive_output=$("$archive" --session "$session" --repo "$repo" --dir "$archive_dir" 2>&1)
 archive_rc=$?
 if ((archive_rc != 0)); then
   printf '%s\n' "$archive_output" >&2
@@ -122,34 +133,42 @@ fi
 archive_file=$(printf '%s\n' "$archive_output" | sed -n '1p')
 [[ -n $archive_file ]] || die 4 'session-archive returned no file'
 case $archive_file in
-  "$repo"/*) relpath=${archive_file#"$repo"/} ;;
-  *) die 4 'session-archive returned a file outside repo' ;;
+  "$archive_dir"/*) ;;
+  *) die 4 'session-archive returned a file outside archive directory' ;;
 esac
-after_hash=$(tree_hash "$repo/docs/agent-runs") || die 4 'cannot inspect archive directory'
+relpath=$archive_file
+archive_path=
+case $archive_dir in
+  "$repo"/*)
+    archive_path=${archive_dir#"$repo"/}
+    relpath=${archive_file#"$repo"/}
+    ;;
+esac
+after_hash=$(tree_hash "$archive_dir") || die 4 'cannot inspect archive directory'
 if [[ $before_hash == "$after_hash" ]]; then
   printf '%s\n' 'no change' >&2
 fi
 
 commit=none
 exit_code=0
-if ((!no_commit)); then
+if ((!no_commit)) && [[ -n $archive_path ]] && ! git -C "$repo" check-ignore -q -- "$archive_path/"; then
   branch=$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null) || branch=
   case $branch in
     main|master|production|prod|'')
-      git -C "$repo" reset -q -- docs/agent-runs || die 4 'cannot unstage archive files'
+      git -C "$repo" reset -q -- "$archive_path" || die 4 'cannot unstage archive files'
       commit="deferred(branch=${branch:-detached})"
       ;;
     *)
-      git -C "$repo" add -- docs/agent-runs || die 4 'git add failed'
-      if ! git -C "$repo" diff --cached --quiet -- docs/agent-runs; then
+      git -C "$repo" add -- "$archive_path" || die 4 'git add failed'
+      if ! git -C "$repo" diff --cached --quiet -- "$archive_path"; then
         ses8=${session:0:8}
-        date=${relpath#docs/agent-runs/}
+        date=${archive_file#"$archive_dir"/}
         date=${date%%/*}
         if git -C "$repo" commit --only -m "chore(runs): archive $ses8 $date" \
-          --trailer "Session: $session" -- docs/agent-runs >/dev/null; then
+          --trailer "Session: $session" -- "$archive_path" >/dev/null; then
           commit=$(git -C "$repo" rev-parse --short HEAD) || die 4 'cannot read commit sha'
         else
-          git -C "$repo" reset -q -- docs/agent-runs
+          git -C "$repo" reset -q -- "$archive_path"
           commit="failed(branch=$branch)"
           exit_code=6
         fi

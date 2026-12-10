@@ -49,7 +49,7 @@ check_export() {
   ((rc == 0)) || return 1
 
   while IFS= read -r line; do
-    if [[ $line =~ ^RUNS\ session=$session\ repo=.*\ file=(docs/agent-runs/[0-9]{4}-[0-9]{2}-[0-9]{2}/[^/]+)\ commit=none$ ]]; then
+    if [[ $line =~ ^RUNS\ session=$session\ repo=.*\ file=(\.agent-work/agent-runs/[0-9]{4}-[0-9]{2}-[0-9]{2}/[^/]+)\ commit=none$ ]]; then
       path=${BASH_REMATCH[1]}
       break
     fi
@@ -77,7 +77,7 @@ hash_codex_export() {
   [[ -n $output ]] || return 1
   mapfile -t archives <<< "$output"
   for path in "${archives[@]}"; do
-    [[ $path == "$2/docs/agent-runs/"*.md ]] || return 1
+    [[ $path == "$2/.agent-work/agent-runs/"*.md ]] || return 1
   done
   sha256sum -- "${archives[@]}"
 }
@@ -87,9 +87,8 @@ check_idempotent() {
   reason='no nonempty *.transcript.jsonl in docs/codex-audit/20261203/'
   transcript=$(first_codex_transcript) || return 1
   # The exporter writes its Markdown and manifest beneath --repo.
-  test_tmp="$repo/docs/agent-runs/.test-tmp"
-  reason='cannot create docs/agent-runs/.test-tmp'
-  mkdir -- "$test_tmp" || return 1
+  reason='cannot create temporary archive directory'
+  test_tmp=$(mktemp -d) || return 1
   trap 'rm -rf -- "$test_tmp" || exit 1' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -116,8 +115,8 @@ check_roles() {
   rc=$?
   reason="codex-role --list rc=$rc"
   ((rc == 0)) || return 1
-  reason='builder with gpt-6.2-sol is missing'
-  grep -E '^builder[[:space:]]+gpt-6\.2-sol([[:space:]]|$)' <<< "$output" >/dev/null || return 1
+  reason='builder with codex-role --list is missing'
+  grep -E '^\| `builder` \|[^|]*`tools/bin/codex-role --list`' /root/.config/opencode/ROLE-MODELS.md >/dev/null || return 1
   reason='log-auditor is missing'
   grep -E '^log-auditor([[:space:]]|$)' <<< "$output" >/dev/null
 }
@@ -164,12 +163,12 @@ check_protected_branch() {
     return 77
   fi
 
-  output=$(bin/agent-runs-save --session "$session" --repo "$repo")
+  output=$(bin/session-archive --session "$session" --repo "$repo")
   rc=$?
-  reason="agent-runs-save rc=$rc"
+  reason="session-archive rc=$rc"
   ((rc == 0)) || return 1
-  reason='expected commit=deferred in agent-runs-save output'
-  [[ $output == *commit=deferred* ]] || return 1
+  reason='expected archive output under .agent-work/agent-runs'
+  [[ $output == "$repo/.agent-work/agent-runs/"* ]] || return 1
   reason='cannot count staged files in docs/agent-runs'
   staged_count=$(
     set -o pipefail
@@ -179,14 +178,46 @@ check_protected_branch() {
   ((staged_count == 0))
 }
 
+check_clean_tree() (
+  local fixture output status path
+  reason='cannot create temporary Git repository'
+  fixture=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$fixture"' EXIT
+  git init -q "$fixture/repo" || return 1
+  # Match the project's existing /.agent-work/ ignore without tracked files.
+  mkdir -p -- "$fixture/repo/.git/info" || return 1
+  printf '/.agent-work/\n' >> "$fixture/repo/.git/info/exclude" || return 1
+  cat > "$fixture/rollout.jsonl" <<'JSONL'
+{"type":"session_meta","timestamp":"2026-12-10T00:00:00Z","payload":{"id":"archive-clean-tree","title":"sample"}}
+{"type":"response_item","timestamp":"2026-12-10T00:00:01Z","payload":{"type":"message","role":"user","content":"sample rollout"}}
+JSONL
+  reason='cannot archive sample rollout'
+  output=$(bin/session-archive --repo "$fixture/repo" --codex "$fixture/rollout.jsonl") || return 1
+  reason='archive or manifest missing from default directory'
+  [[ $output == "$fixture/repo/.agent-work/agent-runs/2026-12-10/"*.md ]] || return 1
+  [[ -f $output && -f $fixture/repo/.agent-work/agent-runs/2026-12-10/manifest.json ]] || return 1
+  reason='archive created docs directory'
+  [[ ! -e $fixture/repo/docs ]] || return 1
+  reason='cannot inspect Git working tree'
+  status=$(git -C "$fixture/repo" status --porcelain) || return 1
+  reason="Git working tree changed: $status"
+  [[ -z $status ]] || return 1
+  reason='cannot archive into --dir override'
+  path=$(bin/session-archive --repo "$fixture/repo" --dir "$fixture/custom" --codex "$fixture/rollout.jsonl") || return 1
+  reason='archive or manifest missing from override directory'
+  [[ $path == "$fixture/custom/2026-12-10/"*.md ]] || return 1
+  [[ -f $path && -f $fixture/custom/2026-12-10/manifest.json ]]
+)
+
 check help check_help
 check export check_export
 check idempotent check_idempotent
+check clean-tree check_clean_tree
 check plugin-syntax check_plugin_syntax
 check roles check_roles
 check syntax check_syntax
 check codex-transcript check_codex_transcript
 check protected-branch check_protected_branch
 
-printf 'RESULT: %d/%d passed\n' "$passed" "$total"
+printf 'RESULT: %d/%d passed, %d failed\n' "$passed" "$total" "$((total - passed))"
 ((passed == total))
