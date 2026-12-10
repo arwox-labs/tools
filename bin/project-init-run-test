@@ -41,6 +41,56 @@ existing="$tmp/existing"; mkdir -p "$existing"; printf x > "$existing/a"
 case_run existing_dry_run "$existing" DRY-RUN NEEDS EXISTING 0 --dry-run
 case_run full_existing "$existing" FULL NEEDS EXISTING 0
 case_run full_empty "$empty" FULL NEEDS EMPTY 0
+
+gapsroot="$tmp/gaps"; mkdir -p "$gapsroot"; printf x > "$gapsroot/a"
+gaps_state="$tmp/gaps-state"
+gaps_ok=true
+out=$("$runner" --root "$gapsroot" --state-root "$gaps_state" 2>&1); rc=$?
+artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if ((rc != 0)) || ! python3 - "$artifact" <<'PY'
+import json,pathlib,re,sys
+artifact=pathlib.Path(sys.argv[1])
+findings=json.loads((artifact/"proposal.json").read_text())["findings"]
+gaps=(artifact/"gaps.md").read_text()
+assert len(findings) >= 1
+assert all("checker_verdict_-" not in line for line in gaps.splitlines())
+gap_lines=[line for line in gaps.splitlines() if line.startswith("- ")]
+assert len(gap_lines) == len(findings)
+assert all(re.fullmatch(r"- [a-z0-9_]+: \S.*", line) for line in gap_lines)
+for finding in findings:
+    if isinstance(finding,dict):
+        assert f"- {finding['id']}: {finding['message']}" in gaps.splitlines()
+    else:
+        finding_id, _, message=finding.partition(":")
+        assert f"- {finding_id}: {message.strip() or finding_id.replace('_', ' ')}" in gap_lines
+PY
+then gaps_ok=false; fi
+if ((rc != 0)) || ! python3 - "$artifact" <<'PY'
+import json,pathlib,sys
+artifact=pathlib.Path(sys.argv[1])
+assert len(json.loads((artifact/"proposal.json").read_text())["findings"]) == 1
+assert len([line for line in (artifact/"gaps.md").read_text().splitlines() if line.startswith("- ")]) == 1
+PY
+then fail gaps_single_finding 'expected exactly 1 finding and 1 gap line'; else pass gaps_single_finding; fi
+out=$("$runner" --root "$gapsroot" --state-root "$gaps_state" 2>&1); rc=$?
+artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if ((rc != 0)) || ! python3 - "$artifact" <<'PY'
+import json,pathlib,sys
+artifact=pathlib.Path(sys.argv[1])
+assert json.loads((artifact/"proposal.json").read_text())["findings"] == []
+assert (artifact/"gaps.md").read_text() == "# Gaps\n\nNo gaps recorded\n"
+PY
+then gaps_ok=false; fi
+out=$("$runner" --root "$empty" --state-root "$tmp/gaps-empty-state" 2>&1); rc=$?
+artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
+if ((rc != 0)) || ! python3 - "$artifact" <<'PY'
+import pathlib,sys
+artifact=pathlib.Path(sys.argv[1])
+gaps=artifact/"gaps.md"
+assert not gaps.exists() or gaps.read_text() == "# Gaps\n\nNo gaps recorded\n"
+PY
+then gaps_ok=false; fi
+if [[ $gaps_ok == true ]]; then pass gaps_from_findings; else fail gaps_from_findings 'gaps.md differs from proposal findings or empty result'; fi
 out=$($runner --root "$empty" --state-root "$tmp/state" 2>&1); artifact=$(sed -n 's/^PROJECT-INIT .* artifacts=//p' <<<"$out")
 if [[ -s $artifact/scaffold-plan.md ]]; then pass full_empty_scaffold_plan; else fail full_empty_scaffold_plan 'scaffold-plan.md missing or empty'; fi
 
