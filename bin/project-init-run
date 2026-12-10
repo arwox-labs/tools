@@ -12,6 +12,17 @@ root=.
 state_root=/root/workspaces/tools/state/project-init
 seen_dry=0 seen_root=0 seen_state=0
 runner_dir=$(dirname "$(realpath "$0")")
+print_gitignore_report() {
+  local check=/root/workspaces/tools/bin/gitignore-baseline-check output verdict
+  if [[ -x $check ]]; then
+    output=$("$check" --root "$root" 2>/dev/null)
+    verdict=$(awk '$1 == "GITIGNORE:" {print $2; exit}' <<<"$output")
+    [[ -n $verdict ]] || verdict=UNAVAILABLE
+  else
+    verdict=UNAVAILABLE
+  fi
+  printf 'GITIGNORE: %s\n' "$verdict"
+}
 rc_for() {
   python3 -c 'import os,sys; sys.path.insert(0, os.path.dirname(sys.argv[1])); from _project_init import rc_for; print(rc_for(sys.argv[2]))' "$runner_dir/_project_init.py" "$1"
 }
@@ -58,12 +69,14 @@ diagnosis=-
 case $verdict in
   OFF)
     printf 'PROJECT-INIT mode=%s verdict=%s class=- artifacts=-\n' "$mode" "$verdict"
+    print_gitignore_report
     printf 'REUSED from=-\nPASSPORT: FAIL: off\n'
     exit "$(rc_for "$verdict")" ;;
   INVALID|CONFLICT)
     diagnosis=$verdict
     if [[ $dry_run == 0 ]]; then
       printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+      print_gitignore_report
       printf 'REUSED from=-\nPASSPORT: FAIL: %s\n' "${verdict,,}"
       exit "$(rc_for "$verdict")"
     fi ;;
@@ -71,6 +84,7 @@ case $verdict in
     diagnosis=ERROR
     if [[ $dry_run == 0 ]]; then
       printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+      print_gitignore_report
       printf 'REUSED from=-\nPASSPORT: FAIL: checker-error\n'
       exit "$(rc_for "$verdict")"
     fi ;;
@@ -84,23 +98,26 @@ path_within() {
 }
 if path_within "$state_root" "$root"; then
   printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+  print_gitignore_report
   printf 'REUSED from=-\nPASSPORT: FAIL: state-root-inside-project\n'
   exit 5
 fi
 id_dir="$state_root/$id"
 resolved_id=$(realpath -m "$id_dir") || resolved_id=
-if ! path_within "$resolved_id" "$state_root" || [[ $resolved_id == "$state_root" ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"; exit 5; fi
+if ! path_within "$resolved_id" "$state_root" || [[ $resolved_id == "$state_root" ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"; print_gitignore_report; printf 'REUSED from=-\nPASSPORT: FAIL: state-root-escape\n'; exit 5; fi
 walk=$state_root
 IFS=/ read -r -a id_parts <<< "${id_dir#"$state_root"/}"
 for part in "${id_parts[@]}"; do
   walk=${walk%/}/$part
-  if [[ -L $walk ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"; exit 5; fi
+  if [[ -L $walk ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"; print_gitignore_report; printf 'REUSED from=-\nPASSPORT: FAIL: state-root-escape\n'; exit 5; fi
 done
 mkdir -p "$id_dir" || exit 5
 resolved_id=$(realpath -m "$id_dir") || resolved_id=
 if [[ -L $id_dir ]] || ! path_within "$resolved_id" "$state_root" || [[ $resolved_id == "$state_root" ]]; then
   rmdir "$id_dir" 2>/dev/null || :
-  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"
+  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+  print_gitignore_report
+  printf 'REUSED from=-\nPASSPORT: FAIL: state-root-escape\n'
   exit 5
 fi
 prefix="$id_dir/"
@@ -112,12 +129,14 @@ while [[ -e $candidate ]]; do
   suffix=$((suffix + 1)); candidate="$id_dir/$kind-$stamp-$suffix"
 done
 resolved_candidate=$(realpath -m "$candidate") || resolved_candidate=
-if ! path_within "$resolved_candidate" "$state_root" || [[ $resolved_candidate == "$state_root" ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"; exit 5; fi
+if ! path_within "$resolved_candidate" "$state_root" || [[ $resolved_candidate == "$state_root" ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"; print_gitignore_report; printf 'REUSED from=-\nPASSPORT: FAIL: state-root-escape\n'; exit 5; fi
 mkdir "$candidate" || exit 5
 resolved_candidate=$(realpath -m "$candidate") || resolved_candidate=
 if [[ -L $candidate ]] || ! path_within "$resolved_candidate" "$state_root" || [[ $resolved_candidate == "$state_root" ]]; then
   rmdir "$candidate" 2>/dev/null || :
-  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\nREUSED from=-\nPASSPORT: FAIL: state-root-escape\n' "$mode" "$verdict" "$class"
+  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+  print_gitignore_report
+  printf 'REUSED from=-\nPASSPORT: FAIL: state-root-escape\n'
   exit 5
 fi
 artifacts=$candidate
@@ -279,11 +298,13 @@ PY
 write_rc=$?
 if ((write_rc != 0)); then
   printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=%s\n' "$mode" "$verdict" "$class" "$artifacts"
+  print_gitignore_report
   printf 'REUSED from=-\nPASSPORT: FAIL: artifact-write-error\n'
   exit 5
 fi
 reused=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["reused_from"] or "none")' "$candidate/proposal.json") || reused=none
 printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=%s\n' "$mode" "$verdict" "$class" "$artifacts"
+print_gitignore_report
 printf 'REUSED from=%s\n' "$reused"
 if [[ $diagnosis != - ]]; then
   printf 'PASSPORT: FAIL: %s\n' "${diagnosis,,}"

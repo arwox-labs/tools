@@ -62,3 +62,6 @@ docs/codex-audit/*/out-*/
 # agent run leftovers (atom gitignore-prev)
 *.prev
 *.transcript.jsonl.prev
+
+# nested repo verdicts (dcfg-z4gtt.7)
+/.agent-work/trash-*

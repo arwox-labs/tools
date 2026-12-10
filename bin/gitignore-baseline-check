@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -u
+
+readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+readonly DEFAULT_TEMPLATE="/root/workspaces/tools/templates/gitignore.baseline"
+readonly START='# >>> ARWOX baseline (managed by tools/bin/git-init-safe; do not edit inside)'
+readonly END='# <<< ARWOX baseline'
+
+usage() {
+  printf 'Usage: %s [--root DIR] [--json]\n' "${0##*/}" >&2
+  exit 2
+}
+
+root=.
+json=0
+while (($#)); do
+  case $1 in
+    --root) (($# >= 2)) || usage; root=$2; shift 2 ;;
+    --json) json=1; shift ;;
+    *) usage ;;
+  esac
+done
+
+root=$(cd -- "$root" 2>/dev/null && pwd -P) || { root=${root:-.}; }
+file="$root/.gitignore"
+template=${ARWOX_GITIGNORE_TEMPLATE:-$DEFAULT_TEMPLATE}
+if [[ ! -f $file ]]; then
+  verdict=MISSING; code=5
+elif [[ ! -f $template ]]; then
+  printf 'Template unavailable: %s\n' "$template" >&2
+  exit 2
+else
+  starts=$(awk -v m="$START" '$0 == m { n++ } END { print n+0 }' "$file")
+  ends=$(awk -v m="$END" '$0 == m { n++ } END { print n+0 }' "$file")
+  if (( starts == 0 && ends == 0 )); then
+    verdict=MISSING; code=3
+  elif (( starts != 1 || ends != 1 )); then
+    verdict=MALFORMED; code=3
+  else
+    actual=$(mktemp)
+    expected=$(mktemp)
+    trap 'rm -f -- "$actual" "$expected"' EXIT
+    awk -v s="$START" -v e="$END" '$0 == s { inside=1; next } $0 == e { inside=0; next } inside { print }' "$file" > "$actual"
+    cp -- "$template" "$expected"
+    if cmp -s -- "$actual" "$expected"; then
+      verdict=PASS; code=0
+    else
+      verdict=DRIFT; code=4
+      diff -u --label 'template body' --label 'gitignore body' "$expected" "$actual" | head -n 20 || :
+    fi
+  fi
+fi
+if (( json )); then
+  printf '{"verdict":"%s","root":"%s"}\n' "$verdict" "$root"
+else
+  printf 'GITIGNORE: %s %s\n' "$verdict" "$root"
+fi
+exit "$code"
