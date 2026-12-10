@@ -41,5 +41,11 @@ if (( $? == 0 )); then
     ((passed += 1))
 fi
 
-printf 'PASS %s/4\n' "$passed"
-(( passed == 4 ))
+output=$("$watchdog" --kill --ps-file /dev/null 2>&1)
+rc=$?
+if (( rc == 2 )) && [[ $output == 'REFUSE: --kill requires explicit --max-age' ]]; then
+    ((passed += 1))
+fi
+
+printf 'PASS %s/5\n' "$passed"
+(( passed == 5 ))
