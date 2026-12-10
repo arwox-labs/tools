@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -u
+
+save=$(cd -- "$(dirname -- "$0")" && pwd -P)/agent-runs-save
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$scratch"' EXIT
+python=$(command -v python3)
+mkdir -p -- "$scratch/bin"
+
+# Use the real exporter with a synthetic database; never read live transcripts.
+"$python" - "$scratch" "$python" <<'PY'
+import pathlib
+import sqlite3
+import sys
+
+root = pathlib.Path(sys.argv[1])
+with sqlite3.connect(root / 'sessions.db') as conn:
+    conn.executescript('''
+        CREATE TABLE session (id TEXT, directory TEXT, parent_id TEXT,
+                              time_created INTEGER, time_updated INTEGER, title TEXT);
+        INSERT INTO session VALUES ('fixture-session', '', NULL, 1796860800000,
+                                    1796860800000, 'archive fixture');
+        CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+        INSERT INTO message VALUES ('msg', 'fixture-session', 1796860800000,
+                                    '{"role":"user","content":"synthetic transcript"}');
+        CREATE TABLE part (id TEXT, session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
+    ''')
+wrapper = root / 'bin' / 'python3'
+wrapper.write_text('#!' + sys.argv[2] + '\n' + '''import os, runpy, sqlite3, sys
+connect = sqlite3.connect
+def fixture_connect(database, *args, **kwargs):
+    if database == 'file:/root/.local/share/opencode/opencode.db?mode=ro':
+        database = 'file:' + os.environ['ARCHIVE_TEST_DB'] + '?mode=ro'
+    return connect(database, *args, **kwargs)
+sqlite3.connect = fixture_connect
+sys.argv = sys.argv[1:]
+if sys.argv[0] == '-':
+    exec(compile(sys.stdin.read(), '<stdin>', 'exec'))
+elif sys.argv[0] == '-c':
+    code = sys.argv.pop(1)
+    exec(code)
+else:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+''', encoding='utf-8')
+wrapper.chmod(0o755)
+PY
+export ARCHIVE_TEST_DB="$scratch/sessions.db"
+export PATH="$scratch/bin:$PATH"
+repo="$scratch/repo with spaces"
+git init -q --initial-branch=main "$repo" || exit 1
+# Match the repository's existing ignore policy without creating a tracked file.
+mkdir -p -- "$repo/.git/info"
+printf '/.agent-work/\n' >> "$repo/.git/info/exclude"
+
+passed=0
+failed=0
+check() {
+  local name=$1
+  shift
+  if "$@"; then
+    printf 'PASS: %s\n' "$name"
+    passed=$((passed + 1))
+  else
+    printf 'FAIL: %s\n' "$name"
+    failed=$((failed + 1))
+  fi
+}
+run_save() {
+  "$save" --session fixture-session --repo "$repo" "$@"
+}
+check_default() {
+  local output
+  output=$(run_save --no-commit) || return 1
+  [[ $output == *'file=.agent-work/agent-runs/2026-12-10/'*'commit=none' ]] || return 1
+  [[ ! -e $repo/docs ]] || return 1
+  [[ -f $repo/.agent-work/agent-runs/2026-12-10/manifest.json ]] || return 1
+  grep -rq 'synthetic transcript' "$repo/.agent-work/agent-runs/2026-12-10"
+}
+check_clean() {
+  run_save --no-commit >/dev/null || return 1
+  [[ -z $(git -C "$repo" status --porcelain) ]]
+}
+check_ignored() {
+  local output
+  output=$(run_save) || return 1
+  [[ $output == *'commit=none' && -z $(git -C "$repo" status --porcelain) ]]
+}
+check_override() {
+  local output
+  output=$(run_save --dir "$scratch/external archive" --no-commit) || return 1
+  [[ $output == *"file=$scratch/external archive/2026-12-10/"* ]] || return 1
+  [[ -f $scratch/external\ archive/2026-12-10/manifest.json && ! -e $repo/docs ]]
+}
+check_relative() {
+  run_save --dir '.agent-work/custom archive' --no-commit >/dev/null || return 1
+  [[ -f $repo/.agent-work/custom\ archive/2026-12-10/manifest.json ]]
+}
+check_exit() {
+  local expected=$1 actual
+  shift
+  "$save" "$@" >/dev/null 2>&1
+  actual=$?
+  ((actual == expected))
+}
+check syntax bash -n "$save"
+check default-path check_default
+check clean-tree check_clean
+check ignored-staging check_ignored
+check external-override check_override
+check relative-override check_relative
+check missing-dir-argument check_exit 2 --dir
+check missing-session check_exit 3 --session unknown --repo "$repo"
+check invalid-repo check_exit 4 --session fixture-session --repo "$scratch"
+printf 'RESULT: %d passed, %d failed\n' "$passed" "$failed"
+((failed == 0))
