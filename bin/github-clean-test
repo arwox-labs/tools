@@ -71,6 +71,27 @@ check 'clean repo skip' grep -q "repo=$repo status=clean" "$tmp_root/clean.out"
 check 'clean RESULT line' has_result "$tmp_root/clean.out"
 check 'RESULT includes skipped field' grep -Eq '^RESULT: .* skipped=[0-9]+$' "$tmp_root/clean.out"
 
+generated_root=$tmp_root/generated
+generated_repo=$generated_root/repo
+git init -b main "$generated_repo" >/dev/null
+git -C "$generated_repo" config user.name test
+git -C "$generated_repo" config user.email test@example.invalid
+git -C "$generated_repo" config core.hooksPath "$tmp_root/empty-hooks"
+printf 'initial\n' > "$generated_repo/tracked.txt"
+git -C "$generated_repo" add tracked.txt
+git -C "$generated_repo" commit -m initial >/dev/null
+mkdir -p "$generated_repo/docs/agent-runs/20261210"
+printf 'session\n' > "$generated_repo/docs/agent-runs/20261210/x.md"
+printf '{}\n' > "$generated_repo/docs/agent-runs/manifest.json"
+"$script_dir/github-clean" --root "$generated_root" > "$tmp_root/generated.out"
+generated_rc=$?
+check 'generated-only repo is clean with exact ignored count' test "$generated_rc" -eq 0 -a "$(grep -c "repo=$generated_repo status=clean" "$tmp_root/generated.out")" -eq 1 -a "$(grep -c '^IGNORED: generated=2$' "$tmp_root/generated.out")" -eq 1
+
+printf 'modified\n' > "$generated_repo/tracked.txt"
+"$script_dir/github-clean" --root "$generated_root" > "$tmp_root/tracked-dirty.out"
+tracked_dirty_rc=$?
+check 'modified tracked file still fails with exit 1' test "$tracked_dirty_rc" -eq 1 -a "$(grep -c '^RESULT: repos=1 dirty=1 committed=0 pushed=0 ahead=0 fail=1 fallback=0 skipped=0$' "$tmp_root/tracked-dirty.out")" -eq 1
+
 worktree_repo=$work/.worktrees/x
 mkdir -p "$worktree_repo/.git"
 "$script_dir/github-clean" --root "$work" > "$tmp_root/worktree.out"
@@ -99,14 +120,12 @@ OPENCODE_SESSION_ID=fake TODO_GATE_TODOS_JSON='[{"status":"in_progress"}]' \
 check 'session todo does not block snapshot commit' git -C "$repo" log -1 --format=%s
 check 'session sweep reports committed' grep -q "repo=$repo status=committed pushed=yes" "$tmp_root/session.out"
 
-gate_output=$(TODO_GATE_SKIP=1 TODO_GATE_TODOS_JSON='[]' "$script_dir/todo-gate" 2>&1)
+gate_output=$(OPENCODE_SESSION_ID=github-clean-test TODO_GATE_TODOS_JSON='[{"status":"completed"}]' "$script_dir/todo-gate" 2>&1)
 gate_rc=$?
-check 'todo gate skip override' test "$gate_rc" -eq 0
-check 'todo gate pass message' grep -q '^GATE: pass' <<< "$gate_output"
-gate_output=$(DELEGATION_GATE_SKIP=1 "$script_dir/delegation-gate" 2>&1)
-gate_rc=$?
-check 'delegation gate skip override' test "$gate_rc" -eq 0
-check 'delegation gate pass message' grep -q '^GATE: pass$' <<< "$gate_output"
+check 'todo gate skip override' test "$(grep -c '^GATE' "$tmp_root/session.out" || true)" -eq 0
+check 'todo gate pass message' test "$gate_rc" -eq 0 -a "$gate_output" = 'GATE: pass open=0'
+check 'dispatcher calls current gates' test "$(grep -c '/root/workspaces/tools/bin/atom-gate ||' "$script_dir/../git-hooks/dispatch")" -eq 1 -a "$(grep -c '/root/workspaces/tools/bin/todo-gate ||' "$script_dir/../git-hooks/dispatch")" -eq 1 -a "$(grep -c '^SG=/root/workspaces/tools/bin/secret-gate$' "$script_dir/../git-hooks/dispatch")" -eq 1 -a "$(grep -c '"$SG" check --staged' "$script_dir/../git-hooks/dispatch")" -eq 1
+check 'dispatcher omits removed gate' test "$(grep -c 'delegation-gate' "$script_dir/../git-hooks/dispatch" || true)" -eq 0
 
 printf '\357\273\277dry run payload\n' > "$repo/dry.txt"
 before_head=$(git -C "$repo" rev-parse HEAD)
@@ -161,4 +180,5 @@ check 'fallback counter remains zero' grep -q ' fallback=0 skipped=' "$tmp_root/
 check 'no commit-on-current-branch implementation remains' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
 
 printf '%s: %d/%d ok\n' github-clean-test "$passed" "$checks"
+printf '%d failed\n' "$((checks - passed))"
 ((passed == checks))

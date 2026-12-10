@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tool_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+printf 'Do X [R1]\nDo Y [R2]\n' > "$scratch/request.txt"
+
+python3 - "$scratch/session.db" <<'PY'
+import json
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('''CREATE TABLE session_part (
+        message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT,
+        time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+        data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal))''')
+    todos = [
+        {"content": "Do X [R1]", "status": "completed"},
+        {"content": "Do Y [R2]", "status": "pending"},
+    ]
+    data = {"type": "tool", "tool": "todowrite", "state": {"input": {"todos": todos}}}
+    db.execute("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+               ('msg1', 'test-session', 0, 'tool', 'call1', 1, 1, json.dumps(data)))
+PY
+
+passed=0
+failed=0
+check_case() {
+    local expected_rc=$1 expected_missing=$2 output rc=0
+    output=$("$tool_dir/requirement-check" --request "$scratch/request.txt" \
+        --session test-session --db "$scratch/session.db") || rc=$?
+    if [[ $rc -eq $expected_rc && $output == "REQUIREMENT-CHECK: markers=2 covered=$((2 - expected_rc)) missing=$expected_missing" ]]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        printf 'FAIL: expected rc=%s missing=%s; got rc=%s %s\n' \
+            "$expected_rc" "$expected_missing" "$rc" "$output" >&2
+    fi
+}
+
+check_case 1 R2
+python3 - "$scratch/session.db" <<'PY'
+import json
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    todos = [
+        {"content": "Do X [R1]", "status": "completed"},
+        {"content": "Do Y [R2]", "status": "completed"},
+    ]
+    data = {"type": "tool", "tool": "todowrite", "state": {"output": {"todos": todos}}}
+    db.execute("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+               ('msg2', 'test-session', 0, 'tool', 'call2', 2, 2, json.dumps(data)))
+PY
+check_case 0 none
+printf 'requirement-check-test: %s passed, %s failed\n' "$passed" "$failed"
+[[ $failed -eq 0 ]]

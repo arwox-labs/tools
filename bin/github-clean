@@ -73,9 +73,29 @@ while IFS= read -r -d '' repo; do
   [[ -d $repo/.git || -f $repo/.git ]] || continue
 
   ((repos+=1))
-  if ! status=$(git -C "$repo" status --porcelain 2>/dev/null); then
+  if ! status=$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null); then
     printf 'repo=%s status=skip reason=git-error\n' "$repo"
     ((fail+=1)); continue
+  fi
+  filtered_status=
+  generated=0
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    path=${line:3}
+    # Keep renames/copies: their other path may be a real working-tree change.
+    if [[ ${line:0:2} != *R* && ${line:0:2} != *C* ]]; then
+      path=${path#\"}
+      path=${path%\"}
+      case "$path" in
+        docs/agent-runs/*|manifest.json|*/manifest.json)
+          ((generated+=1)); continue ;;
+      esac
+    fi
+    filtered_status+="$line"$'\n'
+  done <<< "$status"
+  status=$filtered_status
+  if ((generated > 0)); then
+    printf 'IGNORED: generated=%d\n' "$generated"
   fi
   if [[ -z $status ]]; then
     upstream_count=$(git -C "$repo" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null || true)

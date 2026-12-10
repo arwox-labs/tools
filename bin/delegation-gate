@@ -23,14 +23,64 @@ if [ ! -x "$audit" ] || [ -z "$timeout_bin" ]; then
   exit 0
 fi
 
-output=$("$timeout_bin" 20s "$audit" --session "$session_id" 2>&1)
+json_mode=0
+audit_args=(--session "$session_id")
+if command -v jq >/dev/null 2>&1; then
+  json_mode=1
+  audit_args+=(--json)
+fi
+output=$("$timeout_bin" 20s "$audit" "${audit_args[@]}" 2>&1)
 audit_rc=$?
 if [ -n "$output" ]; then
   printf '%s\n' "$output"
 fi
 
+verdict=
+write_repo=
+codex=
+shell_budgeted=
+if [ "$json_mode" -eq 1 ]; then
+  fields=$(printf '%s\n' "$output" | jq -er '
+    select((.verdict | type) == "string") |
+    select([.write_repo, .codex, .shell_budgeted] |
+      all(type == "number" and . >= 0 and . == floor)) |
+    [.verdict, .write_repo, .codex, .shell_budgeted] | @tsv
+  ' 2>/dev/null) || fields=
+  IFS=$'\t' read -r verdict write_repo codex shell_budgeted <<< "$fields"
+else
+  write=
+  edit=
+  for field in $output; do
+    case "$field" in
+      verdict=*) verdict=${field#*=} ;;
+      write_repo=*) write_repo=${field#*=} ;;
+      write=*) write=${field#*=} ;;
+      edit=*) edit=${field#*=} ;;
+      codex=*) codex=${field#*=} ;;
+      shell_budgeted=*) shell_budgeted=${field#*=} ;;
+    esac
+  done
+  if [ -z "$write_repo" ] && [[ "$write" =~ ^[0-9]+$ ]] && [[ "$edit" =~ ^[0-9]+$ ]]; then
+    write_repo=$((10#$write + 10#$edit))
+  fi
+fi
+[ "$verdict" = FAIL ] && audit_rc=2
+
 case "$audit_rc" in
   2)
+    # ponytail: ceiling: this trailer is the only bypass.
+    message_file=$(git rev-parse --git-path COMMIT_EDITMSG 2>/dev/null) || message_file=
+    if { [ -r "$message_file" ] && grep -q '^DELEGATION-EXEMPT: .\+$' "$message_file"; } ||
+      git log -1 --format=%B 2>/dev/null | grep -q '^DELEGATION-EXEMPT: .\+$'; then
+      echo 'GATE: exempt delegation'
+      exit 0
+    fi
+    if [ "$verdict" = FAIL ] && [[ "$write_repo" =~ ^0+$ ]] &&
+      [[ "$codex" =~ ^[0-9]+$ ]] && [ "$codex" -gt 0 ] &&
+      [[ "$shell_budgeted" =~ ^[0-9]+$ ]]; then
+      echo "GATE: pass over-budget (shell_budgeted=$shell_budgeted codex=$codex): delegate next atom"
+      exit 0
+    fi
     echo 'GATE: block delegation audit failed'
     [ "$warn_only" -eq 1 ] && exit 0
     exit 1

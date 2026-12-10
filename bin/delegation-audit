@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import re
+import shlex
 import sqlite3
 import sys
 import time
@@ -31,18 +33,14 @@ def verdict_for(counts, max_shell, max_write):
         return "FAIL"
     if counts["todos"] == 0 and counts["parts"] > 50:
         return "FAIL"
-    over_budget = counts["shell"] > max_shell
-    if counts["codex"] == 0 and over_budget:
-        return "FAIL"
-    if counts["codex"] > 0 and over_budget:
-        return "WARN"
-    return "PASS"
+    return "FAIL" if counts.get("shell_budgeted", counts["shell"]) > max_shell else "PASS"
 
 
 def inspect_session(session_id, window_minutes=60, now_ms=None):
     cutoff = (int(time.time() * 1000) if now_ms is None else now_ms) - window_minutes * 60000
     conn = sqlite3.connect("file:" + DB_PATH + "?mode=ro", uri=True)
     try:
+        conn.create_function("charge_shell", 1, charge_shell)
         row = conn.execute(
             """SELECT COUNT(*),
                       SUM(CASE WHEN json_extract(data, '$.name') = 'shell' THEN 1 ELSE 0 END),
@@ -50,7 +48,11 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
                       SUM(CASE WHEN COALESCE(json_extract(data, '$.input.command'),
                                              json_extract(data, '$.state.input.command'), '')
                                     LIKE '%codex-role%' THEN 1 ELSE 0 END),
-                      SUM(CASE WHEN instr(data, 'RUNNER role=') > 0 THEN 1 ELSE 0 END)
+                      SUM(CASE WHEN instr(data, 'RUNNER role=') > 0 THEN 1 ELSE 0 END),
+                      SUM(CASE WHEN json_extract(data, '$.name') = 'shell'
+                               THEN charge_shell(COALESCE(json_extract(data, '$.input.command'),
+                                                          json_extract(data, '$.state.input.command')))
+                               ELSE 0 END)
                  FROM session_part WHERE session_id = ? AND time_created >= ?""",
             (session_id, cutoff),
         ).fetchone()
@@ -99,7 +101,7 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
             input_data = state.get("input", {}) if isinstance(state, dict) else {}
             todo_list = input_data.get("todos", []) if isinstance(input_data, dict) else []
             todos = len(todo_list) if isinstance(todo_list, list) else 0
-        counts = dict(zip(("parts", "shell", "edit", "codex", "runner"),
+        counts = dict(zip(("parts", "shell", "edit", "codex", "runner", "shell_budgeted"),
                           (int(value or 0) for value in row)))
         counts.update(write=write, edit=edit, write_repo=write + edit, docs=docs, todos=todos)
         return counts
@@ -134,9 +136,103 @@ def main(argv=None):
         else:
             print("WARN: lead over budget (write={write} shell={shell} codex={codex}) — delegate next atom".format(**counts))
     else:
-        print("session={session} window={window}m parts={parts} shell={shell} write={write} docs={docs} edit={edit} codex={codex} runner={runner} todos={todos} verdict={verdict}".format(
+        print("session={session} window={window}m parts={parts} shell={shell} shell_budgeted={shell_budgeted} write={write} docs={docs} edit={edit} codex={codex} runner={runner} todos={todos} verdict={verdict}".format(
             session=args.session, **counts))
     return {"PASS": 0, "WARN": 1, "FAIL": 2}[counts["verdict"]]
+
+
+def charge_shell(command):
+    if not isinstance(command, str):
+        return 1
+    # ponytail: Only cd, timeout, env, output redirects and tail/head/tee wrappers
+    # are understood; this is the normaliser's ceiling, not a shell parser.
+    if re.search(r"[\n\r`]|\$\(|<<", command):
+        return 1
+    word = r'''(?:[^\s;&|<>`$\\()'\"]+|'[^']*'|"[^"$`\\]*")'''
+    duration = r"\d+(?:\.\d+)?[smhd]?"
+    timeout_option = (
+        rf"(?:(?:-s|--signal)\s+{word}|--signal=\S+|"
+        rf"(?:-k|--kill-after)\s+{duration}|(?:-k|--kill-after=){duration})\s+"
+    )
+    wrapper = (
+        rf"^(?:cd\s+{word}\s*&&\s*|"
+        rf"timeout\s+(?:{timeout_option})*{duration}\s+|"
+        rf"env\s+(?:[A-Za-z_][A-Za-z_0-9]*={word}\s+)+)"
+    )
+    command = command.strip()
+    while True:
+        stripped = re.sub(wrapper, "", command, count=1)
+        if stripped == command:
+            break
+        command = stripped.lstrip()
+    command = re.split(r"&&|\|\||;", command, maxsplit=1)[0].strip()
+    command = re.sub(
+        rf"\s*\|\s*(?:(?:tail|head)\s+(?:-n\s+)?-?\d+|tee\s+{word})\s*$",
+        "", command,
+    )
+    command = re.sub(rf"2>&1|(?<![0-9<>])>\s*{word}", "", command)
+    if re.search(r"[\n\r;&|<>`$\\()]", command):
+        return 1
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return 1
+    if not args or "-c" in args:
+        return 1
+
+    if args[0] == "timeout":
+        args = args[1:]
+        duration = r"\d+(?:\.\d+)?[smhd]?"
+        while args:
+            if args[0] in {"-s", "--signal", "-k", "--kill-after"}:
+                if len(args) < 2:
+                    return 1
+                if args[0] in {"-k", "--kill-after"} and not re.fullmatch(duration, args[1]):
+                    return 1
+                args = args[2:]
+            elif args[0].startswith("--signal=") and args[0] != "--signal=":
+                args = args[1:]
+            elif re.fullmatch(r"(?:-k|--kill-after=)" + duration, args[0]):
+                args = args[1:]
+            else:
+                break
+        if len(args) < 2 or not re.fullmatch(duration, args[0]):
+            return 1
+        args = args[1:]
+
+    program, *args = args
+    if program == "cd":
+        return int(len(args) != 1)
+    if program in ("git", "/usr/bin/git", "gh", "/usr/bin/gh"):
+        if args[:1] == ["-C"] and program in ("git", "/usr/bin/git"):
+            args = args[2:]
+        if program in ("git", "/usr/bin/git"):
+            if not args or args[0] not in {"status", "add", "commit", "push"}:
+                return 1
+            if any(a.startswith(("--exec", "--edit", "--interactive", "--patch",
+                                 "--paginate", "--no-verify")) or
+                   a in {"-e", "-i", "-p", "-v"} for a in args[1:]):
+                return 1
+            if args[0] == "commit" and not any(
+                a in {"-m", "--message", "-F", "--file", "--no-edit"}
+                for a in args[1:]
+            ):
+                return 1
+            return 0
+        return int(args[:2] not in (
+            ["pr", "create"], ["pr", "view"], ["pr", "checks"],
+            ["pr", "status"], ["pr", "merge"],
+        ) or "--web" in args or "--editor" in args)
+
+    prefix = "/root/workspaces/tools/bin/"
+    tool = program.removeprefix(prefix).removeprefix("tools/bin/")
+    if program not in (tool, prefix + tool, "tools/bin/" + tool):
+        return 1
+    return int(tool not in {
+        "codex-role", "codex-swarm", "contour-push", "git-sync",
+        "delegation-audit", "delegation-gate", "atom-gate", "todo-gate",
+        "commit-gate", "secret-gate", "close-gate", "goal-gate", "journal-gate",
+    })
 
 
 if __name__ == "__main__":

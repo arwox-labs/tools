@@ -1,4 +1,7 @@
-#!/usr/bin/env python3
+#!/usr/bin/env bash
+""":"
+exec python3 -B "$0" "$@"
+":"""
 import importlib.util
 from importlib.machinery import SourceFileLoader
 import json
@@ -6,6 +9,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from unittest.mock import patch
 
 SCRIPT = "/root/workspaces/tools/bin/delegation-audit"
 loader = SourceFileLoader("delegation_audit", SCRIPT)
@@ -40,10 +44,75 @@ check(audit.verdict_for({"codex": 1, "shell": 0, "write": 1, "todos": 1, "parts"
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 1, "todos": 1, "parts": 1}, 20, 0) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 1, "parts": 0}, 20, 0) == "PASS")
 check(audit.verdict_for({"codex": 2, "shell": 0, "write": 1, "todos": 1, "parts": 1}, 20, 0) == "FAIL")
-check(audit.verdict_for({"codex": 12, "shell": 48, "write": 0, "todos": 1, "parts": 1}, 20, 0) == "WARN")
+check(audit.verdict_for({"codex": 12, "shell": 48, "shell_budgeted": 48, "write": 0, "todos": 1, "parts": 1}, 20, 0) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 1, "write": 0, "todos": 1, "parts": 1}, 20, 0) == "PASS")
 check(audit.verdict_for({"codex": 2, "shell": 0, "write": 0, "edit": 1, "todos": 1, "parts": 1}, 20, 0) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 1, "write": 0, "edit": 0, "todos": 1, "parts": 1}, 20, 0) == "PASS")
+
+for command, expected in [
+    ("cd /root/workspaces && tools/bin/codex-role builder x.md", 0),
+    ("timeout 900 tools/bin/codex-role builder x.md --project /root/workspaces", 0),
+    ("cd /root && git status --porcelain", 0),
+    ("timeout 300 tools/bin/delegation-audit --session x && sed -n 1,5p y", 0),
+    ("cd /root && git status | head", 1),
+    ("cd /root/workspaces && timeout 900 tools/bin/codex-role builder x.md 2>&1 | tail -2", 0),
+    ("cd /root && git status --porcelain", 0),
+    ("timeout 300 tools/bin/delegation-audit --session x | tail -1", 0),
+    ("grep x | head -3", 1),
+    ("sed -n 1,5p f > /tmp/x", 1),
+    ("cd /root && python3 -c 'print(1)'", 1),
+]:
+    check(audit.charge_shell(command) == expected)
+
+connect = sqlite3.connect
+db = connect(":memory:")
+db.executescript("""
+CREATE TABLE session(id);
+CREATE TABLE session_v2(id);
+CREATE TABLE todo(session_id);
+CREATE TABLE session_part(session_id, type, time_created, ordinal, data);
+INSERT INTO session VALUES ('s');
+INSERT INTO todo VALUES ('s');
+""")
+
+
+def add(t, command, nested=False):
+    payload = {"command": command}
+    row = {"name": "shell", "state": {"input": payload}} if nested else {
+        "name": "shell", "input": payload}
+    db.execute("INSERT INTO session_part VALUES ('s','tool',?,0,?)",
+               (t, json.dumps(row)))
+    db.commit()
+
+
+def snapshot(*args, **kwargs):
+    copy = connect(":memory:")
+    db.backup(copy)
+    return copy
+
+
+def verify(t, raw, charged, expected):
+    with patch.object(sqlite3, "connect", snapshot):
+        counts = audit.inspect_session("s", now_ms=t)
+    check((counts["shell"], counts["shell_budgeted"]) == (raw, charged))
+    check(audit.verdict_for(counts, 20, 0) == expected)
+
+
+for _ in range(20):
+    add(0, "pytest -q")
+delivery = ["git status", "git push", "gh pr checks",
+            "/root/workspaces/tools/bin/delegation-gate",
+            "/root/workspaces/tools/bin/codex-role builder atom.md"]
+for cmd in delivery:
+    add(1, cmd, nested=True)
+verify(1, 25, 20, "PASS")
+add(2, "git status && pytest -q", nested=True)
+verify(2, 26, 20, "PASS")
+later = 2 + 60 * 60 * 1000 + 1
+for cmd in delivery:
+    add(later, cmd)
+verify(later, 5, 0, "PASS")
+db.close()
 
 session = os.environ.get("OPENCODE_SESSION_ID")
 if session:
