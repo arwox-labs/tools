@@ -66,5 +66,8 @@ for line in lines:
         if re.search(r"\b(?:mv|rm|unlink|chmod)\s+[^;\n]*?(?<![\w.-])" + core + r"(?![\w.-])", command):
             fail("CORE-FILE-OP")
 
+if not re.search(r"^## Fail condition[ \t]*$", card, re.MULTILINE) and not re.search(r"^BLOCKED:\s*\S", card, re.MULTILINE):
+    fail("NO-STOP-PATH")
+
 print("PREFLIGHT: PASS")
 PY
