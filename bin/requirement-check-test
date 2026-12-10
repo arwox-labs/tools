@@ -57,5 +57,28 @@ with sqlite3.connect(sys.argv[1]) as db:
                ('msg2', 'test-session', 0, 'tool', 'call2', 2, 2, json.dumps(data)))
 PY
 check_case 0 none
+python3 - "$scratch/session.db" <<'PY'
+import json
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    data = {"type": "tool", "name": "todowrite", "state": {"input": {"todos": [
+        {"content": "[R1] x", "status": "completed"},
+    ]}}}
+    db.execute("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+               ('msg3', 'real-session', 0, 'tool', 'call3', 3, 3, json.dumps(data)))
+PY
+printf 'Do X [R1]\n' > "$scratch/real-request.txt"
+rc=0
+output=$("$tool_dir/requirement-check" --request "$scratch/real-request.txt" \
+    --session real-session --db "$scratch/session.db") || rc=$?
+if [[ $rc -eq 0 && $output == "REQUIREMENT-CHECK: markers=1 covered=1 missing=none" ]]; then
+    passed=$((passed + 1))
+else
+    failed=$((failed + 1))
+    printf 'FAIL: real-shape expected rc=0 covered=1 missing=none; got rc=%s %s\n' \
+        "$rc" "$output" >&2
+fi
 printf 'requirement-check-test: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
