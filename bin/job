@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+set -u
+
+base=/root/workspaces/tools/state/jobs
+
+usage() {
+  printf 'Usage: job start <name> <command...> | status <name> | stop <name> | list\n' >&2
+  exit 2
+}
+
+valid_name() {
+  [[ $1 =~ ^[A-Za-z0-9._-]+$ && $1 != . && $1 != .. ]]
+}
+
+is_running() {
+  local pid=$1
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+
+case ${1-} in
+  start)
+    (($# >= 3)) || usage
+    name=$2
+    valid_name "$name" || { printf 'Invalid job name: %s\n' "$name" >&2; exit 2; }
+    shift 2
+    for required in setsid nohup; do
+      if ! command -v "$required" >/dev/null 2>&1; then
+        printf 'Missing command: %s\n' "$required" >&2
+        exit 1
+      fi
+    done
+    mkdir -p "$base"
+    pidfile=$base/$name.pid
+    logfile=$base/$name.log
+    exitfile=$base/$name.exit
+    if [[ -f $pidfile ]] && read -r oldpid < "$pidfile" && is_running "$oldpid"; then
+      printf 'JOB: already running %s pid=%s\n' "$name" "$oldpid" >&2
+      exit 1
+    fi
+    rm -f -- "$exitfile"
+    setsid nohup bash -c '
+      exitfile=$1
+      shift
+      if (($# == 1)); then
+        bash -c "$1"
+      else
+        "$@"
+      fi
+      code=$?
+      printf "%s\n" "$code" > "$exitfile"
+      exit "$code"
+    ' job-runner "$exitfile" "$@" >"$logfile" 2>&1 </dev/null &
+    pid=$!
+    printf '%s\n' "$pid" > "$pidfile"
+    printf 'JOB: started %s pid=%s\n' "$name" "$pid"
+    ;;
+  status)
+    (($# == 2)) || usage
+    name=$2
+    valid_name "$name" || { printf 'Invalid job name: %s\n' "$name" >&2; exit 2; }
+    pidfile=$base/$name.pid
+    logfile=$base/$name.log
+    exitfile=$base/$name.exit
+    if [[ ! -f $pidfile ]]; then
+      printf 'JOB: %s missing\nEXIT: -\nTAIL: \n' "$name"
+      exit 3
+    fi
+    read -r pid < "$pidfile" || pid=
+    if [[ -f $exitfile ]]; then
+      state=done
+      read -r code < "$exitfile" || code=-
+    elif is_running "$pid"; then
+      state=running
+      code=-
+    else
+      state=done
+      code=-
+    fi
+    tail_line=
+    if [[ -f $logfile ]]; then
+      tail_line=$(awk 'NF { line=$0 } END { print line }' "$logfile")
+    fi
+    printf 'JOB: %s %s\nEXIT: %s\nTAIL: %s\n' "$name" "$state" "$code" "$tail_line"
+    ;;
+  stop)
+    (($# == 2)) || usage
+    name=$2
+    valid_name "$name" || { printf 'Invalid job name: %s\n' "$name" >&2; exit 2; }
+    pidfile=$base/$name.pid
+    if [[ -f $pidfile ]]; then
+      read -r pid < "$pidfile" || pid=
+      if is_running "$pid"; then
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      fi
+    fi
+    printf 'JOB: stopped %s\n' "$name"
+    ;;
+  list)
+    (($# == 1)) || usage
+    if [[ -d $base ]]; then
+      for pidfile in "$base"/*.pid; do
+        [[ -f $pidfile ]] || continue
+        name=${pidfile##*/}
+        name=${name%.pid}
+        read -r pid < "$pidfile" || pid=
+        if [[ -f $base/$name.exit ]] || ! is_running "$pid"; then state=done; else state=running; fi
+        printf 'JOB: %s %s %s\n' "$name" "$state" "$pid"
+      done
+    fi
+    ;;
+  *) usage ;;
+esac
