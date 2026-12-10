@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-root=/root/workspaces/projects
+root=/root/workspaces/tools
 json=0
-allowlist=(.agent-work .codex-kit)
+allowlist=(
+  'vendor/security-audit-skill|ignored temporary or vendored'
+  '.worktrees/*|ignored temporary or vendored'
+  'docs|legacy nested git, parent tracks the same files; removal is owner-gated because safe-delete protects .git'
+  'bin|legacy nested git, parent tracks the same files; removal is owner-gated because safe-delete protects .git'
+  'scripts|legacy nested git, parent tracks the same files; removal is owner-gated because safe-delete protects .git'
+  'config|legacy nested git, parent tracks the same files; removal is owner-gated because safe-delete protects .git'
+  '.beads|legacy nested git, parent tracks the same files; removal is owner-gated because safe-delete protects .git'
+)
 extra_allow=()
 
 usage() { printf 'Usage: %s [--root PATH] [--json] [--allow PATH]...\n' "${0##*/}" >&2; }
@@ -25,9 +33,22 @@ git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1 || {
 is_allowed() {
   local rel=$1 entry
   for entry in "${allowlist[@]}" "${extra_allow[@]}"; do
-    [[ $rel == "$entry" || $rel == "$entry"/* ]] && return 0
+    entry=${entry%%|*}
+    [[ $rel == $entry || $rel == $entry/* ]] && return 0
   done
   return 1
+}
+
+verdict_for() {
+  local rel=$1 entry pattern
+  for entry in "${allowlist[@]}"; do
+    pattern=${entry%%|*}
+    if [[ $rel == $pattern || $rel == $pattern/* ]]; then
+      printf '%s' "${entry#*|}"
+      return 0
+    fi
+  done
+  printf 'allowed by command line'
 }
 
 nested=0; unignored=0; allowlisted=0
@@ -39,6 +60,7 @@ while IFS= read -r -d '' git_entry; do
   ((nested+=1))
   if is_allowed "$rel"; then
     ((allowlisted+=1))
+    if ((!json)); then printf 'VERDICT: %s — %s\n' "$rel" "$(verdict_for "$rel")"; fi
     continue
   fi
   err=$(git -C "$root" check-ignore -q -- "$rel" 2>&1)

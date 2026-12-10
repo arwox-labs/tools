@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -u
+
+readonly CHECKER="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/gitignore-baseline-check"
+readonly TEMPLATE="${ARWOX_GITIGNORE_TEMPLATE:-/root/workspaces/tools/templates/gitignore.baseline}"
+readonly START='# >>> ARWOX baseline (managed by tools/bin/git-init-safe; do not edit inside)'
+readonly END='# <<< ARWOX baseline'
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+passed=0
+failed=0
+check() {
+  local name=$1 expected=$2 expected_verdict=$3 need_diff=${4:-0} output code
+  set +e
+  output=$("$CHECKER" --root "$tmp/$name" 2>&1)
+  code=$?
+  set -e
+  if [[ $code == "$expected" && $output == *"GITIGNORE: $expected_verdict "* ]] && { [[ $need_diff == 0 ]] || [[ $output == *'@@'* ]]; }; then
+    ((passed+=1))
+  else
+    printf 'FAIL %s (code=%s): %s\n' "$name" "$code" "$output"
+    ((failed+=1))
+  fi
+}
+mkdir -p "$tmp/empty" "$tmp/exact" "$tmp/drift" "$tmp/one" "$tmp/absent"
+: > "$tmp/empty/.gitignore"
+check empty 3 MISSING
+{
+  printf '%s\n' "$START"
+  cat "$TEMPLATE"
+  printf '%s\n' "$END"
+} > "$tmp/exact/.gitignore"
+check exact 0 PASS
+{
+  printf '%s\n' "$START"
+  cat "$TEMPLATE"
+  printf 'extra line\n%s\n' "$END"
+} > "$tmp/drift/.gitignore"
+check drift 4 DRIFT 1
+printf '%s\n' "$START" > "$tmp/one/.gitignore"
+check one 3 MALFORMED
+check absent 5 MISSING
+printf 'gitignore-baseline-check-test: %d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))
