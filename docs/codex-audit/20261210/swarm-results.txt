@@ -1,3 +1,1 @@
-RESULT atom-check-prod-match.md 0
-RESULT atom-release-guard.md 1
-RESULT atom-deploy-flow-doc.md 0
+RESULT atom-graph-first-rule.md 0
