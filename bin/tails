@@ -44,9 +44,10 @@ def save(path, records):
 
 args = sys.argv[1:]
 if not args or args[0] not in {"add", "close", "list", "check"}:
-    print("usage: tails {add <text> [--id <slug>] | close <id> <evidence> | list | check}", file=sys.stderr)
+    print("usage: tails {add <text> [--id <slug>] | close <id> <evidence> | list | check [--session <id>]}", file=sys.stderr)
     raise SystemExit(2)
 command = args[0]
+session = os.environ.get("OPENCODE_SESSION_ID", "")
 path = Path(os.environ.get("TAILS_FILE", DEFAULT_FILE))
 try:
     records = load(path)
@@ -61,7 +62,8 @@ try:
             print(f"exists: {ident}")
             raise SystemExit(0)
         records.append({"id": ident, "text": text, "status": "open",
-                        "opened_at": datetime.now(timezone.utc).isoformat(), "evidence": ""})
+                        "opened_at": datetime.now(timezone.utc).isoformat(),
+                        "evidence": "", "session": session})
         save(path, records)
         print(f"OPEN: {ident}")
     elif command == "close":
@@ -88,16 +90,17 @@ try:
             print(f"OPEN {r.get('id', '')} {r.get('text', '')}" if state == "open" else
                   f"CLOSED {r.get('id', '')} {r.get('evidence', '')}")
     else:
-        if len(args) != 1:
-            print("usage: tails check", file=sys.stderr)
+        if len(args) == 3 and args[1] == "--session":
+            session = args[2]
+        elif len(args) != 1:
+            print("usage: tails check [--session <id>]", file=sys.stderr)
             raise SystemExit(2)
         opened = [r for r in records if r.get("status") == "open"]
-        if not opened:
-            print("TAILS: ok")
-        else:
-            print(f"TAILS: open={len(opened)}")
-            for r in opened:
-                print(f"OPEN {r.get('id', '')} {r.get('text', '')}")
+        matching = [r for r in opened if session and r.get("session", "") == session]
+        print(f"TAILS: open={len(matching)} total={len(opened)}")
+        for r in matching:
+            print(f"OPEN {r.get('id', '')} {r.get('text', '')}")
+        if matching:
             raise SystemExit(1)
 except SystemExit:
     raise
