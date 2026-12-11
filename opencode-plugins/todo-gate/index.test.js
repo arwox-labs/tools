@@ -134,6 +134,26 @@ test("gate: completed-only list denies shell and edit, while todowrite stays all
   }))
 })
 
+test("gate: completed list allows a sed and cut pipeline", () => {
+  const sessionID = "index-completed-read-pipeline"
+  gateTool(sessionID, "todowrite", {
+    todos: [{ content: "finished", status: "completed" }],
+  })
+  assert.doesNotThrow(() => gateTool(sessionID, "shell", {
+    command: "cd /tmp && sed -n '1,5p' f | cut -c1-10",
+  }))
+})
+
+test("gate: completed list blocks sed in-place editing", () => {
+  const sessionID = "index-completed-sed-in-place"
+  gateTool(sessionID, "todowrite", {
+    todos: [{ content: "finished", status: "completed" }],
+  })
+  assert.throws(() => gateTool(sessionID, "shell", {
+    command: "sed -i 's/a/b/' f",
+  }), { message: NO_ACTIVE_TODO })
+})
+
 test("gate: list with in_progress allows shell and todowrite", () => {
   gateTool("index-active", "todowrite", {
     todos: [{ content: "current", status: "in_progress" }],
