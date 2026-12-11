@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# codex-swarm — держит N (максимум 5) процессов Codex в полёте, пока не кончатся атомы или квота.
-# Владелец 28.11: потолок 5 процессов на лида (AGENTS.md, PROCESS DISCIPLINE п.2), поэтому
+# codex-swarm — держит N (максимум 7) процессов Codex в полёте, пока не кончатся атомы или квота.
+# Владелец 11.12: потолок 7 процессов на лида (AGENTS.md, PROCESS DISCIPLINE п.2), поэтому
 # «200000 штук» не запускаются: очередь из 200000 процессов = отказ машины, а не загрузка квоты.
-# Здесь квота выбирается плотно и безопасно: 5 в полёте постоянно, до rc=29 (квота кончилась).
+# владелец 11.12, пул до 7 процессов; один агент — одна карточка, несвязанные задачи не смешиваются.
 set -uo pipefail
 
-MAX_PARALLEL=5
+MAX_PARALLEL=7
 role=explorer
 project=$PWD
 out=""
@@ -13,9 +13,9 @@ dry=0
 
 usage() {
     cat <<'TXT'
-usage: codex-swarm <atoms-dir> [--role ROLE] [--project DIR] [--out DIR] [--parallel N] [--dry-run]
+usage: codex-swarm <atoms-dir> [--role ROLE] [--project DIR] [--out DIR] [--parallel N (максимум 7)] [--dry-run]
 
-Атомы: *.md в каталоге, каждый файл = один атом. Полёт: не более 5 процессов (жёсткий потолок).
+Атомы: *.md в каталоге, каждый файл = один атом. Полёт: не более 7 процессов (жёсткий потолок).
 Остановка: rc=29 у любой роли (квота Codex исчерпана) — оставшаяся очередь не запускается.
 Итог: строка SWARM total=… ok=… failed=… lock=… stopped=quota|done.
 TXT
@@ -37,8 +37,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if (( MAX_PARALLEL > 5 )); then
-    echo "codex-swarm: отказ по правилу AGENTS.md (PROCESS DISCIPLINE п.2) — не более 5 процессов на лида, запрошено $MAX_PARALLEL" >&2
+if (( MAX_PARALLEL > 7 )); then
+    echo "codex-swarm: владелец 11.12, пул до 7 процессов; один агент — одна карточка, несвязанные задачи не смешиваются — не более 7 процессов, запрошено $MAX_PARALLEL" >&2
     exit 2
 fi
 (( MAX_PARALLEL >= 1 )) || { echo "codex-swarm: --parallel >= 1" >&2; exit 2; }
