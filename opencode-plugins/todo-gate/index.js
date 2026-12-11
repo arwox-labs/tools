@@ -1,5 +1,5 @@
 import { claimsDone, openTodos } from "./detect.js"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 export const LAW = "TODO-GATE [owner 07.12, HARD, every agent, every session]: the todo list is the roadmap and the acceptance record of THIS session. Every session keeps its OWN list in its OWN directory — its own roadmap: what I am doing now, what is left, what is already done. Rules the SYSTEM enforces: (1) create a todo list with todowrite BEFORE doing work; (2) an empty list is rejected — fill SMART items, each with a clear, checkable result; (3) while any item is pending or in_progress you may NOT claim done/pass/success/gotovo/vyplneno; (4) a new task starts a NEW list; (5) never drop items silently — a dropped item is unfinished work. Close each item with todowrite and fresh evidence."
@@ -52,18 +52,36 @@ function stateOf(id) {
   return s
 }
 
+function activeTodos(todos) {
+  return new Map(todos.filter((todo) => todo?.status === "in_progress")
+    .map((todo) => [todo.id ?? todo.content, todo]))
+}
+
 // Pure gate shared by the tool hook and the tests.
 export function gateTool(sessionID, tool, args) {
   const s = stateOf(sessionID || "current")
   if (tool === "todowrite") {
     const todos = Array.isArray(args?.todos) ? args.todos : []
     if (todos.length === 0) throw new Error(EMPTY_LIST)
+    const previousTodos = s.todos
     s.todos = todos
     s.armed = false
     try {
       const safeID = String(sessionID || "current").replace(/[^A-Za-z0-9_-]/g, "_")
       mkdirSync(todoDirectory, { recursive: true })
       writeFileSync(join(todoDirectory, `${safeID}.json`), JSON.stringify(todos))
+
+      const previous = activeTodos(previousTodos)
+      const current = activeTodos(todos)
+      const added = [...current].find(([key]) => !previous.has(key))
+      const removed = [...previous].find(([key]) => !current.has(key))
+      const changed = (added ?? removed)?.[1]
+      if (changed) {
+        const action = previous.size === 0 ? "start" : current.size === 0 ? "close" : "switch"
+        const content = typeof changed.content === "string" ? changed.content : ""
+        const short = [...content.replace(/[\x00\r\n\u2028\u2029]+/g, " ")].slice(0, 40).join("")
+        appendFileSync(join(todoDirectory, `${safeID}.log`), `${new Date().toISOString()} todo ${action} ${short}\n`)
+      }
     } catch {
       // Persistence is best-effort; retain the in-memory gate state.
     }

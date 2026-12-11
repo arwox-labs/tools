@@ -222,10 +222,32 @@ setsid timeout "$timeout_s" codex exec -m "$model" \
     </dev/null >"$artifact" 2>"$artifact.err" &
 pgid=$!
 hb_start=$SECONDS
+session_id=${OPENCODE_SESSION_ID:-}
+todo_file=/tmp/opencode/todo/${session_id//[^A-Za-z0-9_-]/_}.json
 while kill -0 "$pgid" 2>/dev/null; do
     sleep 15
     kill -0 "$pgid" 2>/dev/null || break
-    printf 'RUNNING role=%s elapsed=%ss out=%s\n' "$role" "$((SECONDS - hb_start))" "$artifact" >&2
+    active_todo=
+    if [[ -n "$session_id" && -f "$todo_file" ]]; then
+        active_todo=$(python3 - "$todo_file" 2>/dev/null <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as file:
+    todos = json.load(file)
+if isinstance(todos, list):
+    for todo in todos:
+        if isinstance(todo, dict) and todo.get("status") == "in_progress":
+            content = todo.get("content")
+            if isinstance(content, str):
+                print(re.sub(r"[\x00\r\n\u2028\u2029]+", " ", content)[:40])
+            break
+PY
+        )
+    fi
+    printf 'RUNNING role=%s model=%s todo=%s elapsed=%ss out=%s\n' \
+        "$role" "$model" "${active_todo:-не определён}" "$((SECONDS - hb_start))" "$artifact" >&2
 done
 wait $pgid; rc=$?
 transcript=none
