@@ -399,6 +399,21 @@ scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 
     done < <(find -P "$root" -maxdepth 4 -type d -print0 2>/dev/null)
     [ "$count" -lt 20000 ] || break
   done
+  if [ -n "$matches" ]; then
+    matches=$(printf '%s' "${matches%$'\n'}" | sort)
+    matches+=$'\n'
+  fi
+  local scout_state_name=cachedir-scout.last
+  local scout_state_file=/root/workspaces/tools/state/$scout_state_name
+  local scout_hash previous_hash
+  scout_hash=$(printf '%s' "$matches" | sha256sum | cut -d' ' -f1)
+  previous_hash=$(cat /root/workspaces/tools/state/cachedir-scout.last 2>/dev/null || true)
+  mkdir -p "${scout_state_file%/*}"
+  printf '%s\n' "$scout_hash" >"$scout_state_file"
+  if [ "$scout_hash" = "$previous_hash" ]; then
+    printf 'CACHEDIR-SCOUT: unchanged\n'
+    return 0
+  fi
   printf 'CACHEDIR-SCOUT\n'
   if [ -n "$matches" ]; then
     while IFS= read -r path; do
