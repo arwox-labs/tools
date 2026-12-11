@@ -107,7 +107,7 @@ mkdir -p "$out" || exit 2
 artifact=$out/$(printf '%02d' "$order")-$role-$(basename "${atom%.md}").md
 atom_sha=$(sha256sum "$atom" | cut -d' ' -f1)
 runner_sha=$(sha256sum "$0" | cut -d' ' -f1)
-timeout_s=$([[ "$sandbox" == "read-only" ]] && echo 300 || echo 1800)
+timeout_s=$([[ "$sandbox" == "read-only" ]] && echo 900 || echo 1800)
 effective_sandbox=$sandbox
 effective_workdir=$project
 codex_sandbox_config=()
