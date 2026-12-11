@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+from pathlib import Path
 import re
 import shlex
 import sqlite3
@@ -8,7 +9,13 @@ import sys
 import time
 
 DB_PATH = "/root/.local/share/opencode/opencode.db"
+TODO_DIR = Path("/tmp/opencode/todo")
 EXCLUDED_WRITE_PATHS = ("/tmp/", "/root/.local/")
+UNKNOWN_TODO = "не определён"
+RUNNER_LINE = re.compile(r"^RUNNER role=([\w-]+)(?: [\w-]+=[^\s]+)*? rc=(-?\d+)(?=\s|$)", re.MULTILINE)
+CODEX_EXEC = re.compile(
+    r"(?:^|&&|\|\||[;|])\s*(?:timeout\s+\S+\s+)?(?:[\w/.-]*/)?codex\s+exec\b"
+)
 
 
 def is_excluded_write_path(path):
@@ -109,14 +116,120 @@ def inspect_session(session_id, window_minutes=60, now_ms=None):
         conn.close()
 
 
+def active_todo(todos):
+    for item in todos:
+        if isinstance(item, dict) and item.get("status") == "in_progress":
+            content = item.get("content") or item.get("text")
+            if isinstance(content, str) and content.strip():
+                return " ".join(content.split())
+    return UNKNOWN_TODO
+
+
+def todo_file_history(session_id):
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", session_id)
+    try:
+        data = json.loads((TODO_DIR / f"{safe_id}.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    entries = data.get("history") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return None
+    history = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        timestamp = entry.get("timestamp", entry.get("ts", entry.get("time_created")))
+        todos = entry.get("todos")
+        if type(timestamp) is int and isinstance(todos, list):
+            history.append((timestamp, active_todo(todos)))
+    # Legacy files contain a flat list of items without timestamps.
+    if not history and not isinstance(data, dict):
+        return None
+    return sorted(history, key=lambda entry: entry[0])
+
+
+def shell_events(state, inputs):
+    content = state.get("content") or []
+    output = [block.get("text") for block in content if isinstance(block, dict)]
+    output.append(state.get("output"))
+    runners = [match.groups() for block in output if isinstance(block, str)
+               for match in RUNNER_LINE.finditer(block)]
+    if runners:
+        return [("codex", role, f"rc={rc}") for role, rc in runners]
+
+    command = inputs.get("command")
+    first_line = re.split(r"[\r\n]", command, maxsplit=1)[0] if isinstance(command, str) else ""
+    # Direct codex exec calls can carry their prompt as a positional argument.
+    invocation = CODEX_EXEC.search(first_line)
+    if invocation:
+        first_line = first_line[:invocation.end()]
+    metadata = state.get("metadata") or {}
+    ok = state.get("status") == "completed" and metadata.get("exit") in (None, 0) and not metadata.get("signal")
+    return [("shell", first_line[:40], "ok" if ok else "error")]
+
+
+def session_timeline(session_id):
+    conn = sqlite3.connect("file:" + DB_PATH + "?mode=ro", uri=True)
+    try:
+        if conn.execute(
+            "SELECT 1 FROM session WHERE id = ? UNION SELECT 1 FROM session_v2 WHERE id = ? LIMIT 1",
+            (session_id, session_id),
+        ).fetchone() is None:
+            return None
+
+        history = todo_file_history(session_id)
+        snapshots = iter(history or [])
+        snapshot = next(snapshots, None)
+        todo = UNKNOWN_TODO
+        lines = []
+        rows = conn.execute(
+            """SELECT time_created, lower(json_extract(data, '$.name')), data
+                 FROM session_part WHERE session_id = ? AND type = 'tool'
+                   AND lower(json_extract(data, '$.name')) IN ('shell', 'todowrite', 'todo-write')
+                 ORDER BY time_created, ordinal""",
+            (session_id,),
+        )
+        for timestamp, name, raw in rows:
+            part = json.loads(raw)
+            state = part.get("state") or {}
+            inputs = state.get("input") or part.get("input") or {}
+            if name != "shell":
+                todos = inputs.get("todos")
+                if history is None and state.get("status") in (None, "completed") and isinstance(todos, list):
+                    todo = active_todo(todos)
+                continue
+            while snapshot is not None and snapshot[0] <= timestamp:
+                todo = snapshot[1]
+                snapshot = next(snapshots, None)
+            clock = time.strftime("%H:%M:%S", time.localtime(timestamp / 1000))
+            for kind, event_name, outcome in shell_events(state, inputs):
+                lines.append(f"{clock} {kind} {event_name} | todo={todo} | {outcome}")
+        return lines
+    finally:
+        conn.close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="delegation-audit")
     parser.add_argument("--session", required=True)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--timeline", action="store_true")
     parser.add_argument("--window-minutes", type=int, default=60)
     parser.add_argument("--max-shell", type=int, default=20)
     parser.add_argument("--max-write", type=int, default=0)
     args = parser.parse_args(argv)
+    if args.timeline:
+        try:
+            lines = session_timeline(args.session)
+        except (OSError, sqlite3.Error):
+            lines = None
+        if lines is None:
+            print("session or database unavailable", file=sys.stderr)
+            return 3
+        for line in lines:
+            print(line)
+        return 0
+
     try:
         if args.window_minutes <= 0:
             parser.error("--window-minutes must be positive")
