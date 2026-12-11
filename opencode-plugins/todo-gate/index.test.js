@@ -128,3 +128,38 @@ test("todowrite remains available before a list exists", () => {
 test("task is denied without a todo list", () => {
   assert.throws(() => gateTool("index-task-blocked", "task", {}), (error) => error.message === NEED_LIST)
 })
+
+async function sendUserMessage(sessionID, todos) {
+  gateTool(sessionID, "todowrite", { todos })
+  let finishEvents
+  const eventsDone = new Promise((resolve) => { finishEvents = resolve })
+  const cleanup = await setup({
+    session: { async hook() {}, async context() { return [] }, async prompt() {} },
+    storage: { set() {}, get() {} },
+    event: {
+      async *subscribe() {
+        yield { type: "session.message", sessionID, properties: { info: { role: "user" } } }
+        finishEvents()
+      },
+    },
+  })
+  try {
+    await eventsDone
+  } finally {
+    cleanup()
+  }
+}
+
+test("user message keeps an in_progress roadmap armed state and todos", async () => {
+  const sessionID = "index-user-open"
+  const todos = [{ content: "continue work", status: "in_progress" }]
+  await sendUserMessage(sessionID, todos)
+  assert.doesNotThrow(() => gateTool(sessionID, "edit", {}))
+  assert.doesNotThrow(() => gateTool(sessionID, "shell", { command: "ls" }))
+})
+
+test("user message arms a new list after all todos are completed", async () => {
+  const sessionID = "index-user-completed"
+  await sendUserMessage(sessionID, [{ content: "finished work", status: "completed" }])
+  assert.throws(() => gateTool(sessionID, "edit", {}), (error) => error.message === NEED_LIST)
+})
