@@ -206,8 +206,11 @@ test("gate: MCP tools require an in_progress item", () => {
   assert.throws(() => gateTool("g-mcp-pending", "context7_query-docs", {}), (e) => e.message === NO_ACTIVE_TODO)
 })
 
-test("gate: read is allowed with an empty list", () => {
-  assert.doesNotThrow(() => gateTool("g-read-empty", "read", { filePath: "x" }))
+test("gate: read requires a non-empty list", () => {
+  const sessionID = `g-read-${process.pid}`
+  assert.throws(() => gateTool(sessionID, "read", { filePath: "x" }), (e) => e.message === NEED_LIST)
+  assert.doesNotThrow(() => gateTool(sessionID, "todowrite", { todos: [{ content: "read x", status: "pending" }] }))
+  assert.doesNotThrow(() => gateTool(sessionID, "read", { filePath: "x" }))
 })
 
 test("todowrite persists its list in the session file", () => {
