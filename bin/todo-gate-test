@@ -6,7 +6,7 @@ trap 'rm -rf "${!state_dir_name}"' EXIT
 mkdir -p "${!state_dir_name}" 2>/dev/null || export "${state_dir_name}=$(mktemp -d)"
 gate=/root/workspaces/tools/bin/todo-gate
 passed=0
-total=16
+total=18
 check() { [ "$1" -eq 0 ] && passed=$((passed + 1)); }
 
 output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
@@ -62,6 +62,32 @@ check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=1'* ]] && echo 0 
 output=$(TODO_GATE_TODOS_JSON='[]' OPENCODE_SESSION_ID=todo-gate-empty-$$ "$gate" 2>&1)
 rc=$?
 check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE: empty todo'* ]] && echo 0 || echo 1 )"
+
+check_completed_shell() {
+  node --input-type=module - "$@" <<'NODE'
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { rmSync } from "node:fs"
+import { gateTool, NO_ACTIVE_TODO } from "/root/workspaces/tools/opencode-plugins/todo-gate/index.js"
+
+const [label, expected, ...commands] = process.argv.slice(2)
+const session = `todo-gate-completed-test-${randomUUID()}`
+try {
+  gateTool(session, "todowrite", { todos: [{ content: "Finish work", status: "completed" }] })
+  for (const command of commands) {
+    const run = () => gateTool(session, "shell", { command })
+    if (expected === "allowed") assert.doesNotThrow(run, label)
+    else assert.throws(run, { message: NO_ACTIVE_TODO }, label)
+  }
+} finally {
+  rmSync(`/tmp/opencode/todo/${session}.json`, { force: true })
+}
+NODE
+  check "$?"
+}
+
+check_completed_shell 'completed list allows read-only shell' allowed 'git status' 'wc -l input.txt'
+check_completed_shell 'completed list still blocks a writer' blocked 'sed -i s/old/new/ input.txt'
 
 failed=$((total - passed))
 echo "todo-gate-test: $passed passed, $failed failed"
