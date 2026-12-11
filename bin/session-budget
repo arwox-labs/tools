@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Report daily token usage from the local OpenCode session database."""
+
+import argparse
+import json
+import sqlite3
+import sys
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+
+DB_URI = "file:/root/.local/share/opencode/opencode.db?mode=ro"
+LEDGER_DIR = Path("/root/workspaces/tools/state/token-budget")
+MSK = ZoneInfo("Europe/Moscow")
+LEAK_LIMIT = 100_000_000
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(prog="session-budget")
+    parser.add_argument("--day", metavar="YYYY-MM-DD")
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--ceiling", metavar="N", type=int, default=350_000_000)
+    args = parser.parse_args()
+    try:
+        args.day = date.fromisoformat(args.day) if args.day else datetime.now(MSK).date()
+    except ValueError:
+        parser.error("--day must be a valid YYYY-MM-DD date")
+    if args.ceiling < 0:
+        parser.error("--ceiling must be non-negative")
+    return args
+
+
+def load_report(day, ceiling):
+    start = datetime.combine(day, time.min, tzinfo=MSK).astimezone(timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=MSK).astimezone(timezone.utc)
+    start_ms = int(start.timestamp() * 1000)
+    end_ms = int(end.timestamp() * 1000)
+    connection = sqlite3.connect(DB_URI, uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        rows = connection.execute(
+            """SELECT s.id, s.agent, json_extract(s.model, '$.id') AS model,
+                      COALESCE(s.tokens_input, 0) + COALESCE(s.tokens_output, 0)
+                        + COALESCE(s.tokens_cache_read, 0) AS total,
+                      (SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id) AS message_count
+                 FROM session_v2 s
+                WHERE s.time_created >= ? AND s.time_created < ?
+                ORDER BY s.id""",
+            (start_ms, end_ms),
+        ).fetchall()
+    finally:
+        connection.close()
+
+    model_totals = {}
+    sessions = []
+    for row in rows:
+        model = row["model"] or "unknown"
+        total = int(row["total"] or 0)
+        model_totals[model] = model_totals.get(model, 0) + total
+        sessions.append({
+            "id": row["id"],
+            "agent": row["agent"],
+            "model": model,
+            "tokens": total,
+            "message_count": int(row["message_count"]),
+            "leak": total > LEAK_LIMIT,
+        })
+    sessions.sort(key=lambda item: (-item["tokens"], item["id"]))
+    total = sum(item["tokens"] for item in sessions)
+    return {
+        "day": day.isoformat(),
+        "total": total,
+        "ceiling": ceiling,
+        "percentage": (total / ceiling * 100) if ceiling else (0 if total == 0 else None),
+        "models": dict(sorted(model_totals.items())),
+        "top": sessions[:5],
+    }, sessions
+
+
+def main():
+    args = parse_args()
+    try:
+        report, sessions = load_report(args.day, args.ceiling)
+        LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+        with (LEDGER_DIR / (args.day.isoformat() + ".json")).open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps(report, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
+        print(f"session-budget: {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(f"Day: {report['day']}")
+        for model, total in report["models"].items():
+            print(f"Model {model}: {total}")
+        print(f"Total: {report['total']}")
+        print(f"Ceiling: {report['ceiling']}")
+        percent = report["percentage"]
+        print(f"Percentage: {'n/a' if percent is None else f'{percent:.2f}%'}")
+        print("Top sessions:")
+        for session in report["top"]:
+            leak = " LEAK" if session["leak"] else ""
+            print(f"{session['id']} agent={session['agent'] or 'unknown'} model={session['model']} "
+                  f"tokens={session['tokens']} messages={session['message_count']}{leak}")
+        for session in sessions:
+            if session["leak"] and session not in report["top"]:
+                print(f"{session['id']} agent={session['agent'] or 'unknown'} model={session['model']} "
+                      f"tokens={session['tokens']} messages={session['message_count']} LEAK")
+    return 1 if report["total"] > report["ceiling"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
