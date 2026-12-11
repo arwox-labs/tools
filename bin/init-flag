@@ -5,22 +5,14 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from _project_init import rc_for
+
 CONTRACT_FILE = Path('/root/workspaces/projects/docs/plans/2026-12-06-init-contract.md')
-
-
-def contract_version():
-    if not CONTRACT_FILE.is_file():
-        return None
-    try:
-        text = CONTRACT_FILE.read_text(encoding='utf-8')
-    except OSError:
-        return None
-    m = re.search(r'Контракт инициализации проекта \(S\d+,\s*\d{4}-\d{2}-\d{2}\).*?сейчас\s+(\d+)', text, re.S)
-    return m.group(1) if m else None
 
 
 def contract_sha():
@@ -51,55 +43,19 @@ def atomic_json(path, value):
 
 
 def check(directory):
-    agent_dir = Path(directory) / '.agent'
-    if (agent_dir / 'init.off').exists():
-        print('STATE=off')
-        return 0
-    path = agent_dir / 'init.json'
-    if not path.exists():
-        print('STATE=missing')
-        return 10
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        print('STATE=invalid REASON=corrupt')
-        return 12
-    if not isinstance(data, dict):
-        print('STATE=invalid REASON=corrupt')
-        return 12
-    legacy = ('contract', 'hash', 'stack', 'init_at', 'files', 'skills')
-    if all(k in data for k in legacy) and 'version' not in data and 'by' not in data:
-        print('STATE=legacy')
-        return 12
-    required = ('contract', 'hash', 'stack', 'version', 'files', 'init_at', 'by', 'skills')
-    types = {'contract': str, 'hash': str, 'stack': list, 'version': int,
-             'files': list, 'init_at': str, 'by': str, 'skills': list}
-    for key in required:
-        if key not in data or not isinstance(data[key], types[key]) or (key == 'version' and isinstance(data[key], bool)):
-            print('STATE=invalid REASON=' + key)
-            return 12
-    if any(not isinstance(x, str) for x in data['stack']):
-        print('STATE=invalid REASON=stack')
-        return 12
-    try:
-        datetime.datetime.fromisoformat(data['init_at'].replace('Z', '+00:00'))
-    except ValueError:
-        print('STATE=invalid REASON=init_at')
-        return 12
-    passport = Path(directory) / 'docs' / 'passport' / 'init.md'
-    try:
-        has_passport = passport.is_file() and passport.stat().st_size > 0
-    except OSError:
-        has_passport = False
-    if not has_passport:
-        print('STATE=needs')
-        return 0
-    version = contract_version()
-    if version is not None and str(data['contract']) == version:
-        print('STATE=ready')
-        return 0
-    print('STATE=resync')
-    return 11
+        result = subprocess.run(
+            ['/root/workspaces/tools/bin/project-init-check', '--status-json', directory],
+            capture_output=True,
+        )
+        verdict = json.loads(result.stdout)['verdict']
+        if result.returncode == rc_for(verdict) and result.returncode != rc_for('ERROR'):
+            print('STATE=' + verdict.lower())
+            return 0
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    print('STATE=unknown')
+    return 2
 
 
 def write_flag(args):
@@ -208,12 +164,13 @@ def needs(args):
 
 
 def self_test():
-    import subprocess
-    import tempfile as tmpmod
-    with tmpmod.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d:
         def run(*argv):
             return subprocess.run([sys.executable, __file__, *argv], capture_output=True, text=True)
-        if run('check', d).returncode != 10:
+        def has_state(directory, state, code=0):
+            result = run('check', directory)
+            return result.returncode == code and result.stdout == f'STATE={state}\n'
+        if not has_state(d, 'needs'):
             return 1
         if run('write', d, '--contract', '1', '--stack', 'python').returncode != 0:
             return 1
@@ -221,23 +178,24 @@ def self_test():
         before = hashlib.sha256(p.read_bytes()).digest()
         if run('write', d, '--contract', '1', '--stack', 'python').returncode != 0 or hashlib.sha256(p.read_bytes()).digest() != before:
             return 1
-        if run('check', d).returncode != 0:
+        if not has_state(d, 'needs'):
             return 1
         passport = Path(d) / 'docs' / 'passport' / 'init.md'
         passport.parent.mkdir(parents=True, exist_ok=True)
         passport.write_text('self-test passport\n', encoding='utf-8')
-        dct = json.loads(p.read_text(encoding='utf-8'))
-        dct['contract'] = 'other'
-        p.write_text(json.dumps(dct), encoding='utf-8')
-        if run('check', d).returncode != 11:
+        (Path(d) / 'AGENTS.md').write_text('# Self-test\n', encoding='utf-8')
+        if not has_state(d, 'ready'):
             return 1
         p.write_text('{', encoding='utf-8')
-        if run('check', d).returncode != 12:
+        if not has_state(d, 'conflict'):
+            return 1
+        if not has_state(str(Path(d) / 'absent'), 'unknown', 2):
             return 1
         if run('needs', d, '--stack', 'python', '--why', 'compiler').returncode != 0 or run('needs', d, '--stack', 'python', '--why', 'compiler').returncode != 0:
             return 1
         if len(json.loads((Path(d) / '.agent' / 'needs.json').read_text(encoding='utf-8'))) != 1:
             return 1
+    print('0 failed')
     return 0
 
 
