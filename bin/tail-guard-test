@@ -135,5 +135,17 @@ max_lines=5 check "output stays within 5 lines" 1 \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON="$snapshots" \
   "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
 
+check "completion requires zero reported processes" 0 "WORK: COMPLETE" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  bash -c '
+    output=$("$@" --processes 2)
+    status=$?
+    if [[ $status -ne 1 || $output != "WORK: PROCESSES 2" ]]; then
+      printf "Unexpected result for 2 processes (status=%s): %s\n" "$status" "$output"
+      exit 1
+    fi
+    exec "$@" --processes 0
+  ' _ "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
+
 printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
 (( failed == 0 ))

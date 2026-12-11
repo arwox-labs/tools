@@ -2,11 +2,12 @@
 set -u
 
 usage() {
-  printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir> | tail-guard --complete --session <id> --passport <path>\n'
+  printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir> | tail-guard --complete --session <id> --passport <path> [--processes <count>]\n'
 }
 
 if [[ ${1-} == --complete ]]; then
-  if [[ $# -ne 5 || $2 != --session || -z $3 || $4 != --passport || -z $5 ]]; then usage >&2; exit 2; fi
+  if [[ ( $# -ne 5 && $# -ne 7 ) || $2 != --session || -z $3 || $4 != --passport || -z $5 ]]; then usage >&2; exit 2; fi
+  if [[ $# -eq 7 && ( $6 != --processes || ! $7 =~ ^[0-9]+$ ) ]]; then usage >&2; exit 2; fi
   cat >/dev/null || exit 2
   passport=$5
   if [[ ! -f $passport ]]; then printf 'WORK: OPEN: passport missing\n'; exit 1; fi
@@ -83,6 +84,10 @@ PY
     printf 'WORK: OPEN: tails open\n'
     printf '%s\n' "$tails_output"
     printf 'UNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"\n'
+    exit 1
+  fi
+  if [[ ${7-0} == *[1-9]* ]]; then
+    printf 'WORK: PROCESSES %s\n' "$7"
     exit 1
   fi
   printf 'WORK: COMPLETE\n'
