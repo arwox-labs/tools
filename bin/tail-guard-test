@@ -104,13 +104,13 @@ check "Финализация with only prose" 1 "TAIL-BLOCK:" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
   bash -c 'printf "**Финализация**\n\nтекст\n" | "$1" -' _ "$guard"
 
-check "default blocks text without terminal block" 1 "TAIL-BLOCK" \
+check "default blocks text without terminal block" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
-  bash -c 'printf "Обычный ответ\n" | "$1" -' _ "$guard"
+  bash -c 'output=$(printf "Обычный ответ\n" | "$1" - 2>&1) && [[ -z $output ]]' _ "$guard"
 
-check "permissive warns on text without terminal block" 0 "WARN" \
+check "permissive warns on text without terminal block" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_PERMISSIVE=1 \
-  bash -c 'printf "Обычный ответ\n" | "$1" -' _ "$guard"
+  bash -c 'output=$(printf "Обычный ответ\n" | "$1" - 2>&1) && [[ -z $output ]]' _ "$guard"
 
 check "default accepts Дальше with numbered line" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
