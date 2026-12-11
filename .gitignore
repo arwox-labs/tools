@@ -65,3 +65,8 @@ docs/codex-audit/*/out-*/
 
 # nested repo verdicts (dcfg-z4gtt.7)
 /.agent-work/trash-*
+
+# собрано из исходников openai/mcpfs, в git не хранится (mcpfs-17)
+/bin/mcpfs
+/bin/mcpfs-fusefs
+/bin/mcpfs-virtiofs
