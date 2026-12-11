@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set +x
+set -uo pipefail
+
+point=${MCPFS_MOUNTPOINT:-/root/workspaces/tools/state/mcpfs-pilot}
+driver=$(dirname -- "${BASH_SOURCE[0]}")/mcpfs-fusefs
+context7=https://mcp.context7.com/mcp
+docs=https://developers.openai.com/mcp
+tavily=stdio://
+
+fail() {
+    local code=$1
+    shift
+    printf '%s\n' "$*" >&2
+    exit "$code"
+}
+
+is_pilot_mount() {
+    local filesystem
+    filesystem=$(findmnt --first-only -rn -M "$point" -o SOURCE,FSTYPE 2>/dev/null) || true
+    if [[ -n $filesystem ]]; then
+        [[ $filesystem == 'mcpfs fuse' || $filesystem == mcpfs\ fuse.* ]] || return 1
+        mount_mode=host
+    else
+        [[ -d $point/tools && -r $point/search && -n $(ls -A "$point" 2>/dev/null) ]] || return 1
+        mount_mode=sandbox
+    fi
+}
+
+tool_count() {
+    if [[ -d $point/tools ]]; then
+        find "$point/tools" -mindepth 1 -maxdepth 1 -type f -printf '.' | wc -c
+    else
+        printf '0\n'
+    fi
+}
+
+load_secret() {
+    local name=$1 file=$2
+    if [[ -z ${!name:-} && -f $file && -r $file ]]; then
+        # Import only the designated value. Keep loader output and tracing private.
+        local value
+        value=$(
+            source "$file" >/dev/null 2>&1 || exit 1
+            printf '%s' "${!name:-}"
+        ) && printf -v "$name" '%s' "$value"
+    fi
+    [[ -n ${!name:-} ]] || fail 3 "missing: $name"
+    export "$name"
+}
+
+mount_pilot() {
+    [[ -c /dev/fuse && -r /dev/fuse && -w /dev/fuse ]] ||
+        fail 2 'missing prerequisite: /dev/fuse (mount runs on the host, not inside the Codex sandbox)'
+    [[ -x $driver ]] || fail 2 'missing prerequisite: mcpfs-fusefs'
+    local tool
+    for tool in fusermount3 mountpoint tavily-mcp; do
+        command -v "$tool" >/dev/null || fail 2 "missing prerequisite: $tool"
+    done
+    if ! is_pilot_mount; then
+        mountpoint -q -- "$point" && fail 1 "mountpoint already in use: $point"
+        load_secret CONTEXT7_API_KEY /root/workspaces/secrets/services/context7.env
+        export CONTEXT7_BEARER_TOKEN="$CONTEXT7_API_KEY"
+        load_secret TAVILY_API_KEY /root/workspaces/secrets/services/tavily.env
+        mkdir -p -- "$point" || fail 1 "cannot create mountpoint: $point"
+
+        local pid deadline
+        nohup "$driver" mount "$point" \
+            --server context7 "$context7" --bearer-token-env CONTEXT7_BEARER_TOKEN \
+            --server openai-docs "$docs" \
+            --server tavily "$tavily" --command tavily-mcp \
+            </dev/null >/dev/null 2>&1 &
+        pid=$!
+        trap 'kill "$pid" 2>/dev/null || true' EXIT
+        trap 'exit 1' INT TERM HUP
+
+        deadline=$((SECONDS + 150))
+        until is_pilot_mount; do
+            kill -0 "$pid" 2>/dev/null || fail 1 "mcpfs startup failed: $point"
+            (( SECONDS < deadline )) || fail 1 "mcpfs startup timed out: $point"
+            sleep 0.1
+        done
+        trap - EXIT INT TERM HUP
+    fi
+
+    local count bytes
+    count=$(tool_count) || fail 1 "cannot count tools: $point"
+    # Upstream exposes projected file sizes, while its internal budget is private.
+    bytes=$(find "$point" -xdev -type f -printf '%i %s\n' |
+        awk '!seen[$1]++ { bytes += $2 } END { printf "%.0f\n", bytes }') ||
+        fail 1 "cannot measure catalog: $point"
+    printf '%s -> ok\n' "$context7" "$docs" "$tavily"
+    printf 'mount: %s\ntools: %s\ncatalog: %s/67108864\n' "$point" "$count" "$bytes"
+}
+
+[[ $# == 1 ]] || fail 2 'usage: mcpfs-pilot <mount|umount|status>'
+case $1 in
+    mount) mount_pilot ;;
+    umount)
+        if is_pilot_mount; then
+            fusermount3 -u -- "$point" >/dev/null 2>&1 ||
+                fail 1 'cannot unmount inside sandbox: run mcpfs-pilot umount on the host'
+        fi
+        ;;
+    status)
+        state='not mounted'
+        count=0
+        mount_mode=
+        if is_pilot_mount; then
+            state=mounted
+            count=$(tool_count) || fail 1 "cannot count tools: $point"
+        fi
+        printf 'mount: %s\ntools: %s\nstatus: %s\n' "$point" "$count" "$state"
+        if [[ -n $mount_mode ]]; then
+            printf 'mode: %s\n' "$mount_mode"
+        fi
+        ;;
+    *) fail 2 'usage: mcpfs-pilot <mount|umount|status>' ;;
+esac
