@@ -1,0 +1,20 @@
+#!/bin/bash
+# Тест visible-guard: отказ без сессии, разрешение с сессией, режим --check.
+set -u
+guard=/root/workspaces/tools/bin/visible-guard
+pass=0; fail=0
+
+out=$(env -u OPENCODE_SESSION_ID "$guard" test 2>&1); rc=$?
+if [[ $rc -eq 3 && $out == *REFUSED* ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: no-env rc=$rc out=$out"; fi
+
+out=$(OPENCODE_SESSION_ID=ses_test "$guard" test arg1 2>&1); rc=$?
+if [[ $rc -eq 0 ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: with-env rc=$rc out=$out"; fi
+
+out=$(OPENCODE_SESSION_ID=ses_test "$guard" --check 2>&1); rc=$?
+if [[ $rc -eq 0 && $out == *'VISIBLE-GUARD: OK'* ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: check rc=$rc out=$out"; fi
+
+out=$(env -u OPENCODE_SESSION_ID "$guard" --check 2>&1); rc=$?
+if [[ $rc -eq 3 ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: check-no-env rc=$rc out=$out"; fi
+
+echo "visible-guard-test: $pass passed, $fail failed"
+[[ $fail -eq 0 ]]
