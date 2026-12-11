@@ -4,11 +4,14 @@ exec python3 -B "$0" "$@"
 ":"""
 import importlib.util
 from importlib.machinery import SourceFileLoader
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 
 SCRIPT = "/root/workspaces/tools/bin/delegation-audit"
@@ -112,6 +115,84 @@ later = 2 + 60 * 60 * 1000 + 1
 for cmd in delivery:
     add(later, cmd)
 verify(later, 5, 0, "PASS")
+
+
+def timeline_part(timestamp, name, state, ordinal=0, session_id="timeline"):
+    db.execute("INSERT INTO session_part VALUES (?, 'tool', ?, ?, ?)",
+               (session_id, timestamp, ordinal, json.dumps({"name": name, "state": state})))
+
+
+def todo_state(content, status="in_progress"):
+    return {"status": "completed", "input": {"todos": [{"content": content, "status": status}]}}
+
+
+def shell_state(command, exit_code=0, **state):
+    return {"status": "completed", "input": {"command": command},
+            "metadata": {"exit": exit_code}, **state}
+
+
+inline_prompt = "cd /tmp && codex exec --json 'PRIVATE PROMPT'"
+state = shell_state(inline_prompt)
+check(audit.shell_events(state, state["input"]) == [
+    ("shell", "cd /tmp && codex exec", "ok"),
+])
+
+
+def timeline_line(timestamp, event, todo, outcome):
+    clock = time.strftime("%H:%M:%S", time.localtime(timestamp / 1000))
+    return f"{clock} {event} | todo={todo} | {outcome}"
+
+
+def timeline_output(state_file):
+    stdout = StringIO()
+    with patch.object(sqlite3, "connect", snapshot), redirect_stdout(stdout):
+        with patch.object(audit.Path, "read_text", **state_file) as read:
+            rc = audit.main(["--session", "timeline", "--timeline"])
+    check(rc == 0)
+    check(read.call_count == 1)
+    return stdout.getvalue().splitlines()
+
+
+db.execute("INSERT INTO session_v2 VALUES ('timeline')")
+long_command = "echo " + "я" * 50 + "\nPRIVATE PROMPT"
+timeline_part(6000, "shell", shell_state("after"))
+timeline_part(4000, "shell", shell_state(
+    "codex-role builder atom.md PRIVATE PROMPT",
+    content=[{"type": "text", "text": "PRIVATE PROMPT\n"
+              "RUNNER role=builder model=example rc=7 out=PRIVATE PROMPT\n"
+              "RUNNER role=reviewer rc=0"}],
+))
+timeline_part(3000, "shell", shell_state(long_command, exit_code=2), ordinal=1)
+timeline_part(3000, "todowrite", todo_state("Implement"), ordinal=0)
+timeline_part(5000, "todo-write", todo_state("Implement", "completed"))
+timeline_part(2000, "shell", {"status": "error", "input": {"command": "before"},
+                              "error": {"message": "PRIVATE PROMPT"}})
+timeline_part(3500, "todowrite", {**todo_state("Rejected"), "status": "error"})
+timeline_part(3500, "read", {"output": "RUNNER role=builder rc=99"})
+timeline_part(3500, "shell", shell_state("elsewhere"), session_id="other")
+db.commit()
+
+expected = [
+    timeline_line(2000, "shell before", "не определён", "error"),
+    timeline_line(3000, "shell " + long_command[:40], "Implement", "error"),
+    timeline_line(4000, "codex builder", "Implement", "rc=7"),
+    timeline_line(4000, "codex reviewer", "Implement", "rc=0"),
+    timeline_line(6000, "shell after", "не определён", "ok"),
+]
+check(timeline_output({"side_effect": FileNotFoundError}) == expected)
+check(timeline_output({"return_value": json.dumps(todo_state("Current only")["input"]["todos"])}) == expected)
+
+history = {"history": [
+    {"timestamp": 5000, "todos": todo_state("Verify")["input"]["todos"]},
+    {"timestamp": 4000, "todos": todo_state("Review")["input"]["todos"]},
+]}
+check(timeline_output({"return_value": json.dumps(history)}) == [
+    expected[0],
+    timeline_line(3000, "shell " + long_command[:40], "не определён", "error"),
+    timeline_line(4000, "codex builder", "Review", "rc=7"),
+    timeline_line(4000, "codex reviewer", "Review", "rc=0"),
+    timeline_line(6000, "shell after", "Verify", "ok"),
+])
 db.close()
 
 session = os.environ.get("OPENCODE_SESSION_ID")
