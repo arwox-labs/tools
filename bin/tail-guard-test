@@ -119,7 +119,7 @@ check "replaced list with only completed items passes" 0 "WORK: COMPLETE" \
 
 max_lines=2 check "dropped item is reported without failing closure" 0 \
   $'WORK: DROPPED: 1 items from earlier lists\nWORK: COMPLETE' \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[[{"content":"old task","status":"pending"}],[{"content":"old task","status":"in_progress"}],[]]' \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[[{"content":"shared task","status":"completed"},{"content":"old task","status":"in_progress"}],[{"content":"shared task","status":"completed"}]]' \
   "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
 
 snapshots=$(python3 - <<'PY'
@@ -131,7 +131,7 @@ print(json.dumps([earlier, current]))
 PY
 )
 max_lines=5 check "output stays within 5 lines" 1 \
-  $'WORK: DROPPED: 33 items from earlier lists\nWORK: OPEN: todo list open: open task 1, open task 2, open task 3, ...' \
+  'WORK: OPEN: todo list open: open task 1, open task 2, open task 3, ...' \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON="$snapshots" \
   "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
 
