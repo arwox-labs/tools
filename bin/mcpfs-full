@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+set +x
+set -uo pipefail
+
+root=/root/workspaces/tools
+point=$root/state/mcpfs-full
+driver=$root/bin/mcpfs-fusefs
+limit=67108864
+servers=(codebase-memory-mcp context7 deepwiki gitmcp tavily openai-docs b24-dev vibecode)
+declare -A reason=()
+declare -a active=() args=()
+pid=
+work=
+diagnostic=
+
+is_full_mount() {
+    local fs
+    fs=$(findmnt -rn -M "$point" -o SOURCE,FSTYPE,OPTIONS 2>/dev/null | tail -n 1)
+    [[ $fs == 'mcpfs fuse ro,'* || $fs == 'mcpfs fuse.'*' ro,'* ]]
+}
+
+load_secret() {
+    local name=$1 file=$2 value
+    [[ -r $file ]] || return 1
+    value=$(
+        unset "$name"
+        source "$file" >/dev/null 2>&1 || exit 1
+        printf '%s' "${!name:-}"
+    ) && [[ -n $value ]] || return 1
+    printf -v "$name" '%s' "$value"
+    export "$name"
+}
+
+prepare_servers() {
+    local name
+    unset CONTEXT7_API_KEY TAVILY_API_KEY VIBE_API_KEY VIBECODE_MCP_API_KEY VIBECODE_API_KEY
+    for name in "${servers[@]}"; do
+        case $name in
+            codebase-memory-mcp)
+                [[ -x /root/.local/bin/codebase-memory-mcp ]] ||
+                    reason[$name]='команда stdio недоступна'
+                ;;
+            context7)
+                if ! load_secret CONTEXT7_API_KEY /root/workspaces/secrets/services/context7.env ||
+                    [[ ! $CONTEXT7_API_KEY =~ ^[[:graph:]]+$ ]]; then
+                    reason[$name]='CONTEXT7_API_KEY недоступен или имеет неверный формат'
+                fi
+                ;;
+            tavily)
+                if ! command -v tavily-mcp >/dev/null; then
+                    reason[$name]='команда stdio недоступна'
+                elif ! [[ -r /root/workspaces/secrets/services/tavily.env ]]; then
+                    reason[$name]='файл TAVILY_API_KEY недоступен'
+                fi
+                ;;
+            vibecode)
+                if ! [[ -x $root/vibecode-mcp/node_modules/.bin/mcp-vibe-api ]]; then
+                    reason[$name]='команда stdio недоступна'
+                elif ! [[ -r /root/workspaces/secrets/projects/vibecode.env ]]; then
+                    reason[$name]='файл ключа Vibecode недоступен'
+                fi
+                ;;
+        esac
+        [[ -v reason[$name] ]] || active+=("$name")
+    done
+}
+
+build_args() {
+    local name
+    args=()
+    for name in "$@"; do
+        args+=(--server "$name")
+        case $name in
+            codebase-memory-mcp)
+                args+=(stdio:// --command /root/.local/bin/codebase-memory-mcp) ;;
+            context7)
+                args+=(https://mcp.context7.com/mcp --bearer-token-env CONTEXT7_API_KEY) ;;
+            deepwiki) args+=(https://mcp.deepwiki.com/mcp) ;;
+            gitmcp) args+=(https://gitmcp.io/docs) ;;
+            tavily)
+                args+=(stdio:// --command /bin/bash -c '
+                    set +x
+                    source /root/workspaces/secrets/services/tavily.env >/dev/null 2>&1 || exit 1
+                    [[ -n ${TAVILY_API_KEY:-} ]] || exit 1
+                    export TAVILY_API_KEY
+                    exec tavily-mcp
+                ') ;;
+            openai-docs) args+=(https://developers.openai.com/mcp) ;;
+            b24-dev) args+=(https://mcp-dev.bitrix24.tech/mcp) ;;
+            vibecode)
+                args+=(stdio:// --command /bin/bash -c '
+                    set +x
+                    source /root/workspaces/secrets/projects/vibecode.env >/dev/null 2>&1 || exit 1
+                    export VIBE_API_KEY=${VIBE_API_KEY:-${VIBECODE_MCP_API_KEY:-${VIBECODE_API_KEY:-}}}
+                    [[ -n $VIBE_API_KEY ]] || exit 1
+                    unset VIBECODE_MCP_API_KEY VIBECODE_API_KEY
+                    export VIBE_API_URL
+                    exec /root/workspaces/tools/vibecode-mcp/node_modules/.bin/mcp-vibe-api
+                ') ;;
+        esac
+    done
+}
+
+# Upstream emits a named failure and cancels the group. Keep only fixed
+# classifications, since a remote response can include credential material.
+filter_driver_error() {
+    local line name phase detail
+    while IFS= read -r line; do
+        case $line in
+            'mcpfs-fusefs: mounting FUSE filesystem:'*)
+                printf '%s\n' 'fuse mount'
+                ;;
+            'mcpfs-fusefs: connecting to '*|'mcpfs-fusefs: discovering '*)
+                for name in "${servers[@]}"; do
+                    for phase in "connecting to" discovering; do
+                        [[ $line == "mcpfs-fusefs: $phase "${name} || $line == "mcpfs-fusefs: $phase "${name}:* ]] || continue
+                        detail=${phase%% *}
+                        case $line in
+                            *'catalog exceeds mount byte limit'*|*'catalog exceeds projected node limit'*) detail=catalog-limit ;;
+                            *'401 Unauthorized'*|*'403 Forbidden'*) detail=http-auth ;;
+                            *'404 Not Found'*) detail=http-404 ;;
+                            *'429 Too Many Requests'*) detail=http-429 ;;
+                            *'timed out'*|*'deadline has elapsed'*) detail=timeout ;;
+                        esac
+                        printf '%s %s\n' "$name" "$detail"
+                    done
+                done
+                ;;
+            'mcpfs-fusefs: '*'catalog exceeds mount byte limit'*)
+                printf '%s\n' 'catalog limit'
+                ;;
+        esac
+    done
+}
+
+measure() {
+    tools=0
+    if [[ -d $point/tools ]]; then
+        tools=$(find "$point/tools" -mindepth 1 -maxdepth 1 -type f -printf '.' | wc -c) || return 1
+    fi
+    bytes=$(find "$point" -xdev -type f -printf '%i %s\n' |
+        awk '!seen[$1]++ { bytes += $2 } END { printf "%.0f\n", bytes }') || return 1
+}
+
+cleanup() {
+    if [[ -n $pid ]]; then
+        if is_full_mount; then fusermount3 -u -- "$point" >/dev/null 2>&1 || true; fi
+        kill "$pid" 2>/dev/null || true
+    fi
+    if [[ -n $work ]]; then
+        rm -f -- "$work/result"
+        rmdir -- "$work"
+    fi
+}
+
+mount_group() {
+    local start=$SECONDS name code deadline i failure= mounted=0 tools=0 bytes=0
+    local -a remaining
+    if ! [[ -c /dev/fuse && -r /dev/fuse && -w /dev/fuse ]]; then
+        failure='/dev/fuse недоступен'
+    elif ! [[ -x $driver ]]; then
+        failure='bin/mcpfs-fusefs недоступен'
+    elif ! command -v fusermount3 >/dev/null; then
+        failure='fusermount3 недоступен'
+    elif [[ -L $point ]] || mountpoint -q -- "$point"; then
+        failure='точка уже занята'
+    elif ! mkdir -p -- "$point" || ! work=$(mktemp -d); then
+        failure='не удалось подготовить точку или временный каталог'
+    else
+        trap cleanup EXIT
+        trap 'exit 1' INT TERM HUP
+        prepare_servers
+        while (( ${#active[@]} )); do
+            build_args "${active[@]}"
+            : >"$work/result"
+            nohup "$driver" mount "$point" "${args[@]}" \
+                {lock_fd}<&- </dev/null >/dev/null 2> >(filter_driver_error >"$work/result") &
+            pid=$!
+            deadline=$((SECONDS + 260))
+            while ! is_full_mount && kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
+                sleep 0.1
+            done
+            if is_full_mount; then
+                if measure; then
+                    mounted=1
+                    pid=
+                else
+                    failure='не удалось прочитать смонтированный каталог'
+                fi
+                break
+            fi
+            if kill -0 "$pid" 2>/dev/null; then
+                failure='истекло время запуска mcpfs'
+                break
+            fi
+            wait "$pid" 2>/dev/null || true
+            pid=
+            for ((i=0; i<10; i++)); do
+                read -r name code <"$work/result" && break
+                sleep 0.05
+            done
+            if [[ ${name:-} == catalog && ${code:-} == limit ]]; then
+                name=${active[-1]}
+                code='общий каталог превысил лимит при включении сервера'
+            elif [[ ${name:-} == fuse ]]; then
+                failure='FUSE отклонил монтирование'
+                break
+            elif [[ -z ${name:-} || " ${active[*]} " != *" $name "* ]]; then
+                failure='mcpfs завершил запуск без имени отказавшего сервера'
+                break
+            fi
+            reason[$name]=$code
+            remaining=()
+            for code in "${active[@]}"; do
+                [[ $code == "$name" ]] || remaining+=("$code")
+            done
+            active=("${remaining[@]}")
+        done
+    fi
+    for name in "${servers[@]}"; do
+        if [[ -v reason[$name] || $mounted == 0 ]]; then
+            printf '%s -> fail: %s\n' "$name" "${reason[$name]:-${failure:-сервер не включён}}"
+        else
+            printf '%s -> ok: каталог подключён\n' "$name"
+        fi
+    done
+    printf 'tools: %s\ncatalog: %s/%s\nstartup: %s\n' "$tools" "$bytes" "$limit" "$((SECONDS - start))"
+    (( mounted ))
+}
+
+main() {
+    if [[ $# != 1 ]]; then
+        printf 'usage: mcpfs-full <mount|umount|status>\n' >&2
+        return 2
+    fi
+    case $1 in
+        mount|umount)
+            exec {lock_fd}<"$root/state" && flock -n "$lock_fd" || return 2
+            if [[ $1 == mount ]]; then
+                mount_group
+            elif is_full_mount && [[ ! -L $point ]]; then
+                fusermount3 -u -- "$point"
+            elif mountpoint -q -- "$point"; then
+                printf 'mountpoint belongs to another filesystem\n' >&2
+                return 1
+            fi
+            ;;
+        status)
+            local state='not mounted' tools=0 bytes=0
+            if is_full_mount; then
+                state=mounted
+                measure || return 1
+            fi
+            printf 'mount: %s\ntools: %s\ncatalog: %s/%s\nstatus: %s\n' \
+                "$point" "$tools" "$bytes" "$limit" "$state"
+            ;;
+        *)
+            printf 'usage: mcpfs-full <mount|umount|status>\n' >&2
+            return 2
+            ;;
+    esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

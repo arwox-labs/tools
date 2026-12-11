@@ -50,14 +50,14 @@ load_secret() {
 }
 
 mount_pilot() {
-    [[ -c /dev/fuse && -r /dev/fuse && -w /dev/fuse ]] ||
-        fail 2 'missing prerequisite: /dev/fuse (mount runs on the host, not inside the Codex sandbox)'
-    [[ -x $driver ]] || fail 2 'missing prerequisite: mcpfs-fusefs'
-    local tool
-    for tool in fusermount3 mountpoint tavily-mcp; do
-        command -v "$tool" >/dev/null || fail 2 "missing prerequisite: $tool"
-    done
     if ! is_pilot_mount; then
+        [[ -c /dev/fuse && -r /dev/fuse && -w /dev/fuse ]] ||
+            fail 2 'missing prerequisite: /dev/fuse (mount runs on the host, not inside the Codex sandbox)'
+        [[ -x $driver ]] || fail 2 'missing prerequisite: mcpfs-fusefs'
+        local tool
+        for tool in fusermount3 mountpoint tavily-mcp; do
+            command -v "$tool" >/dev/null || fail 2 "missing prerequisite: $tool"
+        done
         mountpoint -q -- "$point" && fail 1 "mountpoint already in use: $point"
         load_secret CONTEXT7_API_KEY /root/workspaces/secrets/services/context7.env
         export CONTEXT7_BEARER_TOKEN="$CONTEXT7_API_KEY"
@@ -83,14 +83,26 @@ mount_pilot() {
         trap - EXIT INT TERM HUP
     fi
 
-    local count bytes
+    local -a servers=(context7 openai-docs tavily)
+    local -a endpoints=("$context7" "$docs" "$tavily")
+    local index result=0 count bytes
+    for index in "${!servers[@]}"; do
+        if [[ -d $point/${servers[index]} ]]; then
+            printf '%s -> ok\n' "${endpoints[index]}"
+        else
+            printf '%s -> fail: no entries\n' "${endpoints[index]}"
+            printf 'missing server directory: %s\n' "${servers[index]}" >&2
+            result=1
+        fi
+    done
+
     count=$(tool_count) || fail 1 "cannot count tools: $point"
     # Upstream exposes projected file sizes, while its internal budget is private.
     bytes=$(find "$point" -xdev -type f -printf '%i %s\n' |
         awk '!seen[$1]++ { bytes += $2 } END { printf "%.0f\n", bytes }') ||
         fail 1 "cannot measure catalog: $point"
-    printf '%s -> ok\n' "$context7" "$docs" "$tavily"
     printf 'mount: %s\ntools: %s\ncatalog: %s/67108864\n' "$point" "$count" "$bytes"
+    return "$result"
 }
 
 [[ $# == 1 ]] || fail 2 'usage: mcpfs-pilot <mount|umount|status>'
