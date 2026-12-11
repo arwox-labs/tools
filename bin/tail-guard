@@ -46,10 +46,6 @@ try:
     else:
         current = list(todo_items(snapshots[-1]))
         current_keys = {content.lower() for content, _ in current}
-        historical = {}
-        for todos in snapshots[:-1]:
-            for content, status in todo_items(todos):
-                historical[content.lower()] = status
         open_items = [content or "__anonymous__" for content, status in current if status in ("pending", "in_progress")]
         if open_items:
             preview = ", ".join(open_items[:3])
@@ -58,9 +54,12 @@ try:
             print("todo list open: " + preview)
         else:
             print("closed")
-        dropped_count = sum(key not in current_keys and status != "completed" for key, status in historical.items())
-        if dropped_count:
-            print(f"WORK: DROPPED: {dropped_count} items from earlier lists")
+        if len(snapshots) > 1:
+            previous = {content.lower(): status for content, status in todo_items(snapshots[-2])}
+            if current_keys.intersection(previous):
+                dropped_count = sum(key not in current_keys and status != "completed" for key, status in previous.items())
+                if dropped_count:
+                    print(f"WORK: DROPPED: {dropped_count} items from earlier lists")
 except (OSError, sqlite3.Error, ValueError, TypeError):
     print("todo unavailable")
 PY
