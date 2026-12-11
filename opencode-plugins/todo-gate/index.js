@@ -117,11 +117,12 @@ export async function setup(ctx) {
         const type = ev?.type
         const role = ev?.properties?.info?.role ?? ev?.info?.role
         if (type === "session.message") {
-          // Only a new USER message starts a new task: reset the per-turn counter
-          // and re-arm the list requirement.
+          // A user message continues the current task while its list has open items; only a finished or absent list arms a new one.
           if (role !== "user") continue
           ctx.storage.set("todo-gate/" + sessionID, 0)
-          stateOf(sessionID).armed = true
+          const s = stateOf(sessionID)
+          const stillOpen = (s.todos || []).some((t) => t.status === "pending" || t.status === "in_progress")
+          if (!stillOpen) s.armed = true
           continue
         }
 
