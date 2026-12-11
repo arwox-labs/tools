@@ -145,7 +145,7 @@ complete_tails_check() {
     printf 'готово' | TAILS_FILE="$tmp/tails.json" TODO_GATE_TODOS_JSON='[]' "$tail_guard" --complete --session test-session --passport "$tmp/passport-pass" >"$tmp/out" 2>"$tmp/err"
     rc=$?
     if [[ $rc -eq $expected && ! -s $tmp/err ]]; then
-        if [[ $expected -eq 1 && $(cat "$tmp/out") == $'WORK: OPEN: tails open\nTAILS: open=1\nOPEN tail-1 проверить хвост\nUNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"' ]]; then passed=$((passed + 1));
+        if [[ $expected -eq 1 && $(cat "$tmp/out") == $'WORK: OPEN: tails open\nTAILS: open=1 total=1\nOPEN tail-1 проверить хвост\nUNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"' ]]; then passed=$((passed + 1));
         elif [[ $expected -eq 0 && $(cat "$tmp/out") == 'WORK: COMPLETE' ]]; then passed=$((passed + 1));
         else printf 'FAIL %s: unexpected output\n' "$name"; fi
     else

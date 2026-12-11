@@ -96,7 +96,9 @@ try:
             print("usage: tails check [--session <id>]", file=sys.stderr)
             raise SystemExit(2)
         opened = [r for r in records if r.get("status") == "open"]
-        matching = [r for r in opened if session and r.get("session", "") == session]
+        matching = opened if not session else [
+            r for r in opened if "session" not in r or r["session"] == session
+        ]
         print(f"TAILS: open={len(matching)} total={len(opened)}")
         for r in matching:
             print(f"OPEN {r.get('id', '')} {r.get('text', '')}")

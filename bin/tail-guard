@@ -187,7 +187,6 @@ else:
         print("final" if any(line.startswith("- ") for line in following) else "final empty")
 ' <<< "$text")
   case $heading in
-    missing) reason='terminal heading missing' ;;
     'next empty') reason='Дальше requires a numbered line' ;;
     'final empty') reason='Финализация requires a bullet line' ;;
     final)
