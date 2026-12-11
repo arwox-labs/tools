@@ -9,7 +9,7 @@ total=11
 check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
 
 role_list=$("$runner" --list)
-check "$( [[ "$role_list" == *'builder     gpt-6-luna'*'medium  workspace-write  7'* && "$role_list" == *'tester      gpt-6.1-sol'*'medium  workspace-write  8'* ]] && echo 1 || echo 0 )"
+check "$( [[ "$role_list" == *'builder     gpt-6.2-sol'*'medium  workspace-write  7'* && "$role_list" == *'tester      gpt-6.2-sol'*'medium  workspace-write  8'* ]] && echo 1 || echo 0 )"
 total=$((total + 1))
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
