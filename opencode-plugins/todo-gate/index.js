@@ -19,7 +19,7 @@ export function hasTechnicalLines(text) {
 
 // Every tool outside this safe read/control allowlist requires an active roadmap item.
 const READ_TOOLS = new Set(["read", "grep", "glob", "list", "todowrite", "question", "skill", "webfetch", "websearch"])
-const READ_SHELL = /(^|[;&|]\s*)(git\s+(status|log|diff|rev-list|show|branch)|ps\s|ls\s|cat\s|grep\s|wc\s|tail\s|head\s|diff\s|echo\s)/
+const READ_SHELL = /(^|[;&|]\s*)(git\s+(status|log|diff|rev-list|show|branch)|ps\s|ls\s|cat\s|grep\s|wc\s|tail\s|head\s|diff\s|echo\s|sed\s(?!\s*(?:-[^\s;&|]+\s+)*-(?:-in-place\b|[^-\s;&|]*i))|cut\s|awk\s|find\s|stat\s|sort\s|uniq\s|jq\s|sha256sum\s)/
 const sessions = new Map()
 const todoDirectory = "/tmp/opencode/todo"
 
