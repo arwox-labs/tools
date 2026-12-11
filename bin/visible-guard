@@ -1,0 +1,23 @@
+#!/bin/bash
+# VISIBLE-GUARD: запуск только из видимого шелла OpenCode (правило 40, владелец 11.12).
+set -u
+journal=/root/workspaces/tools/state/launches.tsv
+
+if [[ ${1:-} == --check ]]; then
+  if [[ -n ${OPENCODE_SESSION_ID:-} ]]; then
+    echo "VISIBLE-GUARD: OK session=$OPENCODE_SESSION_ID"
+    exit 0
+  fi
+  echo 'VISIBLE-GUARD: REFUSED: no OPENCODE_SESSION_ID — запуск только из видимого шелла OpenCode (правило 40)' >&2
+  exit 3
+fi
+
+if [[ -z ${OPENCODE_SESSION_ID:-} ]]; then
+  echo 'VISIBLE-GUARD: REFUSED: no OPENCODE_SESSION_ID — запуск только из видимого шелла OpenCode (правило 40)' >&2
+  exit 3
+fi
+
+caller=${1:-unknown}
+shift || true
+printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$OPENCODE_SESSION_ID" "$caller" "$*" >>"$journal" 2>/dev/null || true
+exit 0
