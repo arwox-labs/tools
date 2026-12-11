@@ -74,8 +74,9 @@ export function gateTool(sessionID, tool, args) {
     if (s.todos.length === 0) throw new Error(NEED_LIST)
     return
   }
+  if (s.todos.length === 0) throw new Error(NEED_LIST)
   if (!READ_TOOLS.has(tool)) {
-    if (s.armed || s.todos.length === 0) throw new Error(NEED_LIST)
+    if (s.armed) throw new Error(NEED_LIST)
     if (!s.todos.some((todo) => todo.status === "in_progress")) throw new Error(NO_ACTIVE_TODO)
   }
 }
