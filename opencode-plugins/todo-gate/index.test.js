@@ -98,6 +98,31 @@ test("gate: shell allowed with in_progress item", () => {
   assert.doesNotThrow(() => gateTool("index-shell-allowed", "shell", { command: "ls" }))
 })
 
+test("clarification keeps an active list armed off and allows a tool call", async () => {
+  const sessionID = "index-clarification-active"
+  gateTool(sessionID, "todowrite", {
+    todos: [{ content: "current", status: "in_progress" }],
+  })
+  let finishEvents
+  const eventsDone = new Promise((resolve) => { finishEvents = resolve })
+  const cleanup = await setup({
+    session: { async hook() {}, async context() { return [] } },
+    storage: { set() { throw new Error("counter should not reset") }, get() { return 0 } },
+    event: {
+      async *subscribe() {
+        yield { type: "session.message", sessionID, properties: { info: { role: "user" } } }
+        finishEvents()
+      },
+    },
+  })
+  try {
+    await eventsDone
+    assert.doesNotThrow(() => gateTool(sessionID, "shell", { command: "ls" }))
+  } finally {
+    cleanup()
+  }
+})
+
 test("gate: completed-only list denies shell and edit, while todowrite stays allowed", () => {
   gateTool("index-completed-only", "todowrite", {
     todos: [{ content: "finished", status: "completed" }],
