@@ -2,48 +2,23 @@
 set -u
 
 job=/root/workspaces/tools/bin/job
+expected='job: устарел (правило 40, owner 11.12): запуск только через фоновый режим bash-шелла OpenCode'
 passed=0
 failed=0
-check() {
-  if "$@"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
+
+check_call() {
+  local stderr rc
+  stderr=$("$@" 2>&1 >/dev/null)
+  rc=$?
+  if [[ $rc == 2 && $stderr == "$expected" ]]; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+  fi
 }
-contains() { [[ $1 == *"$2"* ]]; }
 
-name_sleep="job-test-sleep-$$"
-name_exit="job-test-exit-$$"
-name_missing="job-test-missing-$$"
-name_stop="job-test-stop-$$"
-
-start_out=$("$job" start "$name_sleep" sleep 30 2>&1)
-check contains "$start_out" "JOB: started $name_sleep pid="
-status_out=$("$job" status "$name_sleep")
-check contains "$status_out" "JOB: $name_sleep running"
-set +e
-missing_out=$("$job" status "$name_missing")
-missing_rc=$?
-set -e
-check test "$missing_rc" -eq 3
-check contains "$missing_out" "JOB: $name_missing missing"
-
-"$job" start "$name_exit" sh -c 'echo hi; exit 0' >/dev/null
-done_out=
-for ((attempt=0; attempt<30; attempt++)); do
-  done_out=$("$job" status "$name_exit")
-  contains "$done_out" "JOB: $name_exit done" && break
-  sleep 1
-done
-check contains "$done_out" 'EXIT: 0'
-check contains "$done_out" 'TAIL: hi'
-
-"$job" start "$name_stop" sleep 30 >/dev/null
-stop_out=$("$job" stop "$name_stop" 2>&1)
-check contains "$stop_out" "JOB: stopped $name_stop"
-stop_status=$("$job" status "$name_stop")
-if contains "$stop_status" "JOB: $name_stop done" || contains "$stop_status" "JOB: $name_stop missing"; then
-  passed=$((passed + 1))
-else
-  failed=$((failed + 1))
-fi
+check_call "$job" start x
+check_call "$job" status
 
 printf 'job-test: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))

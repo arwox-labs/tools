@@ -403,18 +403,21 @@ scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 
     matches=$(printf '%s' "${matches%$'\n'}" | sort)
     matches+=$'\n'
   fi
-  local scout_state_name=cachedir-scout.last
-  local scout_state_file=/root/workspaces/tools/state/$scout_state_name
-  local scout_hash previous_hash
+  local scout_dir=${DR_SCOUT_STATE_DIR:-/root/workspaces/tools/state}
+  local scout_state_file="$scout_dir/cachedir-scout.last"
+  local scout_hash previous_hash previous_list list_file today total_mb new_paths new_count new_display
   scout_hash=$(printf '%s' "$matches" | sha256sum | cut -d' ' -f1)
-  previous_hash=$(cat /root/workspaces/tools/state/cachedir-scout.last 2>/dev/null || true)
+  previous_hash=$(cat "$scout_state_file" 2>/dev/null || true)
+  list_file="${scout_state_file}.list"
+  previous_list=$(cat "$list_file" 2>/dev/null || true)
   mkdir -p "${scout_state_file%/*}"
   printf '%s\n' "$scout_hash" >"$scout_state_file"
+  printf '%s' "$matches" >"$list_file"
   if [ "$scout_hash" = "$previous_hash" ]; then
     printf 'CACHEDIR-SCOUT: unchanged\n'
-    return 0
+  else
+    printf 'CACHEDIR-SCOUT\n'
   fi
-  printf 'CACHEDIR-SCOUT\n'
   if [ -n "$matches" ]; then
     while IFS= read -r path; do
       [ -n "$path" ] || continue
@@ -422,7 +425,17 @@ scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 
       journal_row cachedir-scout found "$path" - - - discovery-only
     done <<<"${matches%$'\n'}"
   fi
-  send_alert "CACHEDIR-SCOUT${matches:+$'\n'}${matches%$'\n'}" || true
+  [ -n "$matches" ] || return 0
+  today=$(date +%F)
+  [ "$(cat "${scout_state_file}.date" 2>/dev/null || true)" != "$today" ] || return 0
+  printf '%s\n' "$today" >"${scout_state_file}.date"
+  total_mb=$(printf '%s' "${matches%$'\n'}" | while IFS= read -r path; do
+    [ -n "$path" ] && printf '%s\0' "$path"
+  done | xargs -0 -r du -sm 2>/dev/null | head -50 | awk '{sum += $1} END {print sum+0}')
+  new_paths=$(comm -13 <(printf '%s\n' "$previous_list" | sed '/^$/d' | sort -u) <(printf '%s' "$matches" | sed '/^$/d' | sort -u))
+  new_count=$(printf '%s\n' "$new_paths" | sed '/^$/d' | wc -l)
+  new_display=$(printf '%s\n' "$new_paths" | sed '/^$/d' | head -5)
+  send_alert "КЭШИ: $(printf '%s' "$matches" | sed '/^$/d' | wc -l) каталогов, ${total_mb} МБ; новые за сутки: ${new_count}${new_display:+$'\n'"$new_display"}" || true
 }
 
 # Верхний уровень /tmp: удаляет старые записи каждый прогон (spec dcfg-oglfz).
