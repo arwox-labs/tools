@@ -16,6 +16,14 @@ if [[ ${1-} == --complete ]]; then
 import json, os, sqlite3, sys
 session_id = sys.argv[1]
 override = os.environ.get("TODO_GATE_TODOS_JSON")
+
+def todo_items(todos):
+    if isinstance(todos, list):
+        for item in todos:
+            if isinstance(item, dict):
+                content = " ".join(str(item.get("content", "")).split())
+                yield content, item.get("status")
+
 try:
     if override is not None:
         value = json.load(sys.stdin) if override == "1" else json.loads(override)
@@ -35,23 +43,33 @@ try:
     if not isinstance(snapshots, list) or not snapshots:
         print("todo unavailable")
     else:
-        states = {}
-        for todos in snapshots:
-            if not isinstance(todos, list):
-                continue
-            for item in todos:
-                if not isinstance(item, dict):
-                    continue
-                key = " ".join(str(item.get("content", "")).strip().split()).lower()
-                # Preserve fail-closed handling for legacy items without text.
-                states[key or "__anonymous__"] = item.get("status")
-        print("todo list open" if any(status in ("pending", "in_progress") for status in states.values()) else "closed")
+        current = list(todo_items(snapshots[-1]))
+        current_keys = {content.lower() for content, _ in current}
+        historical = {}
+        for todos in snapshots[:-1]:
+            for content, status in todo_items(todos):
+                historical[content.lower()] = status
+        open_items = [content or "__anonymous__" for content, status in current if status in ("pending", "in_progress")]
+        if open_items:
+            preview = ", ".join(open_items[:3])
+            if len(open_items) > 3:
+                preview += ", ..."
+            print("todo list open: " + preview)
+        else:
+            print("closed")
+        dropped_count = sum(key not in current_keys and status != "completed" for key, status in historical.items())
+        if dropped_count:
+            print(f"WORK: DROPPED: {dropped_count} items from earlier lists")
 except (OSError, sqlite3.Error, ValueError, TypeError):
     print("todo unavailable")
 PY
 ) || { printf 'WORK: OPEN: todo unavailable\n'; exit 1; }
-  if [[ $todo_result != closed ]]; then
-    printf 'WORK: OPEN: %s\n' "$todo_result"
+  todo_status=${todo_result%%$'\n'*}
+  if [[ $todo_result == *$'\n'* ]]; then
+    printf '%s\n' "${todo_result#*$'\n'}"
+  fi
+  if [[ $todo_status != closed ]]; then
+    printf 'WORK: OPEN: %s\n' "$todo_status"
     exit 1
   fi
   tails_tool="$(dirname "${BASH_SOURCE[0]}")/tails"

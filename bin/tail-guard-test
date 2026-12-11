@@ -7,14 +7,19 @@ failed=0
 todo_dir=/tmp/opencode/todo
 session_id="tail-guard-test-$$"
 mkdir -p "$todo_dir"
-trap 'rm -f -- "$todo_dir/$session_id.json"' EXIT
+passport=$(mktemp) || exit 1
+trap 'rm -f -- "$todo_dir/$session_id.json" "$passport"' EXIT
+printf 'PASSPORT: PASS\n' > "$passport"
 
 check() {
   local name=$1 expected_rc=$2 expected_text=$3 rc output
+  local -a lines
   shift 3
   output=$(env -u TAIL_PERMISSIVE -u TAIL_STRICT "$@" 2>&1)
   rc=$?
-  if [[ $rc -eq $expected_rc && $output == *"$expected_text"* ]]; then
+  mapfile -t lines <<< "$output"
+  if [[ $rc -eq $expected_rc && $output == *"$expected_text"* ]] &&
+    (( ${#lines[@]} <= ${max_lines:-${#lines[@]}} )); then
     passed=$((passed + 1))
     printf 'PASS: %s\n' "$name"
   else
@@ -100,6 +105,28 @@ check "permissive warns on text without terminal block" 0 "WARN" \
 check "default accepts Дальше with numbered line" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
+
+check "replaced list with only completed items passes" 0 "WORK: COMPLETE" \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[[{"content":"old task","status":"pending"}],[{"content":"new task","status":"completed"}]]' \
+  "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
+
+max_lines=2 check "dropped item is reported without failing closure" 0 \
+  $'WORK: DROPPED: 1 items from earlier lists\nWORK: COMPLETE' \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[[{"content":"old task","status":"pending"}],[{"content":"old task","status":"in_progress"}],[]]' \
+  "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
+
+snapshots=$(python3 - <<'PY'
+import json
+
+earlier = [{"content": f"old task {i}", "status": "pending"} for i in range(1, 34)]
+current = [{"content": f"open task {i}", "status": "in_progress"} for i in range(1, 5)]
+print(json.dumps([earlier, current]))
+PY
+)
+max_lines=5 check "output stays within 5 lines" 1 \
+  $'WORK: DROPPED: 33 items from earlier lists\nWORK: OPEN: todo list open: open task 1, open task 2, open task 3, ...' \
+  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON="$snapshots" \
+  "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
 
 printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
 (( failed == 0 ))
