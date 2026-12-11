@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+
+shopt -s lastpipe nocasematch
+set -o pipefail
+
+dl_exec='(curl|wget)[^|]*\|[[:space:]]*(ba|z)?sh|bash[[:space:]]*<\([[:space:]]*(curl|wget)|iwr[^|]*\|[[:space:]]*iex'
+decode='base64[[:space:]]+-d[^|]*\|[[:space:]]*(ba|z)?sh|FromBase64String|-enc [A-Za-z0-9+/=]{40,}'
+defender='ExclusionProcess|Add-MpPreference|Windows Defender'
+c2='mops\.to|mopsikimilie\.cc|mopsteam\.cc|moooooooooooops\.cv'
+credential='\.ssh/id_rsa|Login Data|cookies\.sqlite'
+upload='curl|wget|POST|http'
+candidate="$dl_exec|$decode|$defender|$c2|$credential"
+
+declare -A allowed=()
+hits=0
+
+read_allowlist() {
+    local entry
+    local record='^([^:]+:[0-9]+):'
+    while IFS= read -r entry || [[ -n $entry ]]; do
+        [[ $entry =~ ^[[:space:]]*# ]] && continue
+        if [[ $entry =~ $record ]]; then
+            allowed[${BASH_REMATCH[1]}]=1
+        fi
+    done
+}
+
+report_hit() {
+    local class=$1 path=$2 line=$3 match=$4
+    [[ ${allowed[$path:$line]+present} ]] && return 0
+    match=${match#"${match%%[![:space:]]*}"}
+    match=${match//$'\n'/\\n}
+    match=${match//$'\r'/\\r}
+    match=${match:0:120}
+    match=${match%"${match##*[![:space:]]}"}
+    path=${path//$'\n'/\\n}
+    path=${path//$'\r'/\\r}
+    printf 'HIT %s %s:%s %s\n' "$class" "$path" "$line" "$match"
+    ((hits += 1))
+}
+
+scan_binary() {
+    case ${1##*/} in
+        gup.xml|libcurl.dll|*.exe|*.msi|*.scr)
+            report_hit BINARY "$1" 0 "${1##*/}"
+            ;;
+    esac
+}
+
+scan_line() {
+    local path=$1 line=$2 content=$3
+    if [[ $content =~ $dl_exec ]]; then
+        report_hit DL_EXEC "$path" "$line" "${BASH_REMATCH[0]}"
+    fi
+    if [[ $content =~ $decode ]]; then
+        report_hit DECODE "$path" "$line" "${BASH_REMATCH[0]}"
+    fi
+    if [[ ${path##*/} != SECURITY.md && $content =~ $defender ]]; then
+        report_hit DEFENDER "$path" "$line" "${BASH_REMATCH[0]}"
+    fi
+    if [[ $content =~ $c2 ]]; then
+        report_hit C2 "$path" "$line" "${BASH_REMATCH[0]}"
+    fi
+    if [[ $content =~ $upload && $content =~ $credential ]]; then
+        report_hit CRED "$path" "$line" "${BASH_REMATCH[0]}"
+    fi
+}
+
+grep_candidates() {
+    local status=0
+    grep -rIinHEZ -e "$candidate" "$@" || status=$?
+    [[ $status == 1 ]] || return "$status"
+}
+
+scan_content() {
+    local path line content
+    grep_candidates "$@" |
+        while IFS= read -r -d '' path && IFS=: read -r line content; do
+            scan_line "$path" "$line" "$content"
+        done
+}
+
+main() {
+    local script=${BASH_SOURCE[0]} allow_file root path inventory_pid offset
+    local -a roots=() files=()
+
+    [[ $script == */* ]] || script=./$script
+    allow_file=${script%/*}/skills-threat-scan.allow
+
+    if (($# == 0)); then
+        for root in /root/.agents/skills /root/.config/opencode/skills /root/.claude/skills /root/.codex/skills; do
+            [[ ! -d $root ]] || roots+=("$root")
+        done
+    else
+        for root in "$@"; do
+            if [[ ! -d $root ]]; then
+                printf 'skills-threat-scan: expected a directory: %s\n' "$root" >&2
+                return 2
+            fi
+            case $root in
+                -*|'!'|'('|')') root=./$root ;;
+            esac
+            roots+=("$root")
+        done
+    fi
+
+    if [[ -e $allow_file ]]; then
+        [[ -f $allow_file ]] && read_allowlist < "$allow_file" || return 2
+    fi
+
+    if ((${#roots[@]})); then
+        mapfile -d '' -t files < <(
+            find -L "${roots[@]}" \
+                \( -type d \( -name .git -o -name node_modules \) -prune \) -o \
+                \( -type f ! -iname '*.jsonl' ! -iname '*.log' -print0 \)
+        )
+        inventory_pid=$!
+        wait "$inventory_pid" || return 2
+    fi
+
+    for path in "${files[@]}"; do
+        scan_binary "$path"
+    done
+    for ((offset = 0; offset < ${#files[@]}; offset += 64)); do
+        scan_content "${files[@]:offset:64}" || return 2
+    done
+
+    printf 'RESULT: hits=%d files=%d\n' "$hits" "${#files[@]}"
+    ((hits == 0))
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi
