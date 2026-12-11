@@ -148,14 +148,29 @@ cleanup() {
         kill "$pid" 2>/dev/null || true
     fi
     if [[ -n $work ]]; then
-        rm -f -- "$work/result"
+        rm -f -- "$work/driver.err"
         rmdir -- "$work"
     fi
 }
 
 mount_group() {
-    local start=$SECONDS name code deadline i failure= mounted=0 tools=0 bytes=0
+    local start=$SECONDS name code deadline failure= mounted=0 tools=0 bytes=0
     local -a remaining
+    if is_full_mount; then
+        local result=0
+        measure || return 1
+        for name in "${servers[@]}"; do
+            if [[ -d $point/$name ]]; then
+                printf '%s -> ok\n' "$name"
+            else
+                printf '%s -> fail: no entries\n' "$name"
+                result=1
+            fi
+        done
+        printf 'mount: %s\ntools: %s\ncatalog: %s/%s\nstartup: 0\n' \
+            "$point" "$tools" "$bytes" "$limit"
+        return "$result"
+    fi
     if ! [[ -c /dev/fuse && -r /dev/fuse && -w /dev/fuse ]]; then
         failure='/dev/fuse недоступен'
     elif ! [[ -x $driver ]]; then
@@ -172,9 +187,8 @@ mount_group() {
         prepare_servers
         while (( ${#active[@]} )); do
             build_args "${active[@]}"
-            : >"$work/result"
             nohup "$driver" mount "$point" "${args[@]}" \
-                {lock_fd}<&- </dev/null >/dev/null 2> >(filter_driver_error >"$work/result") &
+                {lock_fd}<&- </dev/null >/dev/null 2>"$work/driver.err" &
             pid=$!
             deadline=$((SECONDS + 260))
             while ! is_full_mount && kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
@@ -195,10 +209,7 @@ mount_group() {
             fi
             wait "$pid" 2>/dev/null || true
             pid=
-            for ((i=0; i<10; i++)); do
-                read -r name code <"$work/result" && break
-                sleep 0.05
-            done
+            read -r name code <<< "$(filter_driver_error <"$work/driver.err")"
             if [[ ${name:-} == catalog && ${code:-} == limit ]]; then
                 name=${active[-1]}
                 code='общий каталог превысил лимит при включении сервера'
