@@ -49,6 +49,13 @@ check "state file open todo blocks acceptance" 1 "ANSWER-GATE: todo open file ta
   env -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 OPENCODE_SESSION_ID="$session_id" \
   bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
 
+check "status message with open todo passes" 0 "" \
+  env -u TODO_GATE_TODOS_JSON TAIL_STRICT=1 OPENCODE_SESSION_ID="$session_id" \
+  bash -o pipefail -c '
+    bytes=$(printf "**Дальше**\n\n1. шаг\n" | "$1" - 2>&1 | wc -c) &&
+      [[ $bytes -eq 0 ]]
+  ' _ "$guard"
+
 printf '[{"content":"file task","status":"completed"}]\n' > "$todo_dir/$session_id.json"
 check "completed state file allows acceptance" 0 "" \
   env -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 OPENCODE_SESSION_ID="$session_id" \
