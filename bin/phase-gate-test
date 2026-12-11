@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -u
+
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+gate="$script_dir/phase-gate"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+agents_src=${PHASE_AGENTS:-/root/.config/opencode/AGENTS.md}
+format_src=${PHASE_FORMAT:-/root/.config/opencode/REPORT-FORMAT.md}
+agents="$tmp/AGENTS.md"
+format="$tmp/REPORT-FORMAT.md"
+cp -- "$agents_src" "$agents"
+cp -- "$format_src" "$format"
+
+passed=0
+failed=0
+
+check_case() {
+  expected_rc=$1
+  expected_output=$2
+  if output=$(PHASE_AGENTS="$agents" PHASE_FORMAT="$format" "$gate" 2>&1); then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [[ $rc -eq $expected_rc && $output == "$expected_output" ]]; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+  fi
+}
+
+check_case 0 'PHASE-GATE: OK checks=4'
+
+python3 - "$agents" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+needle = '41. Фазы вместо согласований'
+lines = p.read_text().splitlines(keepends=True)
+p.write_text(''.join(line for line in lines if not line.startswith(needle)))
+PY
+check_case 1 'PHASE-GATE: FAIL W41'
+
+cp -- "$agents_src" "$agents"
+python3 - "$format" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace('а не запрос разрешения', '', 1))
+PY
+check_case 1 'PHASE-GATE: FAIL WSTATUS'
+
+printf 'phase-gate-test: %d passed, %d failed\n' "$passed" "$failed"
+[[ $failed -eq 0 ]]
