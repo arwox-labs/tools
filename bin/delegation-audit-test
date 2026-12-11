@@ -43,6 +43,11 @@ check(audit.count_write_paths([""]) == (0, 0))
 check(audit.count_write_paths(["", "src/x.js", "/tmp/atom-card.md"]) == (1, 1))
 check(audit.count_write_paths(["/tmp/atom-card.md"])[0] == 0)
 check(audit.count_write_paths(["/root/.local/share/opencode/service.json"])[0] == 0)
+check(audit.count_write_paths([
+    "/root/workspaces/tools/.agent-work/atoms/x.md",
+    ".agent-work/atoms/x.md",
+]) == (0, 2))
+check(audit.count_write_paths(["docs/x.md"]) == (1, 0))
 check(audit.verdict_for({"codex": 1, "shell": 0, "write": 1, "todos": 1, "parts": 1}, 20, 0) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 1, "todos": 1, "parts": 1}, 20, 0) == "FAIL")
 check(audit.verdict_for({"codex": 0, "shell": 0, "write": 0, "todos": 1, "parts": 0}, 20, 0) == "PASS")

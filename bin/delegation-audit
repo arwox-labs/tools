@@ -21,7 +21,7 @@ CODEX_EXEC = re.compile(
 def is_excluded_write_path(path):
     if not isinstance(path, str):
         return False
-    return path.startswith(EXCLUDED_WRITE_PATHS)
+    return path.startswith(EXCLUDED_WRITE_PATHS) or ".agent-work" in path.split("/")[:-1]
 
 
 def count_write_paths(paths):
