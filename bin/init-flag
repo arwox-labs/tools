@@ -89,9 +89,14 @@ def write_flag(args):
         if not isinstance(old_files, list):
             old_files = []
         files = list(old_files)
-        for relative in ('AGENTS.md', 'docs/architecture.md', 'docs/passport/init.md'):
-            if (directory / relative).is_file() and relative not in files:
+        candidates = [directory / name for name in ('AGENTS.md', 'docs/architecture.md', 'docs/passport/init.md')]
+        candidates.extend((directory / 'docs' / 'architecture').glob('*.md'))
+        candidates.extend((directory / 'docs' / 'agents').rglob('*'))
+        for path in candidates:
+            relative = path.relative_to(directory).as_posix()
+            if path.is_file() and relative not in files:
                 files.append(relative)
+        files.sort(key=str)
         payload = dict(existing)
         payload.update({
             'contract': args.contract,
