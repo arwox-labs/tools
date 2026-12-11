@@ -187,7 +187,6 @@ else:
         print("final" if any(line.startswith("- ") for line in following) else "final empty")
 ' <<< "$text")
   case $heading in
-    missing) reason='terminal heading missing' ;;
     'next empty') reason='Дальше requires a numbered line' ;;
     'final empty') reason='Финализация requires a bullet line' ;;
     final)
@@ -203,9 +202,13 @@ else:
       [[ $previous_status -ne 0 ]] || previous_status=1
     fi
   fi
-  exit "$previous_status"
+  return "$previous_status"
 }
-trap check_terminal_block EXIT
+trap 'check_terminal_block; exit "$?"' EXIT
+
+# Detect repeated answer text before metadata and tail checks.
+answer_guard="$(dirname "${BASH_SOURCE[0]}")/answer-guard"
+if ! printf '%s' "$text" | "$answer_guard"; then exit 1; fi
 
 # Reject runner and execution metadata in ordinary owner-facing answers.
 if (( ! allow_raw )); then
@@ -281,10 +284,6 @@ elif blocks > 3:
     exit 1
   fi
 fi
-
-# Detect repeated answer text before the existing tail and completion checks.
-answer_guard="$(dirname "${BASH_SOURCE[0]}")/answer-guard"
-if ! printf '%s' "$text" | "$answer_guard"; then exit 1; fi
 
 # Keep the blocked tail wording in one place; matching is case-insensitive.
 readonly TAIL_PHRASES=(

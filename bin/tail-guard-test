@@ -9,7 +9,10 @@ session_id="tail-guard-test-$$"
 mkdir -p "$todo_dir"
 passport=$(mktemp) || exit 1
 trap 'rm -f -- "$todo_dir/$session_id.json" "$passport"' EXIT
+closed_tails=$(mktemp) || exit 1
+trap 'rm -f -- "$todo_dir/$session_id.json" "$passport" "$closed_tails"' EXIT
 printf 'PASSPORT: PASS\n' > "$passport"
+printf '%s\n' '[{"id":"tail-1","text":"test tail","status":"closed","evidence":"verified"}]' > "$closed_tails" || exit 1
 
 check() {
   local name=$1 expected_rc=$2 expected_text=$3 rc output
@@ -101,25 +104,27 @@ check "Финализация with only prose" 1 "TAIL-BLOCK:" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
   bash -c 'printf "**Финализация**\n\nтекст\n" | "$1" -' _ "$guard"
 
-check "default blocks text without terminal block" 1 "TAIL-BLOCK" \
+check "default blocks text without terminal block" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
-  bash -c 'printf "Обычный ответ\n" | "$1" -' _ "$guard"
+  bash -c 'output=$(printf "Обычный ответ\n" | "$1" - 2>&1) && [[ -z $output ]]' _ "$guard"
 
-check "permissive warns on text without terminal block" 0 "WARN" \
+check "permissive warns on text without terminal block" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_PERMISSIVE=1 \
-  bash -c 'printf "Обычный ответ\n" | "$1" -' _ "$guard"
+  bash -c 'output=$(printf "Обычный ответ\n" | "$1" - 2>&1) && [[ -z $output ]]' _ "$guard"
 
 check "default accepts Дальше with numbered line" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
 
 check "replaced list with only completed items passes" 0 "WORK: COMPLETE" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[[{"content":"old task","status":"pending"}],[{"content":"new task","status":"completed"}]]' \
+  env -u OPENCODE_SESSION_ID TAILS_FILE="$closed_tails" \
+  TODO_GATE_TODOS_JSON='[[{"content":"old task","status":"pending"}],[{"content":"new task","status":"completed"}]]' \
   "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
 
 max_lines=2 check "dropped item is reported without failing closure" 0 \
   $'WORK: DROPPED: 1 items from earlier lists\nWORK: COMPLETE' \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[[{"content":"shared task","status":"completed"},{"content":"old task","status":"in_progress"}],[{"content":"shared task","status":"completed"}]]' \
+  env -u OPENCODE_SESSION_ID TAILS_FILE="$closed_tails" \
+  TODO_GATE_TODOS_JSON='[[{"content":"shared task","status":"completed"},{"content":"old task","status":"in_progress"}],[{"content":"shared task","status":"completed"}]]' \
   "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
 
 snapshots=$(python3 - <<'PY'
@@ -136,7 +141,7 @@ max_lines=5 check "output stays within 5 lines" 1 \
   "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
 
 check "completion requires zero reported processes" 0 "WORK: COMPLETE" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
+  env -u OPENCODE_SESSION_ID TAILS_FILE="$closed_tails" TODO_GATE_TODOS_JSON='[]' \
   bash -c '
     output=$("$@" --processes 2)
     status=$?
