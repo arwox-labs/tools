@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -u
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin" "$tmp/config"
+allow="$tmp/allow"
+printf '# allowlist\n' > "$allow"
+printf '#!/bin/sh\necho clean\n' > "$tmp/bin/clean.sh"
+printf '#!/bin/sh\necho no''hup\n' > "$tmp/bin/launch.sh"
+printf 'clean\n' > "$tmp/config/AGENTS.md"
+passed=0
+failed=0
+
+export NO_DETACH_BIN_DIR="$tmp/bin" NO_DETACH_CONFIG_DIR="$tmp/config" NO_DETACH_ALLOW_FILE="$allow"
+if output=$(bash "$here/no-detach-check" 2>&1); then
+  printf 'FAIL: expected a hit\n'; ((failed+=1))
+else
+  if [[ $output == *"DETACH: $tmp/bin/launch.sh:2 no""hup"* ]]; then ((passed+=1)); else printf 'FAIL: hit line missing: %s\n' "$output"; ((failed+=1)); fi
+fi
+printf '%s\n' "$tmp/bin/launch.sh" >> "$allow"
+if output=$(bash "$here/no-detach-check" 2>&1); then
+  if [[ $output == *'RESULT: files='*' hits=0'* ]]; then ((passed+=1)); else printf 'FAIL: clean result missing\n'; ((failed+=1)); fi
+else
+  printf 'FAIL: allowlisted hit was not ignored\n'; ((failed+=1))
+fi
+unset NO_DETACH_BIN_DIR NO_DETACH_CONFIG_DIR NO_DETACH_ALLOW_FILE
+if output=$(bash "$here/no-detach-check" 2>&1); then real_rc=0; else real_rc=$?; fi
+if [[ $output == *'RESULT: files='*' hits='* ]]; then ((passed+=1)); else printf 'FAIL: real-tree result missing\n'; ((failed+=1)); fi
+printf 'no-detach-check-test: %d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))
