@@ -5,6 +5,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 passed=0
 failed=0
+export OPENCODE_SESSION_ID=ses_test123
 test_case() {
     name="$1"
     shift
@@ -16,17 +17,53 @@ test_case() {
     fi
 }
 run() { TAILS_FILE="$tmp/registry.json" "$root/bin/tails" "$@"; }
-test_add_and_check_open() { run add 'проверка записи' --id sample >/dev/null && run check >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]]; }
+test_add_and_check_open() {
+    local output rc=0
+    run add 'проверка записи' --id sample >/dev/null || return 1
+    output="$(run check)" || rc=$?
+    [[ $rc -eq 1 && "$output" == $'TAILS: open=1 total=1\nOPEN sample проверка записи' ]]
+}
+test_explicit_session() {
+    local output rc=0
+    output="$(OPENCODE_SESSION_ID=ses_other run check --session ses_test123)" || rc=$?
+    [[ $rc -eq 1 && "$output" == $'TAILS: open=1 total=1\nOPEN sample проверка записи' ]] &&
+        output="$(run check --session ses_other)" &&
+        [[ "$output" == 'TAILS: open=0 total=1' ]]
+}
 test_list_open() { run list | grep -q '^OPEN sample проверка записи$'; }
-test_close_and_check_ok() { run close sample 'проверено' >/dev/null && run check | grep -q '^TAILS: ok$'; }
+test_close_and_check_ok() {
+    local output
+    run close sample 'проверено' >/dev/null &&
+        output="$(run check)" &&
+        [[ "$output" == 'TAILS: open=0 total=0' ]]
+}
+test_legacy_and_missing_session() (
+    unset OPENCODE_SESSION_ID
+    printf '%s\n' '[{"id":"legacy","text":"old record","status":"open"}]' > "$tmp/registry.json"
+    output="$(run check)" &&
+        [[ "$output" == 'TAILS: open=0 total=1' ]] &&
+        run add 'unassigned record' --id unassigned >/dev/null &&
+        output="$(run check)" &&
+        [[ "$output" == 'TAILS: open=0 total=2' ]] &&
+        python3 -c '
+import json
+import sys
+
+legacy, unassigned = json.load(sys.stdin)
+assert legacy == {"id": "legacy", "text": "old record", "status": "open"}
+assert unassigned["session"] == ""
+' < "$tmp/registry.json"
+)
 test_repeat_add() { run add 'проверка записи' --id sample >/dev/null && before="$(cat "$tmp/registry.json")" && run add 'другой текст' --id sample | grep -q '^exists: sample$' && [[ "$(cat "$tmp/registry.json")" == "$before" ]]; }
 test_unknown_close() { run close missing 'evidence' >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]]; }
 test_unknown_command() { run nope >/dev/null 2>&1; rc=$?; [[ $rc -eq 2 ]]; }
 test_case 'add and open check' test_add_and_check_open
+test_case 'explicit session selects only its open tails' test_explicit_session
 test_case 'list open row' test_list_open
 test_case 'repeat add is idempotent' test_repeat_add
 test_case 'close and clear check' test_close_and_check_ok
 test_case 'unknown close status' test_unknown_close
 test_case 'unknown command status' test_unknown_command
+test_case 'legacy records and adds without a session' test_legacy_and_missing_session
 printf 'tails-test: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
