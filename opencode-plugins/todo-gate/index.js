@@ -19,6 +19,7 @@ export function hasTechnicalLines(text) {
 
 // Every tool outside this safe read/control allowlist requires an active roadmap item.
 const READ_TOOLS = new Set(["read", "grep", "glob", "list", "todowrite", "question", "skill", "webfetch", "websearch"])
+const READ_SHELL = /(^|[;&|]\s*)(git\s+(status|log|diff|rev-list|show|branch)|ps\s|ls\s|cat\s|grep\s|wc\s|tail\s|head\s|diff\s|echo\s)/
 const sessions = new Map()
 const todoDirectory = "/tmp/opencode/todo"
 
@@ -69,12 +70,11 @@ export function gateTool(sessionID, tool, args) {
     return
   }
   const command = args?.command
-  const closing = (tool === "shell" || tool === "bash") && isClosing(command)
-  if (closing) {
-    if (s.todos.length === 0) throw new Error(NEED_LIST)
-    return
-  }
   if (s.todos.length === 0) throw new Error(NEED_LIST)
+  if (tool === "shell" || tool === "bash") {
+    if (isClosing(command)) return
+    if (typeof command === "string" && READ_SHELL.test(command) && s.todos.every((todo) => todo.status === "completed")) return
+  }
   if (!READ_TOOLS.has(tool)) {
     if (s.armed) throw new Error(NEED_LIST)
     if (!s.todos.some((todo) => todo.status === "in_progress")) throw new Error(NO_ACTIVE_TODO)
