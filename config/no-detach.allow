@@ -1,1 +1,3 @@
 # Allowed path prefixes for intentional process launchers.
+# codex-role runs each atom in its own session via setsid; it is the sanctioned gateway, not a hidden daemon (AGENTS.md rule 26).
+/root/workspaces/tools/bin/codex-role
