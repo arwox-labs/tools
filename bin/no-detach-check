@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -u
+
+bin_dir=${NO_DETACH_BIN_DIR:-/root/workspaces/tools/bin}
+config_dir=${NO_DETACH_CONFIG_DIR:-/root/.config/opencode}
+allow_file=${NO_DETACH_ALLOW_FILE:-/root/workspaces/tools/config/no-detach.allow}
+tokens=("set""sid" "no""hup" "systemd-""run" "daemon""ize" "at"" -f")
+pattern="\\b(${tokens[0]}|${tokens[1]}|${tokens[2]}|${tokens[3]}|${tokens[4]})\\b"
+files=0
+hits=0
+
+is_allowed() {
+  local candidate=$1 entry
+  [[ -f $allow_file ]] || return 1
+  while IFS= read -r entry || [[ -n $entry ]]; do
+    [[ -z $entry || $entry == \#* ]] && continue
+    [[ $candidate == "$entry" || $candidate == "$entry"/* ]] && return 0
+  done < "$allow_file"
+  return 1
+}
+
+for root in "$bin_dir" "$config_dir"; do
+  [[ -d $root ]] || continue
+  while IFS= read -r -d '' file; do
+    ((files+=1))
+    is_allowed "$file" && continue
+    while IFS=: read -r line content; do
+      [[ -n ${line:-} ]] || continue
+      for token in "${tokens[@]}"; do
+        if [[ $token == *' '* ]]; then token_pattern="\\b${token/ /[[:space:]]+}\\b"; else token_pattern="\\b${token}\\b"; fi
+        if [[ $content =~ $token_pattern ]]; then
+          printf 'DETACH: %s:%s %s\n' "$file" "$line" "$token"
+          ((hits+=1))
+        fi
+      done
+    done < <(grep -nIE "$pattern" "$file" 2>/dev/null || true)
+  done < <(find "$root" -type f -print0 2>/dev/null)
+done
+printf 'RESULT: files=%d hits=%d\n' "$files" "$hits"
+(( hits > 0 )) && exit 1
+exit 0
