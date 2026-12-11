@@ -1,0 +1,1 @@
+[Диагноз PDF 502](/root/workspaces/tools/docs/codex-audit/20261211/swarm2/01-analyst-atom-pdf-diag.md) записан в каталог `swarm2`, поскольку `$OUT` не был задан. Обе проверки артефакта прошли. Файлы репозитория не изменялись.
