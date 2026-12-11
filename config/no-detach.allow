@@ -1,3 +1,7 @@
 # Allowed path prefixes for intentional process launchers.
 # codex-role runs each atom in its own session via setsid; it is the sanctioned gateway, not a hidden daemon (AGENTS.md rule 26).
 /root/workspaces/tools/bin/codex-role
+# Not launchers: the rule text that bans these commands, the vendored effect package, and the checker's own fixture.
+/root/.config/opencode/AGENTS.md
+/root/.config/opencode/node_modules/
+/root/workspaces/tools/bin/no-detach-check-test
