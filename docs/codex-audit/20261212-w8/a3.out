@@ -1000,3 +1000,5 @@ jobs=9
 jobs=
 bin/codex-swarm:61:resfile=$logdir/swarm-results.txt
 
+codex
+`launch-contract.py` вернул `2`: в нём нет сценария `swarm`. Оба ожидания проверю заглушками в разрешённом тесте.
