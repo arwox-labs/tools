@@ -4,22 +4,48 @@ set -u
 runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
+unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT OPENCODE_SESSION_ID
+export GIT_CEILING_DIRECTORIES="$tmp"
 passed=0
-total=11
-check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
+total=0
+check() {
+    total=$((total + 1))
+    if [[ $1 -eq 1 ]]; then
+        passed=$((passed + 1))
+        printf 'PASS %s\n' "${2:-check $total}"
+    else
+        printf 'FAIL %s\n' "${2:-check $total}"
+    fi
+}
 
 role_list=$("$runner" --list)
 check "$( [[ "$role_list" == *'builder     gpt-6.2-sol'*'medium  workspace-write  7'* && "$role_list" == *'tester      gpt-6.2-sol'*'medium  workspace-write  8'* ]] && echo 1 || echo 0 )"
-total=$((total + 1))
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
 cat >"$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
+if [[ -n ${CODEX_TEST_FILE:-} ]]; then
+    printf 'changed\n' >"$CODEX_TEST_FILE" || exit 1
+    deadline=$((SECONDS + 20))
+    while [[ ! -e "$CODEX_TEST_RELEASE" ]]; do
+        (( SECONDS < deadline )) || exit 1
+        sleep 0.05
+    done
+fi
 echo STUB
 exit 0
 EOF
 chmod +x "$tmp/bin/codex"
+cat >"$tmp/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+if [[ $# -eq 1 && $1 == 15 ]]; then
+    set -- 0.05
+fi
+exec "$CODEX_TEST_SLEEP" "$@"
+EOF
+export CODEX_TEST_SLEEP=$(command -v sleep)
+chmod +x "$tmp/bin/sleep"
 
 cat >"$tmp/no-roadmap.md" <<'EOF'
 # Atom
@@ -69,6 +95,80 @@ check "$( [[ $rc -eq 2 && "$output" == *'только роли verifier'* ]] && 
 
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --write-passport relative.md 2>&1); rc=$?
 check "$( [[ $rc -eq 2 && "$output" == *'абсолютный путь'* ]] && echo 1 || echo 0 )"
+
+write_card() {
+    cat "$tmp/with-roadmap.md" >"$tmp/$1.md"
+    printf '\n%s\n' "$2" >>"$tmp/$1.md"
+}
+
+run_builder() (
+    local card=$1
+    shift
+    # Keep the fixture's parent .agent-work out of the runner's find paths.
+    cd -- "$tmp" || exit 2
+    env CODEX_ARGS_LOG="$tmp/$card.args" PATH="$tmp/bin:$PATH" "$@" \
+        "$runner" builder "$tmp/$card.md" --project project --out "$tmp/out"
+)
+
+write_card first $'## Allowed files\n- `z.txt` and `./first.txt`\n- `first.txt`\n## Notes\n- `second.txt`'
+write_card second $'## Файлы\n- `second.txt`'
+write_card overlap $'## Allowed files\n- `first.txt`'
+write_card empty $'## Allowed files\n- no paths here\n## Notes\n- `ignored.txt`'
+
+legacy_lock=$tmp/project/.agent-work/codex-role.lock
+printf '%s\n' "$$" >"$legacy_lock"
+output=$(run_builder first CODEX_LOCK_WAIT=0 2>&1); rc=$?
+check "$( [[ $rc -eq 3 && "$output" == "lock busy (pid $$)" && $(cat "$legacy_lock") == "$$" && ! -e "$tmp/first.args" ]] && echo 1 || echo 0 )" \
+    'legacy lock without CODEX_LOCK_SCOPE'
+rm -f -- "$legacy_lock"
+
+run_builder first CODEX_LOCK_SCOPE=first CODEX_TEST_FILE="$tmp/project/first.txt" \
+    CODEX_TEST_RELEASE="$tmp/release" >"$tmp/first.log" 2>&1 &
+first_run=$!
+run_builder second CODEX_LOCK_SCOPE=second CODEX_TEST_FILE="$tmp/project/second.txt" \
+    CODEX_TEST_RELEASE="$tmp/release" >"$tmp/second.log" 2>&1 &
+second_run=$!
+
+deadline=$((SECONDS + 10))
+while [[ ! -f "$tmp/project/first.txt" || ! -f "$tmp/project/second.txt" ]]; do
+    (( SECONDS < deadline )) || break
+    sleep 0.05
+done
+lock_dir=$tmp/project/.agent-work/codex-role.locks
+parallel=0
+if [[ -f "$tmp/project/first.txt" && -f "$tmp/project/second.txt" &&
+      -f "$lock_dir/first.lock" && -f "$lock_dir/second.lock" &&
+      $(cat "$lock_dir/first.files") == $'first.txt\nz.txt' &&
+      $(cat "$lock_dir/second.files") == 'second.txt' ]]; then
+    parallel=1
+fi
+
+output=$(run_builder overlap CODEX_LOCK_SCOPE=third CODEX_LOCK_WAIT=0 2>&1); rc=$?
+check "$( [[ $rc -eq 3 && "$output" == *'lock overlap with first: first.txt'* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
+    'overlapping scopes are rejected before launch'
+
+output=$(run_builder empty CODEX_LOCK_SCOPE=empty CODEX_LOCK_WAIT=0 2>&1); rc=$?
+check "$( [[ $rc -eq 3 && "$output" == *'lock exclusive: card declares no files'* && ! -e "$tmp/empty.args" ]] && echo 1 || echo 0 )" \
+    'scoped card without files is rejected before launch'
+
+output=$(run_builder overlap CODEX_LOCK_SCOPE=first CODEX_LOCK_WAIT=0 2>&1); rc=$?
+check "$( [[ $rc -eq 3 && "$output" == *'lock busy (pid '* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
+    'occupied scope honors CODEX_LOCK_WAIT=0'
+
+touch "$tmp/release"
+wait "$first_run"; first_rc=$?
+wait "$second_run"; second_rc=$?
+if [[ $parallel -ne 1 || $first_rc -ne 0 || $second_rc -ne 0 ||
+      -e "$lock_dir/first.lock" || -e "$lock_dir/first.files" ||
+      -e "$lock_dir/second.lock" || -e "$lock_dir/second.files" ]]; then
+    printf 'parallel=%s first_rc=%s second_rc=%s\n' "$parallel" "$first_rc" "$second_rc" >&2
+    cat "$tmp/first.log" "$tmp/second.log" >&2
+    ls -la -- "$lock_dir" >&2
+fi
+check "$( [[ $parallel -eq 1 && $first_rc -eq 0 && $second_rc -eq 0 &&
+             ! -e "$lock_dir/first.lock" && ! -e "$lock_dir/first.files" &&
+             ! -e "$lock_dir/second.lock" && ! -e "$lock_dir/second.files" ]] && echo 1 || echo 0 )" \
+    'disjoint scopes run concurrently and release both locks'
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]
