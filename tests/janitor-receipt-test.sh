@@ -61,8 +61,15 @@ esac
 [[ $# == 4 && $1 == -C && $2 == "$FIXTURE" && $3 == rev-parse && $4 == --show-toplevel ]] || exit 99
 printf '%s\n' "$FIXTURE"
 ''')
-    (commands / "pgrep").write_text("#!/bin/bash\nexit 1\n")
-    for name in ("opencode", "git", "pgrep"):
+    (commands / "pgrep").write_text('''#!/bin/bash
+printf '%s\n' 'unexpected process lookup' >> "$FIXTURE/calls"
+exit 1
+''')
+    (commands / "sleep").write_text('''#!/bin/bash
+printf 'sleep %s\n' "$*" >> "$FIXTURE/calls"
+[[ $SCENARIO == audit && $# == 1 && $1 == infinity ]]
+''')
+    for name in ("opencode", "git", "pgrep", "sleep"):
         (commands / name).chmod(0o700)
 
     activity = int(time.time()) - 3600
@@ -91,13 +98,13 @@ printf '%s\n' "$FIXTURE"
     ]
     (fixture / "sessions.json").write_text(json.dumps({"data": sessions}) + "\n")
 
-    for scenario, args in (("dry-run", ["--dry-run"]), ("ambiguous", [])):
+    for scenario, args in (("dry-run", ["--dry-run"]), ("audit", []), ("ambiguous", [])):
         trace = fixture / "calls"
         trace.write_text("")
         result = subprocess.run(
             [commands / "bash", janitor, *args], cwd=fixture, text=True, capture_output=True,
             env={"PATH": str(commands), "HOME": temp, "LOG": str(fixture / "janitor.log"),
-                 "FIXTURE": temp, "SCENARIO": scenario},
+                 "FIXTURE": temp, "SCENARIO": scenario, "SESSION_JANITOR_AUDIT": str(int(scenario == "audit"))},
         )
         check(f"{scenario} exit", (result.returncode, result.stderr), (0, ""))
         messages = [line.partition("] ")[2] for line in result.stdout.splitlines()]
@@ -105,9 +112,11 @@ printf '%s\n' "$FIXTURE"
               [f"skip no-receipt ses_{name}" for name in rejected])
 
         expected_calls = ["api GET /api/session"]
-        if scenario == "dry-run":
-            check("only fresh receipt is eligible",
+        if scenario in ("dry-run", "audit"):
+            check(f"{scenario} only fresh receipt is eligible",
                   [m.split()[1] for m in messages if m.startswith("would-remove ")], ["ses_fresh"])
+            if scenario == "audit":
+                expected_calls.append("sleep infinity")
         else:
             expected_calls.extend(("api DELETE /api/session/ses_fresh", "api GET /api/session"))
             check("undefined reply is resolved by reread",
