@@ -1625,3 +1625,14 @@ exit 0
   ✓ Read required ranges and establish authorized execution route
   → Bound calls and verify journal handling
   • Check syntax and dry run, report diff stat without Git
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc 'scratch=$(mktemp -d /tmp/disk-rotate-timeout.XXXXXXXX) || exit 1
+cp -f scripts/disk-rotate.sh "$scratch/before" || exit 1
+printf '"'%s\\n' \""'$scratch"' in /root/workspaces/tools
+ succeeded in 0ms:
+/tmp/disk-rotate-timeout.VEOKjD36
+
