@@ -1,0 +1,94 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.177.3
+--------
+workdir: /root/workspaces/projects
+model: gpt-6.2-sol
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR, /tmp] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a26b95-1143-7c93-9144-7f32cb1ccd60
+--------
+user
+# Atom: run-hh-archive-script (builder)
+
+Owner decision 2026-12-12 (recorded): secret-like strings inside `/root/workspaces/projects/.tmp/hh-clean` are expected and are NOT a stop condition. The remediation IS this atom: archive into the encrypted restic repository, verify SHA-256, then remove the source.
+
+The owner also authorized this exact route: the source is moved to `/tmp/hh-clean-del` and removed there with `safe-delete tmp`, because `safe-delete tmp` accepts only paths under `/tmp`. Both paths are explicitly allowed:
+- `/root/workspaces/projects/.tmp/hh-clean` (source)
+- `/tmp/hh-clean-del` (staging, same filesystem)
+- `/root/workspaces/projects/.agent-work/disk-20261212/hh-clean-20261212.tar.zst` (archive)
+
+## Roadmap
+- [ ] R1: run `/tmp/opencode/archive-hh.sh` verbatim. Do not modify it. Its STEP6 line moves the source to `/tmp/hh-clean-del`, which is allowed above.
+- [ ] R2: print the full output.
+- [ ] R3: print the exit code.
+
+## Allowed files
+The three paths above; execution of the script only.
+
+## Contract
+Exit 0 when the output contains `HH-CLEAN snapshot=… sha=… freed_bytes=…`; 1 otherwise with the failing STEP line quoted.
+
+## Checks
+1. `STEP5 compare=MATCH`.
+2. `STEP7 both_absent=yes`.
+3. Failing line quoted if any.
+
+## Prohibitions
+No edits to the script, no extra scans, no other paths, no git.
+
+## Fail condition
+Removal before a matching hash, or a path outside the three listed.
+codex
+Запущу `/tmp/opencode/archive-hh.sh` как есть. По выводу проверю `STEP5`, `STEP7` и итоговую строку архива, затем сообщу код выхода.
+exec
+/bin/bash -lc /tmp/opencode/archive-hh.sh in /root/workspaces/projects
+codex
+Скрипт создал архив и вывел SHA-256 в `STEP2`. Сравнение хешей и удаление источника пока не подтверждены.
+ succeeded in 60265ms:
+STEP1 before_avail=10765230080 src_bytes=241102848
+/root/workspaces/projects/.agent-work/disk-20261212/hh-clean-20261212.tar.zst: 234956800 bytes 
+STEP2 arc_bytes=201484992 entries=3024 sha=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb
+STEP4 snapshot=bbe61ea8
+STEP5 sha_remote=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb
+STEP5 compare=MATCH
+удалено: /tmp/hh-clean-del | основание: tmp, без копии
+STEP7 both_absent=yes
+HH-CLEAN snapshot=bbe61ea8 sha=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb freed_bytes=39288832
+
+codex
+Код выхода: `0`. Снимок restic `bbe61ea8`. SHA-256 совпал до удаления, после удаления скрипт подтвердил отсутствие источника и временного каталога.
+
+Полный вывод:
+
+```text
+STEP1 before_avail=10765230080 src_bytes=241102848
+/root/workspaces/projects/.agent-work/disk-20261212/hh-clean-20261212.tar.zst: 234956800 bytes 
+STEP2 arc_bytes=201484992 entries=3024 sha=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb
+STEP4 snapshot=bbe61ea8
+STEP5 sha_remote=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb
+STEP5 compare=MATCH
+удалено: /tmp/hh-clean-del | основание: tmp, без копии
+STEP7 both_absent=yes
+HH-CLEAN snapshot=bbe61ea8 sha=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb freed_bytes=39288832
+```
+tokens used
+15,755
+Код выхода: `0`. Снимок restic `bbe61ea8`. SHA-256 совпал до удаления, после удаления скрипт подтвердил отсутствие источника и временного каталога.
+
+Полный вывод:
+
+```text
+STEP1 before_avail=10765230080 src_bytes=241102848
+/root/workspaces/projects/.agent-work/disk-20261212/hh-clean-20261212.tar.zst: 234956800 bytes 
+STEP2 arc_bytes=201484992 entries=3024 sha=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb
+STEP4 snapshot=bbe61ea8
+STEP5 sha_remote=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb
+STEP5 compare=MATCH
+удалено: /tmp/hh-clean-del | основание: tmp, без копии
+STEP7 both_absent=yes
+HH-CLEAN snapshot=bbe61ea8 sha=954f78bdf5a99d8b1fd44088edcb3574f4f2beb50cd2502e394e371586f28feb freed_bytes=39288832
+```

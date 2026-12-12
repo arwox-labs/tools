@@ -1,0 +1,67 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.177.3
+--------
+workdir: /root/workspaces/projects
+model: gpt-6.2-sol
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR, /tmp] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a26b93-6e27-70e3-95a8-fd9863c63b7e
+--------
+user
+# Atom: run-hh-archive-script (builder)
+
+Owner decision 2026-12-12 (recorded): secret-like strings inside `/root/workspaces/projects/.tmp/hh-clean` are expected and are NOT a stop condition. The remediation IS this atom: archive into the encrypted restic repository, verify SHA-256, then remove the source.
+
+The owner also authorized this exact route: the source is moved to `/tmp/hh-clean-del` and removed there with `safe-delete tmp`, because `safe-delete tmp` accepts only paths under `/tmp`. Both paths are explicitly allowed:
+- `/root/workspaces/projects/.tmp/hh-clean` (source)
+- `/tmp/hh-clean-del` (staging, same filesystem)
+- `/root/workspaces/projects/.agent-work/disk-20261212/hh-clean-20261212.tar.zst` (archive)
+
+## Roadmap
+- [ ] R1: run `/tmp/opencode/archive-hh.sh` verbatim. Do not modify it. Its STEP6 line moves the source to `/tmp/hh-clean-del`, which is allowed above.
+- [ ] R2: print the full output.
+- [ ] R3: print the exit code.
+
+## Allowed files
+The three paths above; execution of the script only.
+
+## Contract
+Exit 0 when the output contains `HH-CLEAN snapshot=… sha=… freed_bytes=…`; 1 otherwise with the failing STEP line quoted.
+
+## Checks
+1. `STEP5 compare=MATCH`.
+2. `STEP7 both_absent=yes`.
+3. Failing line quoted if any.
+
+## Prohibitions
+No edits to the script, no extra scans, no other paths, no git.
+
+## Fail condition
+Removal before a matching hash, or a path outside the three listed.
+codex
+Запущу `/tmp/opencode/archive-hh.sh` без изменений, затем сверю `STEP5`, `STEP7` и итоговую строку. Приведу полный вывод и код выхода.
+codex
+Скрипт не запустился. Полный вывод:
+
+```text
+/bin/bash: line 1: /tmp/opencode/archive-hh.sh: Permission denied
+```
+
+Код выхода команды — `126`. Результат по контракту — `1`.
+
+Команда завершилась до `STEP1`, поэтому строки сбоя `STEP` нет. `STEP5 compare=MATCH`, `STEP7 both_absent=yes` и итоговая строка `HH-CLEAN` отсутствуют.
+tokens used
+12,569
+Скрипт не запустился. Полный вывод:
+
+```text
+/bin/bash: line 1: /tmp/opencode/archive-hh.sh: Permission denied
+```
+
+Код выхода команды — `126`. Результат по контракту — `1`.
+
+Команда завершилась до `STEP1`, поэтому строки сбоя `STEP` нет. `STEP5 compare=MATCH`, `STEP7 both_absent=yes` и итоговая строка `HH-CLEAN` отсутствуют.

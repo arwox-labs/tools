@@ -5,34 +5,38 @@ usage() {
     printf 'usage: codex-exec-wrap <atom-file> -- <arguments for codex exec>\n' >&2
 }
 
-if [[ $# -lt 1 ]]; then
+finish() {
+    printf 'RUNNER profile=exec-wrap rc=%s atom=%s\n' "$1" "$atom"
+    exit "$1"
+}
+
+refuse_uncontrolled() {
+    printf 'CODEX-EXEC-WRAP: uncontrolled exec refused; an atom and -- exec arguments are required\n' >&2
     usage
-    exit 2
+    finish 2
+}
+
+atom=''
+if [[ ${2:-} != -- ]]; then
+    refuse_uncontrolled
 fi
 
 atom=$1
-shift
-
-if [[ ${1:-} != -- ]]; then
-    usage
-    exit 2
-fi
-shift
+shift 2
 
 if [[ ${1:-} != exec || $# -lt 2 ]]; then
-    usage
-    exit 2
+    refuse_uncontrolled
 fi
 
 if ! "$(dirname "$0")/roadmap-check" "$atom" >/dev/null 2>&1; then
     printf 'CODEX-EXEC-WRAP: no roadmap %s\n' "$atom" >&2
-    exit 2
+    finish 2
 fi
 
 seconds=${CODEX_TIMEOUT_SECONDS-900}
 if [[ ! $seconds =~ ^[1-9][0-9]{0,8}$ ]]; then
     printf 'CODEX-EXEC-WRAP: CODEX_TIMEOUT_SECONDS must be a positive integer of at most 9 digits\n' >&2
-    exit 2
+    finish 2
 fi
 
 rc=0
@@ -43,5 +47,4 @@ timeout "$seconds" bash -c '
     "$@" &
     wait "$!"
 ' bash codex "$@" || rc=$?
-printf 'RUNNER profile=exec-wrap rc=%s atom=%s\n' "$rc" "$atom"
-exit "$rc"
+finish "$rc"

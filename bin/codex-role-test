@@ -4,7 +4,8 @@ set -u
 runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
-unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT OPENCODE_SESSION_ID
+unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID
+export ATOM_ATTEMPTS_DIR="$tmp/attempts"
 passed=0
 total=0
 check() {
@@ -17,13 +18,40 @@ check() {
     fi
 }
 
-role_list=$("$runner" --list)
-check "$( [[ "$role_list" == *'builder     gpt-6.2-sol'*'medium  workspace-write  7'* && "$role_list" == *'tester      gpt-6.2-sol'*'medium  workspace-write  8'* ]] && echo 1 || echo 0 )"
+role_list=$("$runner" --list | awk '{$1=$1; print}')
+expected_roles=$(cat <<'EOF'
+plan gpt-6.2-astra high read-only 2
+critic gpt-6.2-astra high read-only 3
+designer gpt-6.2-astra high read-only 4
+explorer gpt-6-luna low read-only 5
+analyst gpt-6-luna high read-only 6
+builder gpt-6.2-sol medium workspace-write 7
+tester gpt-6.2-sol medium workspace-write 8
+verifier gpt-6.2-sol medium read-only 9
+reviewer gpt-6.2-sol high read-only 10
+integrator gpt-6.2-sol medium workspace-write 11
+reporter gpt-6-luna low read-only 12
+guard gpt-6.2-sol high read-only 13
+log-auditor gpt-6-luna low read-only 14
+EOF
+)
+check "$( [[ "$role_list" == "$expected_roles" ]] && echo 1 || echo 0 )" 'only the analyst model changes'
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
 cat >"$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
+if [[ -n ${CODEX_TEST_MODEL_LOG:-} ]]; then
+    [[ $1 == exec && $2 == -m ]] || exit 2
+    printf '%s\n' "$3" >>"$CODEX_TEST_MODEL_LOG"
+    if [[ $3 == gpt-6.3-astra ]]; then
+        printf '%s\n' "${CODEX_TEST_ESCALATED_VERDICT:-PASS}"
+        exit 0
+    fi
+fi
+if [[ -n ${CODEX_TEST_EXIT:-} ]]; then
+    exit "$CODEX_TEST_EXIT"
+fi
 if [[ -n ${CODEX_TEST_CHILD_PID:-} ]]; then
     trap '' TERM
     sleep 10 &
@@ -44,7 +72,12 @@ printf '%s\n' "${CODEX_TEST_VERDICT-PASS}"
 EOF
 printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/git"
 printf '#!/bin/sh\necho "[]"\n' >"$tmp/bin/bd"
-chmod +x "$tmp/bin/codex" "$tmp/bin/git" "$tmp/bin/bd"
+cat >"$tmp/bin/find" <<'EOF'
+#!/usr/bin/env bash
+[[ $1 == /root/.codex/sessions ]] && exit 0
+exec /usr/bin/find "$@"
+EOF
+chmod +x "$tmp/bin/codex" "$tmp/bin/git" "$tmp/bin/bd" "$tmp/bin/find"
 
 cat >"$tmp/no-roadmap.md" <<'EOF'
 # Atom
@@ -77,8 +110,9 @@ output=$(CODEX_TEST_VERDICT='PASS mentioned in prose' CODEX_ARGS_LOG="$tmp/args"
 check "$( [[ $rc -eq 1 && "$output" == *'verdict=missing-pass'* ]] && echo 1 || echo 0 )" \
     'prose mentioning PASS does not count as a verdict'
 
+cp "$tmp/with-roadmap.md" "$tmp/explicit-fail.md"
 output=$(CODEX_TEST_VERDICT=$'PASS\nRESULT: FAIL' CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" \
-    "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+    "$runner" plan "$tmp/explicit-fail.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* ]] && echo 1 || echo 0 )" \
     'an explicit FAIL overrides PASS'
 
@@ -97,8 +131,14 @@ fi
 check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ( -z "$child_status" || "$child_status" == Z* ) ]] && echo 1 || echo 0 )" \
     'deadline kills a running descendant that ignores TERM'
 
-output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-with-roadmap.md" && $(cat "$tmp/out/07-builder-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=builder'*'sandbox=workspace-write'* && "$output" != *'mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
+cp "$tmp/with-roadmap.md" "$tmp/no-change.md"
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/no-change.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-no-change.md" && $(cat "$tmp/out/07-builder-no-change.md") == *'STUB'* && "$output" == *'RUNNER role=builder model=gpt-6.2-sol sandbox=workspace-write'*'nochange=1'* && "$output" != *'mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
+
+output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" analyst "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=analyst model=gpt-6-luna sandbox=read-only'* &&
+             $(sed -n '3p' "$tmp/args") == gpt-6-luna ]] && grep -Fxq 'model_reasoning_effort=high' "$tmp/args" && echo 1 || echo 0 )" \
+    'the analyst launch uses the listed model and high effort'
 
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=verifier'* && "$output" != *'mismatch'* ]] && awk '/^-s$/ { if (getline && $0 == "read-only") found=1 } END { exit !found }' "$tmp/args" && grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
@@ -124,6 +164,44 @@ write_card() {
     cat "$tmp/with-roadmap.md" >"$tmp/$1.md"
     printf '\n%s\n' "$2" >>"$tmp/$1.md"
 }
+
+run_escalation() {
+    local card=$1
+    shift
+    env CODEX_TEST_VERDICT=FAIL CODEX_ARGS_LOG="$tmp/$card.args" CODEX_TEST_MODEL_LOG="$tmp/$card.models" \
+        PATH="$tmp/bin:$PATH" "$@" "$runner" plan "$tmp/$card.md" --project "$tmp/project" --out "$tmp/out"
+}
+
+write_card escalate 'Test escalation after contract failures.'
+output=$(run_escalation escalate 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* && "$output" != *'ESCALATE '* ]] && echo 1 || echo 0 )" \
+    'one contract failure leaves the base model eligible'
+output=$(run_escalation escalate CODEX_TEST_EXIT=29 2>&1); rc=$?
+check "$( [[ $rc -eq 29 && "$output" != *'ESCALATE '* ]] && echo 1 || echo 0 )" \
+    'a CLI failure neither triggers nor counts toward escalation'
+output=$(run_escalation escalate 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ESCALATE atom=escalate class=fail failed62=2 to=gpt-6.3-astra escalations63=1 cap=1'* &&
+             "$output" == *'RUNNER role=plan model=gpt-6.3-astra'*' rc=0 '* &&
+             $(<"$tmp/escalate.models") == $'gpt-6.2-astra\ngpt-6.2-astra\ngpt-6.2-astra\ngpt-6.3-astra' ]] && echo 1 || echo 0 )" \
+    'the second contract failure runs the same atom once on 6.3'
+output=$(run_escalation escalate 2>&1); rc=$?
+check "$( [[ $rc -ne 0 && "$output" == *'escalation already reserved'* &&
+             $(wc -l <"$tmp/escalate.models") -eq 4 ]] && echo 1 || echo 0 )" \
+    'a reserved atom cannot run again on 6.2 or 6.3'
+
+daily_jobs=()
+for card in daily-a daily-b daily-c; do
+    write_card "$card" 'Compete for a daily escalation slot.'
+    run_escalation "$card" >/dev/null 2>&1
+    run_escalation "$card" CODEX_TEST_ESCALATED_VERDICT=FAIL >"$tmp/$card.log" 2>&1 &
+    daily_jobs+=("$!")
+done
+for job in "${daily_jobs[@]}"; do
+    wait "$job"
+done
+daily_total=$(grep -hxc 'gpt-6.3-astra' "$tmp"/daily-*.models | awk '{sum += $1} END {print sum+0}')
+check "$( [[ $daily_total -eq 2 ]] && grep -q 'daily escalation cap reached' "$tmp"/daily-*.log && echo 1 || echo 0 )" \
+    'the daily limit holds across concurrent atoms and failed escalations'
 
 run_builder() (
     local card=$1
