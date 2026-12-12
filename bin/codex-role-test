@@ -4,8 +4,7 @@ set -u
 runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
-unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT OPENCODE_SESSION_ID
-export GIT_CEILING_DIRECTORIES="$tmp"
+unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT OPENCODE_SESSION_ID
 passed=0
 total=0
 check() {
@@ -25,6 +24,13 @@ mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
 cat >"$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
+if [[ -n ${CODEX_TEST_CHILD_PID:-} ]]; then
+    trap '' TERM
+    sleep 10 &
+    child=$!
+    printf '%s\n' "$child" >"$CODEX_TEST_CHILD_PID"
+    wait "$child"
+fi
 if [[ -n ${CODEX_TEST_FILE:-} ]]; then
     printf 'changed\n' >"$CODEX_TEST_FILE" || exit 1
     deadline=$((SECONDS + 20))
@@ -34,18 +40,11 @@ if [[ -n ${CODEX_TEST_FILE:-} ]]; then
     done
 fi
 echo STUB
-exit 0
+printf '%s\n' "${CODEX_TEST_VERDICT-PASS}"
 EOF
-chmod +x "$tmp/bin/codex"
-cat >"$tmp/bin/sleep" <<'EOF'
-#!/usr/bin/env bash
-if [[ $# -eq 1 && $1 == 15 ]]; then
-    set -- 0.05
-fi
-exec "$CODEX_TEST_SLEEP" "$@"
-EOF
-export CODEX_TEST_SLEEP=$(command -v sleep)
-chmod +x "$tmp/bin/sleep"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/git"
+printf '#!/bin/sh\necho "[]"\n' >"$tmp/bin/bd"
+chmod +x "$tmp/bin/codex" "$tmp/bin/git" "$tmp/bin/bd"
 
 cat >"$tmp/no-roadmap.md" <<'EOF'
 # Atom
@@ -72,6 +71,31 @@ Make the change.
 EOF
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && -f "$tmp/out/02-plan-with-roadmap.md" && $(cat "$tmp/out/02-plan-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=plan'*'rc=0'* && "$output" != *'reason=no-roadmap'* ]] && echo 1 || echo 0 )"
+
+output=$(CODEX_TEST_VERDICT='PASS mentioned in prose' CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'verdict=missing-pass'* ]] && echo 1 || echo 0 )" \
+    'prose mentioning PASS does not count as a verdict'
+
+output=$(CODEX_TEST_VERDICT=$'PASS\nRESULT: FAIL' CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* ]] && echo 1 || echo 0 )" \
+    'an explicit FAIL overrides PASS'
+
+output=$(CODEX_ROLE_TIMEOUT=0 CODEX_ARGS_LOG="$tmp/invalid.args" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 2 && ! -e "$tmp/invalid.args" ]] && echo 1 || echo 0 )" \
+    'zero timeout is rejected before launch'
+
+output=$(CODEX_ROLE_TIMEOUT=1 CODEX_TEST_CHILD_PID="$tmp/child.pid" CODEX_ARGS_LOG="$tmp/args" \
+    PATH="$tmp/bin:$PATH" timeout 5 "$runner" plan "$tmp/with-roadmap.md" \
+    --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+child_status=running
+if [[ -s "$tmp/child.pid" ]]; then
+    child_status=$(ps -o stat= -p "$(<"$tmp/child.pid")")
+fi
+check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ( -z "$child_status" || "$child_status" == Z* ) ]] && echo 1 || echo 0 )" \
+    'deadline kills a running descendant that ignores TERM'
 
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-with-roadmap.md" && $(cat "$tmp/out/07-builder-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=builder'*'sandbox=workspace-write'* && "$output" != *'mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
@@ -107,7 +131,7 @@ run_builder() (
     # Keep the fixture's parent .agent-work out of the runner's find paths.
     cd -- "$tmp" || exit 2
     env CODEX_ARGS_LOG="$tmp/$card.args" PATH="$tmp/bin:$PATH" "$@" \
-        "$runner" builder "$tmp/$card.md" --project project --out "$tmp/out"
+        timeout 25 "$runner" builder "$tmp/$card.md" --project project --out "$tmp/out"
 )
 
 write_card first $'## Allowed files\n- `z.txt` and `./first.txt`\n- `first.txt`\n## Notes\n- `second.txt`'
@@ -120,7 +144,20 @@ printf '%s\n' "$$" >"$legacy_lock"
 output=$(run_builder first CODEX_LOCK_WAIT=0 2>&1); rc=$?
 check "$( [[ $rc -eq 3 && "$output" == "lock busy (pid $$)" && $(cat "$legacy_lock") == "$$" && ! -e "$tmp/first.args" ]] && echo 1 || echo 0 )" \
     'legacy lock without CODEX_LOCK_SCOPE'
+output=$(run_builder first CODEX_ROLE_TIMEOUT=1 2>&1); rc=$?
+check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ! -e "$tmp/first.args" ]] && echo 1 || echo 0 )" \
+    'deadline bounds legacy lock polling before launch'
 rm -f -- "$legacy_lock"
+
+lock_dir=$tmp/project/.agent-work/codex-role.locks
+mkdir -p "$lock_dir"
+output=$(
+    exec 9<"$lock_dir"
+    flock -x -w 2 9 || exit 2
+    run_builder overlap CODEX_LOCK_SCOPE=blocked CODEX_ROLE_TIMEOUT=1 2>&1
+); rc=$?
+check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
+    'deadline bounds flock contention before launch'
 
 run_builder first CODEX_LOCK_SCOPE=first CODEX_TEST_FILE="$tmp/project/first.txt" \
     CODEX_TEST_RELEASE="$tmp/release" >"$tmp/first.log" 2>&1 &
@@ -134,7 +171,6 @@ while [[ ! -f "$tmp/project/first.txt" || ! -f "$tmp/project/second.txt" ]]; do
     (( SECONDS < deadline )) || break
     sleep 0.05
 done
-lock_dir=$tmp/project/.agent-work/codex-role.locks
 parallel=0
 if [[ -f "$tmp/project/first.txt" && -f "$tmp/project/second.txt" &&
       -f "$lock_dir/first.lock" && -f "$lock_dir/second.lock" &&

@@ -1,0 +1,2393 @@
+Reading additional input from stdin...
+OpenAI Codex v0.177.3
+--------
+workdir: /root/workspaces/tools
+model: gpt-6.2-sol
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a26b31-557e-76b0-8baf-58d30ebb9f19
+--------
+user
+# Atom: disk-rotate-timeout (builder)
+
+## Roadmap
+- [ ] R1: read scripts/disk-rotate.sh:59-63,193-197,614-632,684-686,1093-1097,1439,1635-1647.
+- [ ] R2: add a global 124 timeout around restic and docker calls; keep 0/1/2/3/4/5 semantics; after 1 or 124 verify the journal before any action.
+- [ ] R3: `bash -n scripts/disk-rotate.sh`; run with `--dry-run` and print the code and the first 5 lines.
+- [ ] R4: print diff stat.
+
+## Allowed files
+scripts/disk-rotate.sh
+
+## Contract
+Exit 0 when syntax ok and the dry-run returns a documented code; 1 otherwise.
+
+## Prohibitions
+No real deletion, no service restarts, no git.
+
+## Fail condition
+An unbounded restic or docker call.
+hook: SessionStart
+hook: SessionStart
+hook: SessionStart
+hook: SessionStart
+hook: SessionStart
+hook: SessionStart Completed
+hook: SessionStart Completed
+hook: SessionStart Completed
+hook: SessionStart Completed
+hook: SessionStart Completed
+hook: UserPromptSubmit
+hook: UserPromptSubmit
+hook: UserPromptSubmit
+hook: UserPromptSubmit
+hook: UserPromptSubmit
+hook: UserPromptSubmit Completed
+hook: UserPromptSubmit Completed
+hook: UserPromptSubmit Completed
+hook: UserPromptSubmit Completed
+hook: UserPromptSubmit Completed
+codex
+Использую `compound-engineering:lfg`. Сначала проверю границы атома и пути вызова restic и Docker.
+  → Read required ranges and establish authorized execution route
+  • Bound calls and verify journal handling
+  • Check syntax and dry run, report diff stat without Git
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "sed -n '1,150p' /root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/lfg/SKILL.md
+rg -n 'Beads|child|builder|Goal|plan' /root/.codex/skills/csb/references/alignment.md" in /root/workspaces/tools
+exec
+/bin/bash -lc "sed -n '59,63p;193,197p;614,632p;684,686p;1093,1097p;1439p;1635,1647p' scripts/disk-rotate.sh
+rg -n '("'^|[''^[:alnum:]_])(restic|docker|124|journal|DRY_RUN)([''^[:alnum:]_]|$)'"' scripts/disk-rotate.sh" in /root/workspaces/tools
+ succeeded in 231ms:
+RC_ALERT_FAILED=1
+RC_USAGE=2
+RC_EXHAUSTED=3   # классы исчерпаны, занятость после уборки выше 88%
+RC_LOCKED=4
+RC_GATE_CLOSED=5 # предусловие гейта не выполнено: last-ok стар, репозиторий недоступен
+# Взаимное исключение прогонов: неблокирующий flock во всех режимах, кроме help.
+exec 9>"$DR_LOCK_FILE" || exit $RC_USAGE
+if ! flock -n 9; then
+  echo "LOCKED другой прогон идёт" >>"$DR_LOG"
+  exit $RC_LOCKED
+gate_open() { # -> 0 если предусловие гейта выполнено; иначе печатает причину в GATE_REASON и 1
+  GATE_REASON=
+  local last_ok now_s
+  if [ ! -f "$DR_LAST_OK" ]; then
+    GATE_REASON=no-last-ok
+    return 1
+  fi
+  last_ok=$(cat "$DR_LAST_OK" 2>/dev/null)
+  now_s=$(date +%s)
+  if [ $(( now_s - last_ok )) -gt 129600 ]; then
+    GATE_REASON=last-ok-stale
+    return 1
+  fi
+  if ! "$RESTIC" cat config >/dev/null 2>&1; then
+    GATE_REASON=restic-unreachable
+    return 1
+  fi
+  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
+    GATE_REASON=restic-check-failed
+    exit 0
+  fi
+  exit 1
+      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
+        journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+      else
+        CLEANUP_FAILED=1
+        journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+  exit $GATE_RC
+if [ "$GATE_RC" = "$RC_GATE_CLOSED" ]; then
+  exit $RC_GATE_CLOSED
+fi
+if [ "$CLEANUP_FAILED" -ne 0 ]; then
+  exit $RC_ALERT_FAILED
+fi
+if [ "$state_ledger" = exhausted ]; then
+  exit $RC_EXHAUSTED
+fi
+if [ "$MODE" = run ] && [ "$ALERT_FAIL" -gt 0 ]; then
+  exit $RC_ALERT_FAILED
+fi
+exit 0
+51:RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+66:TOP5_DIRS=(/root/workspaces /var/lib/docker /root/backups /root/.local /tmp)
+67:TOP5_NAMES=(workspaces docker backups local tmp)
+90:  '/var/lib/docker'
+91:  '/var/lib/docker/**'
+109:# остальные — только через гейт restic. Новый вид бэкапа = одна строка.
+111:  '0|/root/backups/docker/20*_*'
+254:    docker-backup.sh|backup-rotation.sh|redis-backup-daemon.sh) printf 'local-copies\n' ;;
+256:    docker-log-rotation.sh)                  printf 'container-logs\n' ;;
+471:      tmux-*|claude-*|systemd-private-*|snap-private-tmp|restic-*|.X*|.ICE-unix|.font-unix|*.lock|*.pid|*.sock) continue ;;
+601:  RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+609:    source "/root/workspaces/secrets/restic.env"
+628:    GATE_REASON=restic-unreachable
+632:    GATE_REASON=restic-check-failed
+669:      # оригинала уже нет: содержимое проверил сам restic (--verify)
+694:fix_candidates() { # class listfile -> 0/1; фиксирует незаменимые в restic predelete и пишет state/journal
+733:      journal_row "$class" deferred "$p" "$size" - - restic-backup-failed
+755:verify_and_delete() { # class -> удаление по гейту: проверка копии в restic; заполняет REFIX_PATHS
+1093:      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
+1094:        journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+1097:        journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+1119:# codex-sessions / codex-tmp: старые файлы отгружаются в restic и удаляются гейтом,
+1138:# Codex (владелец 26.10): старые сессии и tmp отгружаются в restic (S3) и удаляются, свежие остаются.
+1205:codex_clean_gate() { # dir -> CC_VERDICT; гейт restic, затем удаление проверенных файлов и пустых каталогов
+1267:# элементов маски остаются локально, остальные идут только через гейт restic.
+1426:# --codex-clean: только класс codex-clean; лок и restic-настройка как у обычного прогона, затем выход.
+
+ succeeded in 276ms:
+---
+name: lfg
+description: "Take a request all the way to done, hands-off, through the right Compound Engineering skills. A code change ends as an open pull request, pushed without stopping. Use only when the user explicitly asks for autonomous end-to-end work or invokes lfg directly. Use ce-plan, ce-work, ce-debug, or ce-commit-push-pr for work the user reviews step by step."
+argument-hint: "[feature, bug, issue reference, or plan path; optionally assign planning and/or implementation to a model or harness]"
+---
+
+**Outcome.** The request reaches the end state its shape calls for, produced by the Compound Engineering skill whose job that is, with everything unresolved recorded where the user will see it. Most requests end with that skill's result and no branch. A change to the code is the one shape with more steps of its own: it ends in an open pull request whose URL you hold, with CI decided, after being implemented, simplified, reviewed with the eligible findings applied and the rest recorded, any durable learning captured, committed, and pushed. Merging stays with the user unless they granted it for this run.
+
+**Work source.** On the routes that change the code, nothing is implemented without a work source verified this run, and only three things qualify: an implementation-ready plan or a one-pass statement, each of which `ce-work` implements, or a `fixed` return from `ce-debug`, where the fix is the implementation. The plan is one the session identifies, as `references/intake.md` defines. Never search the plans directory for a candidate or act on a file you discovered. Never plan from scratch over an existing plan.
+
+**Route by what the request is.** Match the request to the skill whose job it is; the host's skill list is the catalog. Read `references/intake.md` before choosing; it alone defines the routes, their precedence, what each child skill is passed, and how each return is read. In short:
+
+- A plan path, or a plan `ce-plan` wrote this session, takes the plan route.
+- A concrete report of failing or wrong behavior goes to `ce-debug`; reproducing it is that skill's job, not intake's.
+- A change that hangs on a judgment the user did not settle goes to `ce-pov` first, and only a verdict that supports the change continues; a judgment with nothing to build ends at the verdict.
+- Product shape with more than one plausible reading goes to `ce-brainstorm` when a human is present, and to `ce-plan` in pipeline mode when not.
+- A request whose result is not a code change goes to the skill that owns that result (`ce-explain`, `ce-prototype`, `ce-pov`, `ce-ideate`, and so on); that invocation is the whole run: return its result and end.
+- Any other change to the code goes to `ce-plan`, unless it can be stated, done, and verified in one pass with no decision the user would weigh; then it goes straight to `ce-work`.
+
+**Interaction.** Ask the user only through `ce-brainstorm`, and only when a human is present. Everything else proceeds without waiting: reversible work is done and shown for the user to correct afterward, and only an irreversible action outside what they granted (a merge they did not grant, a force-push, deleting data) stops instead. `lfg` runs from schedulers, loops, and nested orchestrators. The one other question is the routing disambiguation `references/stage-routing.md` defines: when the conversation assigns planning or implementation to a model or harness, read that file before routing; it alone carries the carrier strings and the sanitization.
+
+**Stop, and say why, when** any of these holds:
+
+- The work source cannot be produced: planning returned blocked, the diagnosis found no safe fix, the fix would be divergent, `ce-pov` did not support the change, or a stage assignment cannot be passed on.
+- A child return is anything but complete and evidenced.
+- A settled decision is invalidated.
+- A project-defined shipping process falls short.
+
+A stop leaves nothing pushed that was not already pushed.
+
+Resolve every skill named here against the host's available-skills list and invoke that exact entry; some hosts namespace it (`compound-engineering:ce-plan`). Read `references/task-visibility.md` before starting: it defines the stage view published through the platform's task-tracking capability, the chat narration, and the completion rule that a step is done only after it ran, a child skill's return resumes the next numbered step in the same turn, and the turn ends before DONE or a stop only to wait on a wake that resumes it.
+
+## The run (routes that change the code)
+
+1. **Produce the work source** per `references/intake.md`. On the plan route, read `references/plan-brief.md` first; it alone defines the settled-decisions brief and the artifact-root rule. Any explicit `status: blocked` return, including `settled-decision-invalidated`, stops the run. Blocked status outranks an existing artifact and is never retried. Only absence of both a blocker and a plan file `ce-plan` reported writing this run invokes `ce-plan` a second time with the same arguments, reusing the composed brief verbatim; the plan must then pass the readiness check in `references/plan-brief.md`. Record the work source for every later step. LFG never launches `/goal` directly; `ce-work` implements and returns control.
+
+2. **Read `references/work-return.md` first**, then invoke the `ce-work` skill with `mode:return-to-caller <plan-path-from-step-1>`; a one-pass statement takes the path's place. On the defect route this step does not run: `ce-debug` already implemented and committed, and `references/debug-return.md` was its gate. Only a valid `status: complete` from `ce-work` may advance; every other status or malformed return stops the pipeline.
+
+3. **Read `references/review-followup.md` now**; it governs steps 3 through 8. Invoke the `ce-simplify-code` skill with `mode:pipeline` and `size-cutoff:30` on the diff that file scopes; skip only the invocation for a docs-only or roughly sub-10-line change.
+
+4. Invoke the `ce-code-review` skill with `mode:agent plan:<plan-path-from-step-1>`; with no plan, omit `plan:`. A `settled_conflict` finding whose evidence shows the settled decision cannot work (infeasible, wrong-thing, or destructive) stops the pipeline as blocked, with the finding reported, before the shipping precondition.
+
+**Shipping precondition (every push from step 5 on).** Run `git remote` once. No remote, or `mode:local-only`, means local-only: make every commit the steps call for, but skip every push, PR create/edit, and CI-watch action, including step 10 in full. That is terminal, not an error.
+
+5. **Apply and persist review fixes** as that file defines. Do not proceed to the residual handoff, run browser tests, or output DONE while eligible review fixes remain only in the working tree uncommitted.
+
+6. **Autonomous residual handoff**: whenever an unapplied actionable finding, a `settled_conflict` stamp from step 4, or a proceeded-and-flagged `settled_decision_conflicts` entry from step 2 exists, record it durably per that file: in the PR body, or in tickets or the DONE report when no PR will exist. Skip only when none of the three exists. Do not output DONE until the residuals are durable. Never block DONE on tracker filing failures once the report states them. Do not prompt the user.
+
+7. Invoke the `ce-compound` skill with `mode:non-interactive` when the run corrected a wrong belief about how something behaves; that file states the condition.
+
+8. Invoke the `ce-test-browser` skill with `mode:pipeline`, as step 3's file sizes it.
+
+9. **Read `references/shipping.md` first**; it governs steps 9 through 11. Then invoke the `ce-commit-push-pr` skill with `mode:pipeline branding:on`.
+
+10. Watch the PR to CI-decided with `ce-babysit-pr mode:pipeline <pr-url>` when an open PR exists, as `references/shipping.md` decides.
+
+11. Output `<promise>DONE</promise>` after the close-out in `references/shipping.md`.
+6:2. Ошибка инструмента не расширяет полномочия: не публикуй данные ради цитаты и не обходи запрет сменой клиента, провайдера или адреса; сохрани контрольную точку и продолжай разрешённые независимые действия. Материал для владельца публикуется в пределах его действующего поручения или утверждённой спецификации штатным share; иные внешние действия требуют отдельного действующего явного разрешения на данные, получателя и операцию. Каждая состоявшаяся публикация сразу записывается в текущий атом Beads с доступной ссылкой или идентификатором, назначением и основанием разрешения; при закрытии полный список включается в bd close. Если ссылка не получена, но объект мог быть создан, это фиксируется как неопределённость и проверяется до повтора; незавершённый атом ради журнала не закрывается.
+17:   the authorized plan and the current Beads checkpoint. None overrides the host's
+25:   accidental finding as [STRAY-SECRET] in the current Beads atom using only a safe
+28:   Beads. Native parent/subagent communication remains available under host rules;
+54:   underlying child tool receipts, not only the child's final summary.
+63:   to the current Beads atom and permission for each recipient/purpose. Where already
+71:   criterion -> fresh fact -> limitation -> result in Beads. A successful review is
+119:older than seven days without a PR is recorded in Beads, not automatically deleted.
+124:visibility, Actions, permissions or notifications as an implied cleanup. Beads
+145:A monthly review is a dated own Beads atom, not an implied background timer.
+182:separately: available, loaded, executed, verified. A stage receipt in Beads names
+187:CE planning precedes edits: objective, architecture decisions, exact scope,
+189:Documentation maintenance may use CE planning plus a parent edit and verification;
+207:CE plan in Beads; do not invent a product feature or change a shared Spec Kit root
+209:3B still requires a proportionate CE plan and requirement/change/evidence mapping.
+223:Use the launch project's existing Beads root. Check duplicates; use the assigned
+236:rejection, diagnose the cause; a second unchanged rejection is not a retry plan.
+249:leave the Beads atom in_progress, preserve completed evidence and the precise resume
+257:Before compaction, save the objective, current stage, plan/spec, evidence and next
+258:authorized action in Beads. Resume from that checkpoint. Do not claim automatic
+273:Beads and commits. An explicitly requested detailed report/table overrides brevity.
+282:Beads session locks and closure checks are procedural CSB stages with native ledger
+290:Every Codex CSB core change requires the approved spec/plan, a real acceptance run,
+303:CE planning personas are not extra implementation reviewers. Fix a demonstrated
+329:execution); own Beads root/prefix and claim/close receipts; forbidden Git operations
+336:closure rules only. Live transcripts and independently read Beads/Git state are
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "rg -n '\\"'$RESTIC|'"\\"'$'"\\{RESTIC|docker|journal_row|--dry-run' scripts/disk-rotate.sh
+sed -n '580,815p;1060,1117p;1420,1485p' scripts/disk-rotate.sh" in /root/workspaces/tools
+ succeeded in 0ms:
+51:RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+66:TOP5_DIRS=(/root/workspaces /var/lib/docker /root/backups /root/.local /tmp)
+67:TOP5_NAMES=(workspaces docker backups local tmp)
+90:  '/var/lib/docker'
+91:  '/var/lib/docker/**'
+111:  '0|/root/backups/docker/20*_*'
+170:  --dry-run)        MODE=dry-run ;;
+176:Usage: disk-rotate.sh [--codex-clean] [--dry-run|--report|--check-declared|--restore-drill|--help]
+178:  --dry-run         ничего не удаляет; печатает перечень кандидатов и прогноз
+179:  --codex-clean     только класс codex-clean (с --dry-run: вердикты без удаления)
+254:    docker-backup.sh|backup-rotation.sh|redis-backup-daemon.sh) printf 'local-copies\n' ;;
+256:    docker-log-rotation.sh)                  printf 'container-logs\n' ;;
+366:journal_row() { # class action path size snapshot restore reason -> 10-колоночная строка в $DR_JOURNAL
+425:      journal_row cachedir-scout found "$path" - - - discovery-only
+496:      journal_row tmp failed "$p" - - - "removal failed"
+498:      journal_row tmp deleted "$p" - - - -
+601:  RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+627:  if ! "$RESTIC" cat config >/dev/null 2>&1; then
+631:  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
+655:  drill_id=$("$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>/dev/null \
+662:  "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>&1
+710:      journal_row "$class" deferred "$p" "$size" - - quota
+728:  dump=$("$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+733:      journal_row "$class" deferred "$p" "$size" - - restic-backup-failed
+746:      journal_row "$class" fixed "$p" "$size" "$snapshot_id" - -
+749:      journal_row "$class" deferred "$p" "$size" - - changed-during-snapshot
+785:      journal_row "$class" vanished "$path" "$size" "$snapshot_id" - -
+789:      journal_row "$class" snapshot-stale "$path" "$size" "$snapshot_id" - -
+795:      [ "$class" = backups ] && snap_kept[$snapshot_id]=$("$RESTIC" snapshots --json "$snapshot_id" 2>/dev/null \
+801:      done < <("$RESTIC" ls --json "$snapshot_id" 2>/dev/null \
+806:      journal_row "$class" snapshot-not-kept "$path" "$size" "$snapshot_id" - -
+812:      journal_row "$class" changed-after-snapshot "$path" "$size" "$snapshot_id" - -
+823:      journal_row "$class" deleted "$path" "$size" "$snapshot_id" \
+824:          "$RESTIC restore $snapshot_id --repo '$RESTIC_REPOSITORY' --target /var/lib/disk-rotate/restore/$RUN_ID --include '$path'" -
+826:      journal_row "$class" would-delete "$path" "$size" "$snapshot_id" - -
+832:    journal_row "$class" changed-after-snapshot "$path" "$size" "$snapshot_id" - -
+850:      journal_row "$class" deferred "$p" "$size" - - "gate-closed:$GATE_REASON"
+884:  if ! "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
+885:    journal_row gate forget-skipped - 0 - - forget-locked
+913:        journal_row "$cls" deleted "$p" "$size" replaceable - -
+916:        journal_row "$cls" failed "$p" "$size" replaceable - "removal failed"
+945:        journal_row snap deleted "rev:$name:$rev" - replaceable - "disabled revision removed"
+948:        journal_row snap failed "rev:$name:$rev" - replaceable - "snap remove failed"
+1080:      journal_row cache cleaned - - replaceable - "apt-get clean"
+1083:      journal_row cache failed - - replaceable - "apt-get clean failed"
+1086:      journal_row logs cleaned - - replaceable - "journalctl --vacuum-size=200M"
+1089:      journal_row logs failed - - replaceable - "journalctl vacuum failed"
+1093:      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
+1094:        journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+1097:        journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+1354:        root=${root%/.git}; if git -C "$root" worktree remove -- "$wt"; then journal_row projects worktree-removed "$wt" - - - -; else journal_row projects worktree-kept "$wt" - - - remove-refused; fi
+1361:        journal_row projects worktree-kept "$wt" - - - "$reason"
+1533:      journal_row zone silent "$zone" - - - "zone-silent $zone"
+else
+  state=below
+fi
+state_ledger=$state
+mode_ledger=live
+[ "$MODE" = dry-run ] && mode_ledger=dry
+[ "$MODE" = report ] && mode_ledger=report
+
+# «Объявленное существует» — при обычном прогоне (spec:054 п.4).
+DECLARED_MISSING=0
+if [ "$MODE" = run ] && [ "$DR_TEST_ONLY" != 1 ] && [ "$CODEX_CLEAN_ONLY" != 1 ]; then
+  check_declared
+  if [ "$DECLARED_MISSING" -gt 0 ]; then
+    echo "DECLARED-MISSING $DECLARED_MISSING" >>"$DR_LOG"
+    maybe_alert declared "Уборка диска: не найдено $DECLARED_MISSING запланированных скриптов — часть автозадач не работает. Нужен атом."
+  else
+    clear_alert declared
+  fi
+fi
+
+restic_env() { # задать RESTIC_REPOSITORY/RESTIC_PASSWORD_FILE из DR_RESTIC_REPO или env-файлов
+  RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+  if [ -n "${DR_RESTIC_REPO:-}" ]; then
+    export RESTIC_REPOSITORY="$DR_RESTIC_REPO" RESTIC_PASSWORD_FILE="$DR_RESTIC_PASSWORD_FILE"
+  else
+    set -a
+    # shellcheck disable=SC1090
+    source "/root/workspaces/secrets/yandex-s3.env"
+    # shellcheck disable=SC1090
+    source "/root/workspaces/secrets/restic.env"
+    set +a
+  fi
+}
+
+gate_open() { # -> 0 если предусловие гейта выполнено; иначе печатает причину в GATE_REASON и 1
+  GATE_REASON=
+  local last_ok now_s
+  if [ ! -f "$DR_LAST_OK" ]; then
+    GATE_REASON=no-last-ok
+    return 1
+  fi
+  last_ok=$(cat "$DR_LAST_OK" 2>/dev/null)
+  now_s=$(date +%s)
+  if [ $(( now_s - last_ok )) -gt 129600 ]; then
+    GATE_REASON=last-ok-stale
+    return 1
+  fi
+  if ! "$RESTIC" cat config >/dev/null 2>&1; then
+    GATE_REASON=restic-unreachable
+    return 1
+  fi
+  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
+    GATE_REASON=restic-check-failed
+    return 1
+  fi
+  return 0
+}
+
+irrep_candidates() { # -> незаменимые кандидаты (не в state, не в DENY_LIST) на stdout
+  if [ -n "$DR_TEST_IRREPLACEABLE_DIR" ] && [ -d "$DR_TEST_IRREPLACEABLE_DIR" ]; then
+    while IFS= read -r -d '' p; do
+      denied "$p" && continue
+      grep -qxF "$p" <(awk -F'\t' '{print $1}' "$DR_STATE_FILE" 2>/dev/null) && continue
+      printf '%s\n' "$p"
+    done < <(find "$DR_TEST_IRREPLACEABLE_DIR" -maxdepth 1 -type f -print0 2>/dev/null)
+  fi
+  for p in "${REFIX_PATHS[@]:-}"; do
+    printf '%s\n' "$p"
+  done
+}
+
+# --restore-drill (spec:055): репетиция восстановления; без уборки и без ledger.
+if [ "$MODE" = drill ]; then
+  restic_env
+  drill_tag=${DR_DRILL_TAG:-predelete}
+  drill_id=$("$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>/dev/null \
+    | jq -r '.[0].short_id' 2>/dev/null)
+  if [ -z "$drill_id" ] || [ "$drill_id" = null ]; then
+    echo "drill: 0 files"
+    exit 1
+  fi
+  drill_d=$(mktemp -d /tmp/restore-drill-XXXX) || exit 1
+  "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>&1
+  drill_rc=$?
+  drill_n=0; drill_m=0; drill_k=0; drill_v=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    real="${f#"$drill_d"}"
+    if [ ! -f "$real" ]; then
+      # оригинала уже нет: содержимое проверил сам restic (--verify)
+      drill_v=$((drill_v + 1))
+      continue
+    fi
+    drill_n=$((drill_n + 1))
+    if cmp -s -- "$f" "$real"; then
+      drill_m=$((drill_m + 1))
+    else
+      drill_k=$((drill_k + 1))
+    fi
+  done < <(find "$drill_d" -type f 2>/dev/null)
+  rm -rf -- "$drill_d"
+  echo "drill: $drill_n files, $drill_m match, $drill_k mismatch, $drill_v verified"
+  if [ "$drill_rc" -eq 0 ] && [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
+    echo "RESTORE_OK $drill_id $((drill_n + drill_v)) files"
+    exit 0
+  fi
+  exit 1
+fi
+
+# Каталог состояния: state и logrotate дописывают в него с первого прогона.
+# Создаём заранее, чтобы запись не падала и logrotate не ругался на отсутствие.
+mkdir -p "$(dirname "$DR_STATE_FILE")" /var/lib/disk-rotate
+mkdir -p "$(dirname "$DR_LOGROTATE_STATE")"
+
+fix_candidates() { # class listfile -> 0/1; фиксирует незаменимые в restic predelete и пишет state/journal
+  local class=$1 listfile=$2
+  local -a paths=() fix_paths=()
+  local -A sha1_map=()
+  local p sha1 sha2 size mtime snapshot_id dump rc total quota
+  local quota=${DR_FIX_QUOTA_BYTES:-10737418240}
+  total=0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    paths+=("$p")
+    sha1_map["$p"]=$(sha256sum < "$p" | cut -c1-64)
+  done <"$listfile"
+  # Квота (spec:055): при превышении бюджета оставшиеся пути не фиксируем, а откладываем.
+  for p in "${paths[@]}"; do
+    size=$(stat -c %s "$p" 2>/dev/null || echo 0)
+    if [ "$total" -gt 0 ] && [ $((total + size)) -gt "$quota" ]; then
+      journal_row "$class" deferred "$p" "$size" - - quota
+      continue
+    fi
+    fix_paths+=("$p")
+    total=$((total + size))
+  done
+  if [ "${#fix_paths[@]}" -eq 0 ]; then
+    return 1
+  fi
+  fix_list=$(mktemp)
+  printf '%s\n' "${fix_paths[@]}" >"$fix_list"
+  local tags=predelete
+  # backups: копия — единственная после удаления, forget её не трогает (владелец 10.10)
+  # codex-*: отгруженные данные хранятся бессрочно и находятся по тегу codex (владелец 26.10)
+  case "$class" in
+    backups) tags=predelete,keep-archive ;;
+    codex-sessions|codex-tmp) tags=predelete,keep-archive,codex ;;
+  esac
+  dump=$("$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    for p in "${fix_paths[@]}"; do
+      size=$(stat -c %s "$p" 2>/dev/null || echo -)
+      journal_row "$class" deferred "$p" "$size" - - restic-backup-failed
+    done
+    rm -f -- "$fix_list"
+    return 1
+  fi
+  snapshot_id=$(printf '%s' "$dump" | jq -r 'select(.message_type=="summary") | .snapshot_id')
+  for p in "${fix_paths[@]}"; do
+    sha2=$(sha256sum < "$p" | cut -c1-64)
+    if [ "${sha1_map["$p"]}" = "$sha2" ]; then
+      size=$(stat -c %s "$p" 2>/dev/null || echo -)
+      mtime=$(stat -c %Y "$p" 2>/dev/null || echo -)
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$p" "$size" "$mtime" "$sha2" "$snapshot_id" "$(date +%s)" >>"$DR_STATE_FILE"
+      journal_row "$class" fixed "$p" "$size" "$snapshot_id" - -
+    else
+      size=$(stat -c %s "$p" 2>/dev/null || echo -)
+      journal_row "$class" deferred "$p" "$size" - - changed-during-snapshot
+    fi
+  done
+  rm -f -- "$fix_list"
+}
+
+verify_and_delete() { # class -> удаление по гейту: проверка копии в restic; заполняет REFIX_PATHS
+  local class=$1
+  [ -f "$DR_STATE_FILE" ] || return 0
+  local tmp now_s path size mtime sha256 snapshot_id fixed_ts sid_path line own
+  local -a rec
+  local -A snap_path=() snap_done=() snap_kept=()
+  local p s m ms meta snap_size snap_mtime
+  tmp=$(mktemp)
+  now_s=$(date +%s)
+  while IFS= read -r line || [ -n "$line" ]; do
+    IFS=$'\t' read -ra rec <<<"$line"
+    path="${rec[0]:-}"; own=0
+    # ponytail: six-column state uses path ownership; add class metadata if classes share paths.
+    case "$class" in
+      projects) for p in "${PROJECTS_ALLOW[@]}"; do [[ "$path" == $p ]] && { own=1; break; }; done ;;
+      runner) for p in $DR_RUNNER_ROOTS; do [[ "$path" == "$p/"* ]] && { own=1; break; }; done ;;
+      backups) backup_rule_match "$path" && own=1 ;;
+      codex-sessions) for p in "$DR_CODEX_HOME/sessions" "$DR_CODEX_HOME/archived_sessions"; do [[ "$path" == "$p/"* ]] && { own=1; break; }; done ;;
+      codex-tmp) for p in "$DR_CODEX_HOME/.tmp" "$DR_CODEX_HOME/tmp"; do [[ "$path" == "$p/"* ]] && { own=1; break; }; done ;;
+      test-irreplaceable) [ -n "${DR_TEST_IRREPLACEABLE_DIR:-}" ] && [[ "$path" == "$DR_TEST_IRREPLACEABLE_DIR/"* ]] && own=1 ;;
+      codex-clean) [[ "$path" == "$DR_CODEX_HOME"/codex-clean.*/* ]] && own=1 ;;
+    esac
+    if [ "$own" -eq 0 ] || [ "${#rec[@]}" -ne 6 ]; then
+      printf '%s\n' "$line" >>"$tmp"
+      continue
+    fi
+    path="${rec[0]}"; size="${rec[1]}"; mtime="${rec[2]}"
+    sha256="${rec[3]}"; snapshot_id="${rec[4]}"; fixed_ts="${rec[5]}"
+    [ -n "$path" ] || continue
+    if [ ! -e "$path" ]; then
+      journal_row "$class" vanished "$path" "$size" "$snapshot_id" - -
+      continue
+    fi
+    if [ $((now_s - fixed_ts)) -gt 86400 ]; then
+      journal_row "$class" snapshot-stale "$path" "$size" "$snapshot_id" - -
+      REFIX_PATHS+=("$path")
+      continue
+    fi
+    if [ -z "${snap_done[$snapshot_id]:-}" ]; then
+      snap_done[$snapshot_id]=1
+      [ "$class" = backups ] && snap_kept[$snapshot_id]=$("$RESTIC" snapshots --json "$snapshot_id" 2>/dev/null \
+        | jq -r '.[0].tags // [] | index("keep-archive") != null' 2>/dev/null)
+      while IFS=$'\t' read -r p s m; do
+        [ -n "$p" ] || continue
+        ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
+        snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
+      done < <("$RESTIC" ls --json "$snapshot_id" 2>/dev/null \
+        | jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv')
+    fi
+    # backups: удаление только при бессрочной копии (keep-archive), иначе перефиксация с меткой (владелец 10.10)
+    if [ "$class" = backups ] && [ "${snap_kept[$snapshot_id]:-}" != true ]; then
+      journal_row "$class" snapshot-not-kept "$path" "$size" "$snapshot_id" - -
+      REFIX_PATHS+=("$path")
+      continue
+    fi
+    sid_path="$snapshot_id"$'\x1f'"$path"
+    if [ -z "${snap_path[$sid_path]+set}" ]; then
+      journal_row "$class" changed-after-snapshot "$path" "$size" "$snapshot_id" - -
+      REFIX_PATHS+=("$path")
+      continue
+    fi
+cleanup_cache() { # только доказанные заменимые кэши, каждый прогон
+  clean_dir /root/.cache/pip               1 cache
+  clean_dir /root/.npm/_cacache            1 cache
+  clean_dir /root/.nvm/.cache              1 cache
+  clean_dir /var/lib/snapd/cache           1 cache
+  clean_dir /root/.cache/go-build          1 cache
+  clean_dir /root/.cache/pnpm              1 cache
+  clean_dir /root/.cache/typescript        1 cache
+  clean_dir /root/.cache/mesa_shader_cache 1 cache
+  clean_dir /root/.cache/composer          1 cache
+  clean_dir /root/.cache/uv                1 cache
+  # codebase-memory-mcp (owner 21.11): регенерируемый индекс MCP; исходники проектов живы отдельно.
+  # _npx (owner 21.11): кэш npx-установок, регенерируется при следующем запуске; порог 30 дней.
+  clean_dir /root/.cache/codebase-memory-mcp 1 cache
+  clean_dir /root/.npm/_npx                30 cache
+
+  # browser/session/project data не кандидаты.
+  # /tmp (верхний уровень) чистит cleanup_tmp.
+  if [ "$MODE" = run ]; then
+    if apt-get clean >>"$DR_LOG" 2>&1; then
+      journal_row cache cleaned - - replaceable - "apt-get clean"
+    else
+      CLEANUP_FAILED=1
+      journal_row cache failed - - replaceable - "apt-get clean failed"
+    fi
+    if journalctl --vacuum-size=200M >>"$DR_LOG" 2>&1; then
+      journal_row logs cleaned - - replaceable - "journalctl --vacuum-size=200M"
+    else
+      CLEANUP_FAILED=1
+      journal_row logs failed - - replaceable - "journalctl vacuum failed"
+    fi
+    # owner 21.11: агрессивная очистка образов — только по явному флагу (по умолчанию off).
+    if [ "${DOCKER_AGGRESSIVE:-0}" = 1 ]; then
+      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
+        journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+      else
+        CLEANUP_FAILED=1
+        journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+      fi
+    fi
+  else
+    echo "vendor actions: apt-get clean; journalctl --vacuum-size=200M (dry-run; not executed)"
+  fi
+}
+
+cleanup_always() { # только существующая vendor log rotation, без чужих файлов
+  local lr=/root/workspaces/tools/etc/disk-rotate-logrotate.conf
+  if [ ! -f "$lr" ]; then
+    CLEANUP_FAILED=1
+    echo "logrotate: нет $lr" >>"$DR_LOG"
+    return
+  fi
+  if [ "$MODE" = dry-run ]; then
+    logrotate -d -s "$DR_LOGROTATE_STATE" "$lr" >>"$DR_LOG" 2>&1 || CLEANUP_FAILED=1
+  else
+    logrotate -s "$DR_LOGROTATE_STATE" "$lr" >>"$DR_LOG" 2>&1 || CLEANUP_FAILED=1
+  fi
+}
+  local stats used max pct line
+  if stats=$("${DR_YC:-yc}" storage bucket stats --name arwox-server-backup --format json 2>/dev/null) && used=$(jq -r '.used_size' <<<"$stats" 2>/dev/null) && max=$(jq -r '.max_size' <<<"$stats" 2>/dev/null) && [[ "$used" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ ]] && [ "$max" -gt 0 ]; then pct=$((used * 100 / max)); line="s3: $used/$max ${pct}%"; else line='s3: unavailable'; fi
+  echo "$line" >>"$DR_LOG"; [ "$MODE" = dry-run ] && echo "$line"
+  if [ "$MODE" = run ]; then if [ "${pct:-0}" -ge "${S3_ALERT_PCT:-80}" ]; then maybe_alert s3 "Резервное хранилище заполнено на ${pct}% — нужен атом."; else clear_alert s3; fi; fi
+}
+
+# --codex-clean: только класс codex-clean; лок и restic-настройка как у обычного прогона, затем выход.
+if [ "$CODEX_CLEAN_ONLY" = 1 ]; then
+  if [ "$MODE" = run ]; then
+    restic_env
+    if ! gate_open; then
+      GATE_RC=$RC_GATE_CLOSED
+      echo "GATE-REASON $GATE_REASON" >>"$DR_LOG"
+    fi
+  fi
+  if [ "$GATE_RC" -eq 0 ]; then
+    cleanup_codex_clean
+  fi
+  echo "=== $(date '+%F %T') END ===" >>"$DR_LOG"
+  exit $GATE_RC
+fi
+
+# Тестовый режим (DR_TEST_ONLY=1): только тестовые классы, реальная уборка не выполняется.
+if [ "$DR_TEST_ONLY" = 1 ]; then
+  REFIX_PATHS=()
+  # Незаменимые кандидаты фильтруются так же, как в боевом контуре.
+  irrep_tmp=$(mktemp)
+  irrep_candidates >"$irrep_tmp"
+  if [ "$MODE" = run ]; then
+    gate_process test-irreplaceable "$irrep_tmp"
+  else
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      kb=$(du -sk "$p" 2>/dev/null | awk '{print $1}'); kb="${kb:-0}"
+      size=$(stat -c %s "$p" 2>/dev/null || echo -)
+      age=$(( (now - $(stat -c %Y "$p" 2>/dev/null)) / 86400 ))
+      printf '%s\t%sk\t%sd\tirreplaceable\n' "$p" "$kb" "$age"
+    done <"$irrep_tmp"
+  fi
+  rm -f -- "$irrep_tmp"
+  # Тот же обработчик, что в production: подсчёт и проверка удаления.
+  if [ -n "$DR_TEST_REPLACEABLE_DIR" ] && [ -d "$DR_TEST_REPLACEABLE_DIR" ]; then
+    handle replaceable < <(find -P "$DR_TEST_REPLACEABLE_DIR" -maxdepth 1 -type f -print0 2>/dev/null)
+  fi
+  # Codex-классы: только при явно заданном DR_CODEX_HOME (фикстура теста),
+  # иначе прогон тронул бы боевой /root/.codex.
+  if [ -n "$CODEX_HOME_EXPLICIT" ]; then
+    cleanup_codex
+    cleanup_codex_clean
+  fi
+  [ -n "$RUNNER_EXPLICIT" ] && runner_gate
+elif [ "$MODE" != report ]; then
+  if [ "$MODE" = run ]; then
+    restic_env
+    if ! gate_open; then
+      GATE_RC=$RC_GATE_CLOSED
+      echo "GATE-REASON $GATE_REASON" >>"$DR_LOG"
+    fi
+  fi
+  if [ "$GATE_RC" -eq 0 ]; then
+    cleanup_always
+    cleanup_tmp
+    cleanup_codex
+    cleanup_codex_clean
+    cleanup_backups
+    cleanup_cache
+
+exec
+/bin/bash -lc "sed -n '179,255p' /root/.codex/skills/csb/references/alignment.md
+sed -n '1,150p' /root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/lfg/references/intake.md
+bd search disk-rotate-timeout --json" in /root/workspaces/tools
+ succeeded in 365ms:
+Before acting on a stage, resolve its ★ owner from the live catalog, load the
+skill and required references, then execute that skill's applicable workflow.
+On Codex, reading SKILL.md is instruction loading, not stage completion. Record
+separately: available, loaded, executed, verified. A stage receipt in Beads names
+the selected skill, actual action, resulting artifact or command/output, and
+acceptance result. A summary, tool name, predicted dry run or helper claim is not
+a receipt. Missing capability affects only dependent work; never invent a call.
+
+CE planning precedes edits: objective, architecture decisions, exact scope,
+ordered steps, acceptance checks and rollback; check readiness before execution.
+Documentation maintenance may use CE planning plus a parent edit and verification;
+it needs no fictitious code executor, PR or test. Explicit skill gates still apply.
+Use the active host's LFG policy for software delivery; keep ce-work inline when
+called by LFG. Do not launch another goal/controller inside it.
+
+## Spec-First: 3B is a risk threshold
+
+Use 3B only when all hold: one executor, one consumer of the result, an isolated
+effect, no new architecture/external contract, and a simple rollback of only the
+task's change. File count alone never qualifies a task. Shared multi-agent rules,
+multiple consumers, a foreign zone or uncertain impact require 3A treatment.
+Read-only expert reviewers are not additional writers, but shared consumers remain
+a risk. Never execute destructive checkout/reset as an implied rollback authority.
+
+For 3A implementation, CE coordinates the installed Spec Kit methods before code;
+each implementation atom has `spec:<NNN>` in its title and the actual existing
+spec.md path in its brief. Never fabricate a spec ID or use a stale feature pointer.
+For non-code configuration maintenance, retain the same risk analysis and reviewed
+CE plan in Beads; do not invent a product feature or change a shared Spec Kit root
+outside scope. Label this maintenance route explicitly, not as a 3B exemption.
+3B still requires a proportionate CE plan and requirement/change/evidence mapping.
+
+## Reasoned review
+
+Compare alternatives, critique each, then state a supported choice. Use critic,
+process designer, analyst and architect perspectives; a creative design role may
+add alternatives. These are review lenses, not mandatory parallel agents. Delegate
+only when authorized, with bounded read-only work and no further executors.
+Give concise rationale, evidence, tradeoffs and corrections, not fabricated expert
+dialogue or private step-by-step deliberation. Do not manufacture an error to use
+phrases such as “Подождите, дайте проверю”, “О, я упустил…” or “Но что если…”.
+
+## Execution and recovery
+
+Use the launch project's existing Beads root. Check duplicates; use the assigned
+`[CODEX-<code>]` prefix, mark work in_progress before edits, and keep evidence there.
+Use `bd remember` for explicitly authorized durable memory updates, not ad hoc memory
+files. Record observations in the current issue; do not invent follow-up tasks.
+
+For code, try the configured OpenCode/OpenRouter route at most once per task.
+A recorded non-retryable failure counts. Inspect partial changes and live writers;
+continue through `codex exec -p quota-terra -m gpt-5.6-terra` only when that approved
+profile/model is present. If unavailable, Codex authors directly. Never invent a
+profile, credentials or bypass flags. An executor cannot spawn executors or another
+orchestrator. Provider failure does not justify ending independent authorized work.
+
+Before unfamiliar commands, inspect their documented input form. After a gate
+rejection, diagnose the cause; a second unchanged rejection is not a retry plan.
+Continue safe independent work, without changing tools to evade the restriction.
+CSB never changes or tests self-authored hooks. Host/vendor-managed protection is
+external state: respect its decision and never use a different tool to evade it.
+
+## Completion and control point
+
+ЗАВЕРШЕНИЕ means persist to the agreed acceptance, not ban inconvenient facts.
+Repair a failing result; never weaken a test or redefine acceptance to manufacture
+PASS. A substantive criterion change needs the owner's explicit decision.
+Do not use blocked as an excuse to stop while authorized independent steps remain.
+
+When only the owner can supply access, login, payment or an essential decision,
+leave the Beads atom in_progress, preserve completed evidence and the precise resume
+condition, and report “Контрольная точка: …”. For a complex owner action provide a
+plain guide through share: what to open, click and observe; never request secrets
+in chat or terminal commands from the owner. A host prohibition must be reported
+truthfully; this contract cannot override its required status. Native goal state is
+separate: use blocked only under the host's repeated-blocker rule, restarted after
+resume. Never infer a native goal from an ordinary objective.
+# Intake: choosing the route (LFG step 1)
+
+Read this before choosing the route. It defines the routes, their precedence when more than one matches, what each child skill is invoked with, how its return is read, which routes end the run at the child's result, and what is never a work source. The body's work-source and stop clauses still apply; this file supplies what they cannot decide alone.
+
+## What the session identifies
+
+The work source starts from what the invocation and the conversation carry: a feature description, an issue reference, a plan path, a plan `ce-plan` wrote earlier in this session, a brainstorm artifact, or a handoff the user resumed. A file that exists in the plans directory but that nothing in the session names is not identified. `ce-work`'s blank-invocation intake discovers the newest plan on disk; `lfg` never invokes `ce-work` blank, so that path is unreachable from here. When nothing identifiable was given, the route is the plan route with an empty description, which `ce-plan` answers by asking what to plan when a human is present and by returning blocked when none is.
+
+`mode:local-only` is a token, not part of the request: remove it before routing and pass it to no child. It ends the run at commits on the current branch, with nothing pushed and no PR; report the branch, its head and any residuals in the DONE report.
+
+When the invocation passes a tracker reference (`ESP-1234`, `#123`, an issue URL), read that ticket and state its title in chat before any child skill starts implementation or investigation. If the title cannot be read, say that instead of guessing one and continue, since `lfg` does not wait on the user. When no reference was passed, there is no ticket to state: do not invent one.
+
+## Routes, in precedence order
+
+Classify from the request and bounded inline reads of what it names, only as far as needed to choose. Grounding depth belongs to the child skills: `ce-plan` and `ce-brainstorm` already read the repository and call `ce-explain` on their own condition. Take the first route that matches.
+
+1. **Plan path.** The request asks for a plan to be carried out or continued, and names it: a unified plan artifact path, a brainstorm artifact, or a plan `ce-plan` already wrote this session. A request that only mentions a plan while asking for something else (`explain <plan path>`, `is this plan sound?`) is routed by what it asks for, not by the path it carries.
+   - A requirements-only artifact, or a path to a plan from an earlier session: invoke `ce-plan` with it, prefixed by the settled-decisions brief `references/plan-brief.md` defines. `ce-plan` enriches or resumes it, checks drift and settled-decision conflicts, and reports it this run. That reported path is the work source.
+   - An implementation-ready plan `ce-plan` wrote in this session: the work source is that plan; step 2 invokes `ce-work` on it directly. `ce-work`'s intake verifies readiness and prerequisites by content and returns blocked when the plan is not sufficient, which stops the run.
+2. **Defect.** A concrete report of failing or wrong behavior that the request asks to have fixed. A request for the diagnosis alone (`explain why this test fails`, `diagnose #123`) is route 5, and `ce-debug` invoked there under its own contract ends the run with the diagnosis. Whether the failure reproduces is `ce-debug`'s question, not intake's; an intermittent or environment-specific failure is still a defect. It usually arrives as an issue reference (`ESP-1234`, `#123`, an issue URL), a stack trace, a failing test path, or a description of broken behavior. A reference alone is not proof: read enough of the ticket to see that it describes a defect; a ticket describing a feature takes route 1 or 6. Invoke `ce-debug` with `mode:return-to-caller <bug>`, passing the reference through unchanged so `ce-debug` treats it as the issue of record. Read `references/debug-return.md` before reading its return; that file is the gate. Only a `fixed` return is a work source, and steps 3 onward run from it in place of a plan.
+3. **Judgment on the way to a change.** The request asks for a change to the code and that change depends on a decision the user did not settle: adopting or replacing a named external technology, choosing among supplied approaches, a "should we" attached to a build. A request that asks only for the judgment (`should we adopt Redis?`, with nothing to build) is route 5, and the run ends with the verdict. Invoke `ce-pov` with the question and the decision it informs. Adopt, Trial, or a position that supports the request continues to route 4 or 6 with the verdict carried as cited evidence in the brief's direction and open areas, never as a settled decision. Reject, Hold, Not-our-problem, a position against the request, or a Blocked result stops the run with the verdict and its evidence.
+4. **Product shape unsettled.** More than one product behavior is a plausible reading, or a product question no evidence settles. When a human is present (a person can answer in this session: the run is not headless and carries no `mode:pipeline`; how the host asks, a question tool or numbered chat options, does not matter), invoke `ce-brainstorm` with `mode:return-to-caller <feature description>`. Its return carries `status`, `result_kind`, `artifact_path`, `brief`, `resolve_before_planning`, and, when a grounding scout ran, `grounding_path`; pass that path to `ce-plan` on either continuation so planning starts from the verified evidence. A non-empty `resolve_before_planning` stops the run with those items. An `artifact` result enters route 1 as a requirements-only artifact. A `brief` result enters route 6 as the feature description, with its `key_decisions` carried in the settled-decisions brief. When no human is present, take route 6: `ce-plan` in pipeline mode records an unresolved product fork as an explicit assumption in the plan, which the PR body then carries.
+5. **A result that is not a code change.** Match the request to the Compound Engineering skill whose description owns that result, and invoke it with the request as given. Examples: `explain the architecture of X` is `ce-explain`; a throwaway prototype to settle how something should work, look, or feel is `ce-prototype`; a judgment with nothing to build is `ce-pov`; an open field of ideas is `ce-ideate`; a session handoff is `ce-handoff`. The examples are not the list; the host's skill catalog is. When no Compound Engineering skill owns the result, say so and end. A prototype exists to be experienced by a person, so that route runs only when a human is present (the same condition route 4 uses); headless, stop and say the prototype needs a person rather than invoking a skill that must refuse. That invocation is the whole run: end with its result, with no branch, no work source, none of the steps after intake, and no DONE promise, which belongs to the code-change steps. Invoking means running that skill's own procedure from its file; answering in its place, however well, is not the route. The prototype ends the run only when the prototype is what was asked for. When the request also asks for the winner built, the choices `ce-prototype` returns to its caller are user-directed decisions: carry them in the brief and continue to route 6 with the request. A question that arrived with an issue reference or a plan path is still a question, and route 1 already excludes it; the route is decided by what is asked for, not by what is attached.
+6. **Plan.** Everything else that changes the code. Invoke `ce-plan` with the feature request, sanitized per `references/stage-routing.md` when a routing directive was present, and the settled-decisions brief when the conversation carries settled decisions. The `plan_model:<alias>` carrier rides beside the request when a planning-stage directive resolved. `ce-plan`'s reported plan is the work source once it passes the readiness check in `references/plan-brief.md`.
+   - **One pass, no plan.** Skip `ce-plan` when the change can be stated, done, and verified in one pass with no decision the user would weigh. This is the test `ce-plan` uses for its Direct contract. Apply it whether or not a person is present. Having to choose a behavior, value, or interface that the request and the code do not settle is a decision the user would weigh, however small the change. Invoke `ce-plan` instead when a read surfaces a decision or multi-pass verification, when the change touches a risk surface (authentication, payments, migrations, external contracts), when the request asks for a plan or continues an item from an existing plan, or when settled decisions, a `ce-pov` verdict, or a planning-stage directive are in play. Decide from bounded reads, and plan when unsure. Otherwise write a few sentences saying what changes, where, and how it is verified. That statement is the work source.
+
+When unsure between two routes, take the one that asks more of the evidence: brainstorm over plan when a human is present, `ce-pov` before either when a change hangs on an unsettled judgment, `ce-debug` when the report is concrete and asks for a fix, and a prototype only when the request asks for one rather than for the thing itself.
+
+## What every child receives, and what none receives
+
+Every child skill receives only its own input: the sanitized request or path, the brief when one exists, and the carrier its stage accepts. No child receives the routing directive as product content. On route 3, `ce-pov`'s verdict reaches `ce-plan` as evidence, not as a `session-settled:` decision, because the settled-decisions design allows only user-directed and user-approved provenance and an agent never settles its own recommendation.
+
+## What later steps receive on a one-pass statement
+
+- **Step 2, `ce-work`:** `mode:return-to-caller <statement>`, with an implementation-stage carrier when one resolved. `references/work-return.md` still gates its return, including that the work is committed.
+- **Step 3, `ce-simplify-code`:** pass the statement and the return's `changed_files` in place of the plan path.
+- **Step 4, `ce-code-review`:** no `plan:` argument. Pass the statement as review context.
+- **Step 9, `ce-commit-push-pr`:** pass the statement as PR-description context. There is no brief, so no settled-decisions provenance line is rendered.
+- **Step 11, close-out:** the next-work offer reads a plan and is not made.
+
+## Recording the route
+
+Narrate the chosen route in one line before invoking the child, naming the request shape that decided it. On the task surface `references/task-visibility.md` defines, a route not taken is not listed; the chosen route's child skill owns the surface while it runs.
+[]
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "bd ready --limit 5 --json | jq -r '.[] | [.id,.title] | @tsv'
+bd -C /root/workspaces/projects search disk-rotate-timeout --json" in /root/workspaces/tools
+exec
+/bin/bash -lc "p=/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills; rg -n 'return-to-caller|commit|Direct|one-pass' \""'$p/ce-work/SKILL.md" "$p/lfg/references/work-return.md" "$p/ce-plan/SKILL.md"; sed -n '"'1,95p' scripts/disk-rotate.sh; sed -n '185,225p;354,391p;815,890p;1490,1525p' scripts/disk-rotate.sh" in /root/workspaces/tools
+ succeeded in 6ms:
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-plan/SKILL.md:13:**Research, decide, and write the plan — never implement.** Do not write production code, run tests, or learn from execution-time results. Directional pseudo-code and grammar sketches may communicate design; changing code to see what happens belongs in `ce-work`.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-plan/SKILL.md:17:A run is complete when its output contract's done condition is met. Every normal interactive branch that produces a plan artifact or checkpoint is incomplete until the user has been asked what to do next. A request that already authorizes the next action is that answer. For a Durable software implementation-plan run that continues past the resume check, that means the Phase 5.4 menu has been presented and the selected action has actually fired. For Direct, the change stated and the handoff offered; for a Chat brief, the brief and its one-line save-or-`ce-work` offer in chat. Neither presents the Phase 5.4 menu. Non-software plans and approach-level plans end with the handoff their reference workflow defines. A run that only answers a question may end after the answer unless its reference requires a save or share step.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-plan/SKILL.md:31:- **Direct** — the work can be stated, done, and verified in one pass with no decision the user would weigh. State the change in a few sentences and offer the handoff to `ce-work` or the user; execution starts only with implementation authority, as `references/output-contracts.md` defines.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-plan/SKILL.md:35:`references/output-contracts.md` defines Direct and Chat brief; read it when either is selected. When the tier is still uncertain after those reads, take the heavier one. If a read surfaces a decision the user would weigh, a risk surface, or multi-pass verification, move to the heavier tier before emitting anything. Durable regardless of size: a run with no synchronous user to act on chat this turn (pipeline, headless, goal- or scheduler-driven), a request whose wording asks for a plan, a plan file, or an output format, a request that continues an existing plan's item, and a risk surface — authentication, payments, migrations, external contracts.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:4:argument-hint: "[Plan path, work description, or recovery request with run id; blank uses latest] | [mode:return-to-caller [implementation_engine:<compact-json>] [implementation_run:<safe-id>] <plan path> for outer orchestrators]"
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:14:- **Intent:** Finish the requested feature without renegotiating the plan or transferring canonical integration authority. Workers receive bounded units; the host orchestrator inspects actual changes and owns authoritative verification and canonical commits.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:30:When triage selects Return-to-Caller Mode, read `references/return-to-caller.md` immediately and record that it governs how this run ends. If it cannot be read, stop before any mutation; do not fall back to standalone behavior.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:34:1. **Establish the workspace.** Before moving branches, editing, dispatching, or committing, read `references/workspace-setup.md`. It decides the checkout, branch, dirty files, and task setup. Never write without a writable canonical checkout, and never write on the real default branch unless the user explicitly directed that in this session.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:36:   **Do not commit or publish anything the user did not offer.** When a unit needs a file that was already dirty, standalone mode asks once whether to include or exclude that file. Return-to-Caller Mode neither asks nor edits it; it returns blocked, naming the collision and how to recover.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:38:2. **Resolve the engine, then strategy.** After bounded plan intake and task derivation, but before selecting a unit for execution, writing, dispatching, or committing, read `references/execution-engines.md` and complete its route selection. It applies with or without a typed binding; native execution is eligible only when that reference selects it or exhausts an allowed fallback. The engine choice never changes which reference governs how the run ends.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:42:   On native execution, work that is one unit, or units that each depend on the one before, runs inline in this context without that reference. Otherwise, before choosing inline, serial, or parallel execution, and before dispatching any worker, read `references/execution-strategy.md`. It decides scheduling, worker packets, and integration. The host orchestrator keeps authoritative verification and makes the canonical commits.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:46:Before the first implementation write, including on the Trivial route, read `references/implementation-loop.md`. It decides evidence, verification, per-unit commits, and simplification.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:48:The commit rule from this file stays in force throughout: every implementation commit names only that unit's owned files. A bare `git commit` can absorb the user's pre-existing index, so it is forbidden.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:56:**Code-review completion gate (standalone only).** Before loading a commit or shipping skill, starting a project shipping process, or reporting shipment, verify and record a completed `ce-code-review` receipt, a project-declared review artifact, or an exact authorized skip backed by its required evidence. The shipping reference defines what qualifies. Stop before the handoff and name the missing review receipt if none qualifies. A mental self-review or findings applied earlier never qualify.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:62:Immediately before emitting the result, read `references/return-to-caller.md` again. It alone defines the full return result, the check that evidence is complete, the route and model records, recovery semantics, and `standalone_shipping_skipped: true`. Do not build a complete result from this file.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/SKILL.md:64:If that required read fails after planning or implementation created state, preserve every changed file, commit, workspace, and controller record. Return the minimum blocked result from this file: `status: blocked`, `plan_path`, `run_id` when known, `changed_state`, `blockers` naming the missing reference, and `recovery_path`. Do not erase partial state, report success, or fall into the standalone shipping path.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/lfg/references/work-return.md:15:Verify that implementation work was performed: files were created or modified beyond the plan. Require `status`, `plan_path`, `changed_files`, `u_ids_attempted`, `u_ids_completed`, `verification_results`, `verification_evidence`, `source_kind`, `source_digest`, `settled_decision_conflicts`, `behavior_change`, and `standalone_shipping_skipped: true`. The source fields must identify the same plan authority that entered the implementation run. `source_digest` is the digest the controller recorded, or null on a native run. On a one-pass statement, `plan_path` is null, `source_kind` is `prompt`, and `u_ids_attempted` and `u_ids_completed` are empty arrays. A recovery invocation repeats the statement unchanged in place of the plan path. Evidence and conflict fields are present on every complete return; empty arrays are valid when their conditions did not occur.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/lfg/references/work-return.md:17:Also require the fields that record which route actually ran: `implementation_engine_binding`, `requested_route`, `actual_route`, `requested_model`, `actual_model`, `fallback_reason`, `run_id`, `unit_receipts`, `plan_checkpoint`, `blockers`, and `recovery_path`. These fields are required even when native execution makes some values `null`. Together they carry where the binding came from, requested-versus-actual identity, fallback, the durable run, per-unit process/integration/verification/commit state, checkpoint disclosure, blockers, and recovery. A resumed return must carry the same `run_id`; never treat resume as permission to start a new unit or a second LFG shipping run.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/lfg/references/work-return.md:19:## The work must be committed
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/lfg/references/work-return.md:21:`ce-code-review` leaves out untracked files, so files this run added go unreviewed until they are committed. Before step 3, confirm the return's `changed_files` are committed. If any are not, commit those files and continue. Do not stop for this.
+#!/bin/bash
+# Ежедневная чистка диска. Владелец: Александр. Обновлено 22.09.2026 (spec:054).
+#
+# Уборка ограничена заменимыми package-manager caches и vendor log cleanup.
+# DENY_LIST приоритетнее любых правил. Проекты, браузеры, Docker и Snap revisions
+# не входят в автоматическую уборку.
+#
+# Классы уборки (по занятости диска):
+#   cache  — при soft (>=80) и выше
+#
+# Лог: /var/log/disk-rotate.log
+# Ledger: /var/log/disk-rotate-ledger.tsv
+set -u
+DR_LOG=${DR_LOG:-/var/log/disk-rotate.log}
+DR_LEDGER=${DR_LEDGER:-${LEDGER:-/var/log/disk-rotate-ledger.tsv}}
+DR_STATE_FILE=${DR_STATE_FILE:-/var/lib/disk-rotate/fixed.tsv}
+DR_LOGROTATE_STATE=${DR_LOGROTATE_STATE:-/var/lib/disk-rotate/logrotate.state}
+DR_ALERT_STATE_FILE=${DR_ALERT_STATE_FILE:-/var/log/disk-rotate-alert-state.tsv}
+DR_REALERT_SEC=${DR_REALERT_SEC:-86400}
+DR_LOCK_FILE=${DR_LOCK_FILE:-/var/run/disk-rotate.lock}
+DR_LAST_OK=${DR_LAST_OK:-/root/workspaces/system/tools/scripts/data/server-backup.last-ok}
+DR_JOURNAL=${DR_JOURNAL:-/var/log/disk-rotate-deletions.tsv}
+DR_USAGE_PCT=${DR_USAGE_PCT:-}
+DR_NOTIFY_CMD=${DR_NOTIFY_CMD:-}
+DR_TEST_ONLY=${DR_TEST_ONLY:-}
+# DR_USED_KB_BEFORE / DR_USED_KB_AFTER: тест-подмены занятого места (КБ), как DR_USAGE_PCT
+DR_TEST_IRREPLACEABLE_DIR=${DR_TEST_IRREPLACEABLE_DIR:-}
+DR_TEST_REPLACEABLE_DIR=${DR_TEST_REPLACEABLE_DIR:-}
+DR_TEST_CACHEDIR_ROOT=${DR_TEST_CACHEDIR_ROOT:-}
+DR_JOURNAL_COPY=${DR_JOURNAL_COPY:-/root/workspaces/system/tools/scripts/data/disk-rotate-deletions.tsv}
+# /tmp: верхний уровень чистит cleanup_tmp (spec dcfg-oglfz); возраст и лимит за прогон.
+DR_TMP_ROOT=${DR_TMP_ROOT:-/tmp}
+DR_TMP_AGE_MIN=${DR_TMP_AGE_MIN:-1440}
+DR_TMP_MAX=${DR_TMP_MAX:-500}
+# Тест подменяет корень Codex; явно заданный путь отличаем от значения по умолчанию,
+# чтобы тестовый режим без DR_CODEX_HOME не трогал боевой /root/.codex.
+CODEX_HOME_EXPLICIT=${DR_CODEX_HOME:+1}
+DR_CODEX_HOME=${DR_CODEX_HOME:-/root/.codex}
+DR_CODEX_OFFLOAD_DAYS=${DR_CODEX_OFFLOAD_DAYS:-14}
+RUNNER_EXPLICIT=${DR_RUNNER_ROOTS:+1}
+DR_RUNNER_ROOTS=${DR_RUNNER_ROOTS:-/opt/actions-runner /root/actions-runner-2}
+NOTIFY_ENV=${NOTIFY_ENV:-/root/workspaces/secrets/services/pm2-notify.env}
+ECOSYSTEM="${0%/*}/../ecosystem.config.js"
+RUN_ID=$(date +%Y%m%d-%H%M%S)
+GATE_MODE=${GATE_MODE:-shadow}
+if [ "$GATE_MODE" = enforce ]; then
+  JOURNAL_MODE=enforce
+else
+  JOURNAL_MODE=shadow
+fi
+RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+TOOLS=${TOOLS:-/root/workspaces/tools}
+
+SOFT_PCT=${SOFT_PCT:-80}
+HARD_PCT=${HARD_PCT:-90}
+EXHAUSTED_PCT=88
+
+# Коды возврата (spec:054)
+RC_ALERT_FAILED=1
+RC_USAGE=2
+RC_EXHAUSTED=3   # классы исчерпаны, занятость после уборки выше 88%
+RC_LOCKED=4
+RC_GATE_CLOSED=5 # предусловие гейта не выполнено: last-ok стар, репозиторий недоступен
+
+# Пять каталогов для top5 и алертов (spec:054).
+TOP5_DIRS=(/root/workspaces /var/lib/docker /root/backups /root/.local /tmp)
+TOP5_NAMES=(workspaces docker backups local tmp)
+
+# Запретный список дополняет whitelist заменимых кэшей.
+DENY_LIST=(
+  '/root/backups'
+  '/root/backups/**'
+  '/root/.nvm'
+  '/root/.nvm/**'
+  '/root/workspaces/secrets'
+  '/root/workspaces/secrets/**'
+  '/root/workspaces/projects'
+  '/root/workspaces/projects/**'
+  '/root/.claude'
+  '/root/.claude/**'
+  '/root/workspaces/projects/.claude'
+  '/root/workspaces/projects/.claude/**'
+  '/root/workspaces/system/archives'
+  '/root/workspaces/system/archives/**'
+  '/root/.codex'
+  '/root/.codex/**'
+  '**/hh-scoring*/**'
+  '/root/.local/share/uv/**'
+  '/home/gitmirror/**'
+  '/var/lib/docker'
+  '/var/lib/docker/**'
+)
+PROJECTS_ALLOW=(
+  '/root/workspaces/projects/.agent-work/*'
+  '/root/workspaces/projects/.worktrees/codex/*'
+    exit 0
+    ;;
+  *)
+    echo "unknown flag: $1" >&2
+    exit $RC_USAGE
+    ;;
+esac
+
+# Взаимное исключение прогонов: неблокирующий flock во всех режимах, кроме help.
+exec 9>"$DR_LOCK_FILE" || exit $RC_USAGE
+if ! flock -n 9; then
+  echo "LOCKED другой прогон идёт" >>"$DR_LOG"
+  exit $RC_LOCKED
+fi
+
+echo "=== $(date '+%F %T') ${MODE^^} START ===" >>"$DR_LOG"
+df -h / | tail -1 >>"$DR_LOG"
+
+now=$(date +%s)
+ts=$(date '+%Y-%m-%dT%H:%M:%S')
+TOTAL_KB=0
+ALERT_SENT=0
+ALERT_FAIL=0
+ALERT_RESULT=none
+FIXED_COUNT=0
+FIXED_MB=0
+DEFERRED_COUNT=0
+WT_CANDIDATES=()
+PROJECTS_NOTICES=()
+
+use_pct() {
+  if [ -n "$DR_USAGE_PCT" ]; then
+    echo "$DR_USAGE_PCT"
+  else
+    df -P / | awk 'NR==2 {gsub(/%/, "", $5); print $5}'
+  fi
+}
+used_kb() { df -P / | awk 'NR==2 {print $3}'; }
+
+# --- счётчик «объявленное существует» (spec:054 п.4) ---
+declared_paths() { # источник: crontab | ecosystem
+      return 0
+    fi
+  fi
+  if send_alert "$txt"; then
+    ALERT_SENT=$((ALERT_SENT + 1))
+    mark_alert "$st"
+  else
+    ALERT_FAIL=$((ALERT_FAIL + 1))
+  fi
+}
+
+# Кандидаты ходят сюда: в dry-run печатаются, иначе удаляются. Все проверены по DENY_LIST.
+journal_row() { # class action path size snapshot restore reason -> 10-колоночная строка в $DR_JOURNAL
+  local class=$1 action=$2 path=$3 size=$4
+  if [ "$action" = fixed ] && [[ "$size" =~ ^[0-9]+$ ]]; then
+    FIXED_COUNT=$((FIXED_COUNT + 1))
+    FIXED_MB=$((FIXED_MB + size / 1024 / 1024))
+  elif [ "$action" = deferred ]; then
+    DEFERRED_COUNT=$((DEFERRED_COUNT + 1))
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$(date -Iseconds)" "$RUN_ID" "$JOURNAL_MODE" "$@" >>"$DR_JOURNAL"
+}
+
+scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+  local root path first count=0 matches=""
+  local roots=()
+  if [ -n "$DR_TEST_CACHEDIR_ROOT" ]; then
+    roots=("$DR_TEST_CACHEDIR_ROOT")
+  else
+    roots=("${TOP5_DIRS[@]}")
+  fi
+  for root in "${roots[@]}"; do
+    [ -d "$root" ] || continue
+    while IFS= read -r -d '' path; do
+      count=$((count + 1))
+      if [ "$(basename "$path")" = __pycache__ ]; then
+        matches+="$path"$'\n'
+    fi
+    meta="${snap_path[$sid_path]}"
+    snap_size="${meta%%$'\t'*}"; snap_mtime="${meta#*$'\t'}"
+    if [ "$snap_size" = "$(stat -c %s "$path" 2>/dev/null)" ] \
+       && [ "$snap_mtime" = "$(stat -c %Y "$path" 2>/dev/null)" ] \
+       && [ "$(sha256sum < "$path" | cut -c1-64)" = "$sha256" ]; then
+    if [ "$GATE_MODE" = enforce ]; then
+      rm -f -- "$path"
+      journal_row "$class" deleted "$path" "$size" "$snapshot_id" \
+          "$RESTIC restore $snapshot_id --repo '$RESTIC_REPOSITORY' --target /var/lib/disk-rotate/restore/$RUN_ID --include '$path'" -
+    else
+      journal_row "$class" would-delete "$path" "$size" "$snapshot_id" - -
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$path" "$size" "$mtime" "$sha256" "$snapshot_id" "$fixed_ts" >>"$tmp"
+      fi
+      continue
+    fi
+    journal_row "$class" changed-after-snapshot "$path" "$size" "$snapshot_id" - -
+    REFIX_PATHS+=("$path")
+  done <"$DR_STATE_FILE"
+  mv -f "$tmp" "$DR_STATE_FILE"
+}
+
+gate_process() { # class listfile -> 0, либо RC_GATE_CLOSED при закрытом гейте
+  local class=$1 listfile=$2
+  local p path size rec
+  local -A known=()
+  restic_env
+  GATE_REASON=
+  GATE_RC=0
+  if ! gate_open; then
+    # незаменимые не фиксируем и не удаляем — только журнал с причиной закрытия
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      size=$(stat -c %s "$p" 2>/dev/null || echo -)
+      journal_row "$class" deferred "$p" "$size" - - "gate-closed:$GATE_REASON"
+    done <"$listfile"
+    GATE_RC=$RC_GATE_CLOSED
+    return $RC_GATE_CLOSED
+  fi
+  verify_and_delete "$class"
+  # Уже зафиксированные (в state) при повторной фиксации пропускаем; к оставшимся
+  # добавляем пути из списка повторной фиксации (stale/changed в verify_and_delete).
+  local tmp
+  tmp=$(mktemp)
+  if [ -f "$DR_STATE_FILE" ]; then
+    while IFS=$'\t' read -ra rec; do
+      [ "${#rec[@]}" -eq 6 ] || continue
+      path="${rec[0]}"
+      [ -n "$path" ] || continue
+      known["$path"]=1
+    done <"$DR_STATE_FILE"
+  fi
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ -e "$p" ] || continue
+    [ -n "${known[$p]:-}" ] && continue
+    printf '%s\n' "$p"
+  done <"$listfile" >"$tmp"
+  for p in "${REFIX_PATHS[@]:-}"; do
+    [ -n "$p" ] || continue
+    [ -e "$p" ] || continue
+    printf '%s\n' "$p"
+  done >>"$tmp"
+  if [ -s "$tmp" ]; then
+    fix_candidates "$class" "$tmp" || GATE_RC=$?
+  fi
+  rm -f "$tmp"
+  # срок хранения снимков predelete: 10 дней (владелец 02.10, CR-02 §6 п.4); неудача не блокирует прогон
+  if ! "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
+    journal_row gate forget-skipped - 0 - - forget-locked
+  fi
+  # при занятости >=95% свежие снимки проходят правило 24 ч сразу
+  if [ "$(use_pct)" -ge 95 ]; then
+    verify_and_delete "$class"
+  fi
+    cleanup_migration_dups
+    projects_gate
+    runner_gate
+  fi
+fi
+
+if [ "$MODE" = run ]; then
+  # safe-delete retention purge (owner 11.12: 5 days)
+  /root/workspaces/tools/bin/safe-delete purge >>"$DR_LOG" 2>&1 || true
+fi
+
+if { [ "$MODE" = run ] || [ "$MODE" = dry-run ]; } && { [ "$DR_TEST_ONLY" != 1 ] || [ -n "${DR_YC:-}" ]; }; then s3_line; fi
+
+pct_after=$(use_pct)
+used_after=${DR_USED_KB_AFTER:-$(used_kb)}
+case "$MODE" in
+  dry-run) freed_mb=$(( TOTAL_KB / 1024 )) ;;
+  report)  freed_mb=0 ;;
+  *)       freed_mb=$(( (used_before - used_after) / 1024 )) ;;
+esac
+
+# Журнал зон (spec:090): каждый прогон пишет меры своей зоны; ловит зоны,
+# молчащие дольше DR_ZONE_SILENT_H часов. Вызывается в конце run/dry-run.
+zones_check() { # end of run/dry-run; журналирует зону claude и сигналит молчащие
+  local zones_file="${DR_ZONES_TSV:-/var/lib/disk-rotate/zones.tsv}"
+  local expected="${DR_ZONES_EXPECTED:-codex}"
+  local silent_h="${DR_ZONE_SILENT_H:-26}"
+  local used_before_mb=$((used_before / 1024))
+  local used_after_mb=$((used_after / 1024))
+  mkdir -p "$(dirname "$zones_file")"
+  printf '%s\tclaude\t/\tИ\t%s\t%s\t%s\t0\trun-done\n' \
+    "$ts" "$used_before_mb" "$used_after_mb" "$freed_mb" >>"$zones_file"
+  local zone last_ts ts_epoch age silent
+  for zone in $expected; do
+    last_ts=$(awk -F'\t' -v z="$zone" '$2==z && $NF=="run-done" {ts=$1} END{print ts}' "$zones_file" 2>/dev/null)
+    silent=1
+
+ succeeded in 497ms:
+Showing 5 of 38 ready issues. Use --limit 0 for all, or --limit N to raise the cap.
+tools-fjs	[CODEX-code-channel-01a12f13-19a8-7ee1-b6da-433ac49a723e]
+tools-70m	[CODEX-code-channel-flock-01a12f13-19a8-7ee1-b6da-433ac49a723e]
+tools-pah	[CODEX-audit-go-fallback-01a12f13-19a8-7ee1-b6da-433ac49a723e]
+tools-auj	[CODEX-channel-guide-01a12f13-19a8-7ee1-b6da-433ac49a723e]
+tools-y5r	Глубина агентов: показ рассуждения, модель помощников, режимы плагинов (продолжение tools-yog)
+warning: workspace gate acquisition failed, continuing ungated: workspacegate: open gate /root/workspaces/projects/.beads.gate.lock: open /root/workspaces/projects/.beads.gate.lock: read-only file system
+[]
+Warning: auto-backup skipped: backup lock: open /root/workspaces/projects/.beads/backup.lock: open /root/workspaces/projects/.beads/backup.lock: read-only file system
+
+codex
+Частичный вывод `restic ls` сейчас может попасть в проверку перед удалением. Закрою этот путь вместе с тайм-аутом. Использую `ce-plan` и Beads для плана атома.
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "command -v timeout
+timeout --help | sed -n '1,46p'
+command -v code-agent
+bd create --help | rg 'acceptance|description|metadata'" in /root/workspaces/tools
+exec
+/bin/bash -lc "sed -n '1,100p' .agents/skills/beads/SKILL.md
+sed -n '1,105p' /root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-plan/SKILL.md
+sed -n '1,60p' scripts/disk-rotate.sh
+rg -n 'RUN_ID=|JOURNAL_MODE=|"'^set |DR_ZONE|''^projects_gate|''^cleanup_migration_dups'"' scripts/disk-rotate.sh
+rg -n 'disk-rotate' .agent/init.json" in /root/workspaces/tools
+ exited 2 in 0ms:
+---
+name: beads
+description: Use when working in a repository that uses bd or Beads for durable project task tracking, issue dependencies, blocker management, multi-session handoff, or shared work memory. Trigger when the user asks to find ready work, claim or close tasks, create follow-up work, inspect blockers, recover project context, or choose between local planning and persistent project tracking.
+---
+
+# Beads
+
+Use Beads as the shared project task system. Local plans, scratch files, and personal memories are useful, but they are not the durable source of truth for project work.
+
+## First Step
+
+Run:
+
+```bash
+bd prime
+```
+
+If that prints nothing, check whether the repository has an active Beads workspace:
+
+```bash
+bd where
+```
+
+## Preferred Route
+
+Use the `bd` CLI when shell access is available. It is the most compact and direct Beads interface.
+
+## Core CLI Workflow
+
+1. Find work:
+
+```bash
+bd ready
+bd list --status=open
+bd list --status=in_progress
+```
+
+2. Inspect before editing:
+
+```bash
+bd show <id>
+```
+
+3. Claim work atomically:
+
+```bash
+bd update <id> --claim
+```
+
+4. Create durable follow-up work when implementation reveals new tasks:
+
+```bash
+bd create "Short title" --description="Why this exists and what needs to be done" --type=task --priority=2
+```
+
+5. Close completed work:
+
+```bash
+bd close <id> --reason="Completed"
+```
+
+## What Belongs In Beads
+
+Use Beads for:
+
+- shared project tasks
+- blockers and dependencies
+- discovered follow-up work
+- work that must survive thread reset, compaction, or handoff
+- status that another person or agent should be able to resume
+
+Use agent-local planning tools only for the current turn's execution checklist. Do not treat them as shared project state.
+
+## Rules
+
+- Do not create markdown TODO files as the source of truth when Beads is available.
+- Do not use `bd edit`; it opens an interactive editor. Use `bd update` flags instead.
+- Prefer `--json` when parsing `bd` output programmatically.
+- If hooks are installed, `bd prime` may already be injected. Run it manually when context is missing.
+- Do not auto-close or mutate tasks unless the work is actually complete.
+---
+name: ce-plan
+description: "Create structured plans for multi-step work, including software and non-software tasks. Use when asked to plan, break down implementation, plan from requirements, or deepen an existing plan; prefer ce-brainstorm for exploratory framing."
+argument-hint: "[optional: feature description, requirements doc path, plan path to deepen, or any task to plan] [output:html]"
+---
+
+# Create Technical Plan
+
+**Outcome:** a plan for carrying out and checking the agreed work while preserving its outcome and constraints. Resolve technical choices from evidence; leave adequate instructions unchanged. `ce-brainstorm` defines **WHAT**, `ce-plan` plans **HOW**, and `ce-work` executes. A prior brainstorm is optional.
+
+**An explicit invocation always produces a plan.** Never classify a direct invocation as "not a planning task" and route out. It may select any output contract below, and the smallest valid plan is a few sentences in chat.
+
+**Research, decide, and write the plan — never implement.** Do not write production code, run tests, or learn from execution-time results. Directional pseudo-code and grammar sketches may communicate design; changing code to see what happens belongs in `ce-work`.
+
+## Mandatory Completion Contract
+
+A run is complete when its output contract's done condition is met. Every normal interactive branch that produces a plan artifact or checkpoint is incomplete until the user has been asked what to do next. A request that already authorizes the next action is that answer. For a Durable software implementation-plan run that continues past the resume check, that means the Phase 5.4 menu has been presented and the selected action has actually fired. For Direct, the change stated and the handoff offered; for a Chat brief, the brief and its one-line save-or-`ce-work` offer in chat. Neither presents the Phase 5.4 menu. Non-software plans and approach-level plans end with the handoff their reference workflow defines. A run that only answers a question may end after the answer unless its reference requires a save or share step.
+
+Writing the file, checking confidence, and running or explicitly skipping `ce-doc-review` are intermediate milestones. In pipeline mode, the run is complete only when the plan, the confidence check, and the non-interactive document-review state have been returned to the caller, which decides what happens next.
+
+## Interaction Method
+
+Ask one question at a time through the host's blocking question tool already in the current tool list. Match by capability; never probe a user-facing tool to discover it. If none is listed or a real question call errors, render numbered choices in chat; never silently skip a required question. If no feature description was supplied, ask what to plan and wait.
+
+When a question is a yes/no or a batch confirm, word it so that agreeing accepts the recommendation. Numbered choices stay numbered choices.
+
+## Output Contract
+
+Decide which output contract applies at the start of scoping (Phase 0.6), before choosing depth and before the scoping synthesis. It applies only when no resume route (Phase 0.1) fired and the source check (Phase 0.2) found no upstream artifact. Ground it with bounded inline reads of what the request names, without dispatching a subagent. Select one:
+
+- **Direct** — the work can be stated, done, and verified in one pass with no decision the user would weigh. State the change in a few sentences and offer the handoff to `ce-work` or the user; execution starts only with implementation authority, as `references/output-contracts.md` defines.
+- **Chat brief** — bounded work with at most one decision the user would weigh and no risk surface. Deliver it in chat and stop.
+- **Durable** — everything else. Continue the workflow below.
+
+`references/output-contracts.md` defines Direct and Chat brief; read it when either is selected. When the tier is still uncertain after those reads, take the heavier one. If a read surfaces a decision the user would weigh, a risk surface, or multi-pass verification, move to the heavier tier before emitting anything. Durable regardless of size: a run with no synchronous user to act on chat this turn (pipeline, headless, goal- or scheduler-driven), a request whose wording asks for a plan, a plan file, or an output format, a request that continues an existing plan's item, and a risk surface — authentication, payments, migrations, external contracts.
+
+## Workflow
+
+Phases run in order unless a reference routes out or short-circuits. Read a phase's required reference in full when you enter that phase; a read made before that phase does not satisfy it, and a reference named for the final steps is read again at its step even when already in context. If a required reference cannot be read, stop before the action it governs and report the blocker and recovery path; never reconstruct the missing rules from memory. In pipeline mode, every required-reference failure returns `status: blocked`, `phase`, `blocker`, and `recovery_path`; include `artifact_path` and preserve the artifact when one exists. Report blocked even when an artifact exists.
+
+### Phase 0: Output, Resume, and Scope
+
+1. **Output first.** Read `references/output-mode.md` before interpreting any phase. It defines token parsing, output and confirmation precedence, renderer selection, artifact location, and when a repository may be resolved.
+2. **Resume, deepen, approach, and domain.** Read `references/resume.md` before acting. It defines resuming an existing plan, enriching a requirements-only plan, deepening, approach-level planning, and the software/non-software split. Follow any terminal route it selects; otherwise continue.
+3. **Source and scope.** Read `references/intake.md` before Phase 0.2 and follow it through Phase 0.7. It defines finding and preserving the upstream artifact, routing out to bootstrap work, blocking questions, depth, named resources, and the scoping synthesis; the Output Contract decision above happens inside it. Do not pass a decision point that has not resolved.
+
+### Phases 1-4: Research and Compose
+
+4. Read `references/research.md` before gathering context.
+5. Read `references/structure.md` before resolving questions or structuring the plan.
+6. Compose from `references/plan-sections.md` plus the format-rendering reference selected by `output-mode.md`.
+
+### Phase 5: Review, Write, Deepen, and Hand Off
+
+7. Read `references/final-review.md` before the pre-write review; it defines Phase 5.1 through 5.3.2. On an interactive run from a brainstorm, the user sees the Phase 5.1.5 scoping synthesis in chat before the write: a confirmation to wait on, or its one-line auto-proceed announcement.
+8. **Model elevation.** Immediately before authoring, read `references/reasoning-elevation.md`, resolve the choice at this boundary, and follow it. Do not author until activation resolution has completed and any selected dispatch or transparent fallback has settled.
+9. In pipeline mode, evidence that invalidates a decision settled earlier in the session stops the write. Return the exact token `settled-decision-invalidated`, the decision, and the reason; do not resolve it silently.
+10. Write the plan before presenting options, then complete the confidence path `final-review.md` defines.
+
+**STOP. Read `references/plan-handoff.md` immediately before Phase 5.3.8 and 5.4** (document review and the handoff menu). Document review is mandatory for a Durable plan and the default is non-interactive (`mode:non-interactive`). In interactive software runs, ask exactly: "Plan ready at `<absolute path to plan>`. What would you like to do next?" Present its menu and wait. If the selection arrives after a user turn, reload `references/plan-handoff.md` before acting. Rendering the menu, receiving a selection, or announcing a route is not completion; execute the selected action.
+#!/bin/bash
+# Ежедневная чистка диска. Владелец: Александр. Обновлено 22.09.2026 (spec:054).
+#
+# Уборка ограничена заменимыми package-manager caches и vendor log cleanup.
+# DENY_LIST приоритетнее любых правил. Проекты, браузеры, Docker и Snap revisions
+# не входят в автоматическую уборку.
+#
+# Классы уборки (по занятости диска):
+#   cache  — при soft (>=80) и выше
+#
+# Лог: /var/log/disk-rotate.log
+# Ledger: /var/log/disk-rotate-ledger.tsv
+set -u
+DR_LOG=${DR_LOG:-/var/log/disk-rotate.log}
+DR_LEDGER=${DR_LEDGER:-${LEDGER:-/var/log/disk-rotate-ledger.tsv}}
+DR_STATE_FILE=${DR_STATE_FILE:-/var/lib/disk-rotate/fixed.tsv}
+DR_LOGROTATE_STATE=${DR_LOGROTATE_STATE:-/var/lib/disk-rotate/logrotate.state}
+DR_ALERT_STATE_FILE=${DR_ALERT_STATE_FILE:-/var/log/disk-rotate-alert-state.tsv}
+DR_REALERT_SEC=${DR_REALERT_SEC:-86400}
+DR_LOCK_FILE=${DR_LOCK_FILE:-/var/run/disk-rotate.lock}
+DR_LAST_OK=${DR_LAST_OK:-/root/workspaces/system/tools/scripts/data/server-backup.last-ok}
+DR_JOURNAL=${DR_JOURNAL:-/var/log/disk-rotate-deletions.tsv}
+DR_USAGE_PCT=${DR_USAGE_PCT:-}
+DR_NOTIFY_CMD=${DR_NOTIFY_CMD:-}
+DR_TEST_ONLY=${DR_TEST_ONLY:-}
+# DR_USED_KB_BEFORE / DR_USED_KB_AFTER: тест-подмены занятого места (КБ), как DR_USAGE_PCT
+DR_TEST_IRREPLACEABLE_DIR=${DR_TEST_IRREPLACEABLE_DIR:-}
+DR_TEST_REPLACEABLE_DIR=${DR_TEST_REPLACEABLE_DIR:-}
+DR_TEST_CACHEDIR_ROOT=${DR_TEST_CACHEDIR_ROOT:-}
+DR_JOURNAL_COPY=${DR_JOURNAL_COPY:-/root/workspaces/system/tools/scripts/data/disk-rotate-deletions.tsv}
+# /tmp: верхний уровень чистит cleanup_tmp (spec dcfg-oglfz); возраст и лимит за прогон.
+DR_TMP_ROOT=${DR_TMP_ROOT:-/tmp}
+DR_TMP_AGE_MIN=${DR_TMP_AGE_MIN:-1440}
+DR_TMP_MAX=${DR_TMP_MAX:-500}
+# Тест подменяет корень Codex; явно заданный путь отличаем от значения по умолчанию,
+# чтобы тестовый режим без DR_CODEX_HOME не трогал боевой /root/.codex.
+CODEX_HOME_EXPLICIT=${DR_CODEX_HOME:+1}
+DR_CODEX_HOME=${DR_CODEX_HOME:-/root/.codex}
+DR_CODEX_OFFLOAD_DAYS=${DR_CODEX_OFFLOAD_DAYS:-14}
+RUNNER_EXPLICIT=${DR_RUNNER_ROOTS:+1}
+DR_RUNNER_ROOTS=${DR_RUNNER_ROOTS:-/opt/actions-runner /root/actions-runner-2}
+NOTIFY_ENV=${NOTIFY_ENV:-/root/workspaces/secrets/services/pm2-notify.env}
+ECOSYSTEM="${0%/*}/../ecosystem.config.js"
+RUN_ID=$(date +%Y%m%d-%H%M%S)
+GATE_MODE=${GATE_MODE:-shadow}
+if [ "$GATE_MODE" = enforce ]; then
+  JOURNAL_MODE=enforce
+else
+  JOURNAL_MODE=shadow
+fi
+RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+TOOLS=${TOOLS:-/root/workspaces/tools}
+
+SOFT_PCT=${SOFT_PCT:-80}
+HARD_PCT=${HARD_PCT:-90}
+EXHAUSTED_PCT=88
+
+# Коды возврата (spec:054)
+RC_ALERT_FAILED=1
+RC_USAGE=2
+13:set -u
+44:RUN_ID=$(date +%Y%m%d-%H%M%S)
+47:  JOURNAL_MODE=enforce
+49:  JOURNAL_MODE=shadow
+163:set -- "${_args[@]+"${_args[@]}"}"
+1033:cleanup_migration_dups() {
+1345:projects_gate() {
+1512:# молчащие дольше DR_ZONE_SILENT_H часов. Вызывается в конце run/dry-run.
+1514:  local zones_file="${DR_ZONES_TSV:-/var/lib/disk-rotate/zones.tsv}"
+1515:  local expected="${DR_ZONES_EXPECTED:-codex}"
+1516:  local silent_h="${DR_ZONE_SILENT_H:-26}"
+1543:[ "${DR_ZONES_ONLY:-}" = 1 ] && { zones_check; exit 0; }
+rg: .agent/init.json: IO error for operation on .agent/init.json: No such file or directory (os error 2)
+
+ succeeded in 68ms:
+/usr/bin/timeout
+Usage: timeout [OPTION] DURATION COMMAND [ARG]...
+  or:  timeout [OPTION]
+Start COMMAND, and kill it if still running after DURATION.
+
+Mandatory arguments to long options are mandatory for short options too.
+      --preserve-status
+                 exit with the same status as COMMAND, even when the
+                   command times out
+      --foreground
+                 when not running timeout directly from a shell prompt,
+                   allow COMMAND to read from the TTY and get TTY signals;
+                   in this mode, children of COMMAND will not be timed out
+  -k, --kill-after=DURATION
+                 also send a KILL signal if COMMAND is still running
+                   this long after the initial signal was sent
+  -s, --signal=SIGNAL
+                 specify the signal to be sent on timeout;
+                   SIGNAL may be a name like 'HUP' or a number;
+                   see 'kill -l' for a list of signals
+  -v, --verbose  diagnose to stderr any signal sent upon timeout
+      --help        display this help and exit
+      --version     output version information and exit
+
+DURATION is a floating point number with an optional suffix:
+'s' for seconds (the default), 'm' for minutes, 'h' for hours or 'd' for days.
+A duration of 0 disables the associated timeout.
+
+Upon timeout, send the TERM signal to COMMAND, if no other SIGNAL specified.
+The TERM signal kills any process that does not block or catch that signal.
+It may be necessary to use the KILL signal, since this signal can't be caught.
+
+Exit status:
+  124  if COMMAND times out, and --preserve-status is not specified
+  125  if the timeout command itself fails
+  126  if COMMAND is found but cannot be invoked
+  127  if COMMAND cannot be found
+  137  if COMMAND (or timeout itself) is sent the KILL (9) signal (128+9)
+  -    the exit status of COMMAND otherwise
+
+GNU coreutils online help: <https://www.gnu.org/software/coreutils/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/timeout>
+or available locally via: info '(coreutils) timeout invocation'
+/root/.local/bin/code-agent
+      --acceptance string         Acceptance criteria
+      --allow-empty-description   Allow empty description input from stdin or file
+      --body-file string          Read description from file (use - for stdin)
+  -d, --description string        Issue description
+  -f, --file string               Create one issue per ## heading (### fields attach to that issue); for title plus description-from-file, use --body-file
+      --metadata string           Set custom metadata (JSON string or @file.json to read from file)
+      --stdin                     Read description from stdin (alias for --body-file -)
+      --validate                  Validate description contains required sections for issue type
+      --dolt-auto-commit string   Dolt auto-commit policy (off|on|batch). 'on': commit after each write. 'batch': defer commits to bd dolt commit; uncommitted changes persist in the working set until then (a live batch-mode bd process also flushes on SIGTERM/SIGHUP, except in proxied-server mode, where bd dolt commit is the only flush point). In proxied-server mode the deferral covers the writes the CLI makes on that route, including config and version metadata; explicit commit points (bd batch, bd mol bond/pour/squash, bd mol wisp create, and the wisp half of bd mol burn) still commit, and a bd serve process on the same database is unaffected. Default: on. Override via config key dolt.auto-commit
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "bd create '[CODEX-disk-rotate-timeout]' -t task --description 'Owner atom disk-rotate-timeout. Scope: scripts/disk-rotate.sh only. No Git, live cleanup, or service restarts. R1: inspect requested ranges and all Restic/Docker executable call sites. R2: centralize their execution behind a 15m GNU timeout with a 5s hard-stop grace; normalize timeout to 124 internally. Verify a current-run journal failure record on status 1 or 124 before handing control back to the caller. Reject partial Restic output; keep script exit semantics 0–5. R3: verify syntax, then run isolated dry-run using disposable output paths and no live cleanup; check failure handling with stubs. R4: report line counts against a pre-edit copy without Git. Rollback: reverse only this patch using the pre-edit copy in session scratch.' --acceptance 'bash -n scripts/disk-rotate.sh succeeds; isolated bash scripts/disk-rotate.sh --dry-run returns a documented status and report includes status and first 5 stdout lines; all live Restic and Docker invocations bounded, failure journal verified before follow-up, and diff stat reported. Owner contract returns 0 when syntax and documented dry-run status pass, otherwise 1.' --metadata '{\"cwd\":\"/root/workspaces/tools\"}' --json | jq -r '.id,.status'" in /root/workspaces/tools
+ succeeded in 686ms:
+tools-s4e
+open
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "bd show tools-s4e --json | jq -r '.[] | [.id,.title,.status] | @tsv'
+bd update tools-s4e --claim --json | jq -r '.[] | [.id,.status] | @tsv'" in /root/workspaces/tools
+ succeeded in 931ms:
+tools-s4e	[CODEX-disk-rotate-timeout]	open
+tools-s4e	in_progress
+
+codex
+План записан в `tools-s4e`. Использую `ce-work` для правки. Лимит на вызов составит 15 минут плюс 5 секунд на завершение.
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "p=/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills; rg -n 'local|no.git|commit|native|inline' \""'$p/ce-work/references/return-to-caller.md" "$p/ce-work/references/execution-engines.md" "$p/ce-work/references/implementation-loop.md" | head -55
+sed -n '"'1532,1648p' scripts/disk-rotate.sh
+rg -n 'git |DR_.*FILE|DR_.*COPY' scripts/disk-rotate.sh | tail -28" in /root/workspaces/tools
+ succeeded in 11ms:
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:5:In this mode `ce-work` performs implementation and local verification only — including mid-implementation Phase 2 "Simplify as You Go" — then returns a structured summary instead of running the standalone shipping tail (final simplify, review, PR, CI). It still makes the canonical commit for each completed unit, as Phase 2 directs; the caller commits only what remains. A work statement counts as one unit, so commit it before returning. When the plan ships as several PRs, build every unit on one branch anyway; the caller splits the work into PRs, so `references/multi-pr-delivery.md` does not apply here. The summary is the last thing this mode writes. It ends this skill, not the turn. The caller runs in this same session, and its next step follows the summary.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:16:- `implementation_engine_binding`: the resolved one-run `mode`, `target`, `model`, and `source`, or `null` when native execution was selected without a binding
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:19:- `requested_effort`: the reasoning effort requested for the external worker, or `null` when none was requested or execution was native
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:21:- `run_id`: durable external run identifier, or `null` for native execution
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:23:- `unit_receipts`: route, model, detached-process, integration, verification, canonical-commit, and cleanup state for each attempted unit
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:24:- `plan_checkpoint`: the disclosed checkpoint commit when the selected plan was the only canonical dirt, otherwise `null`
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:29:- `simplified_through`: present only when a phase-boundary `ce-simplify-code` pass ran; the commit SHA its latest pass covered, as `references/implementation-loop.md` records it. Omit the field otherwise.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/return-to-caller.md:32:When native execution was selected without a binding or fallback, the route fields still appear, with fixed values: `actual_route` is `native`; `implementation_engine_binding`, `requested_route`, `requested_model`, `requested_effort`, `fallback_reason`, `run_id`, `source_digest`, `unit_receipts`, and `plan_checkpoint` are `null`. Write them in one line without explanation. Do not compute a digest or build receipts for such a run; those come only from the cross-model controller.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:3:`ce-work` has two implementation engines: native execution (inline or subagents, scheduled by `references/execution-strategy.md`) and cross-model execution. The engine decides who authors the code. It never changes who runs the finishing steps (final simplify, review, PR, and CI; see "Resume the correct tail" below). Native execution is the default: it stays selected unless applicable live intent, a caller binding, or an enabled standing preference selects cross-model execution.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:5:Engine selection applies only to code execution. Knowledge-work keeps its carve-out. Legacy plans and bare code prompts may select cross-model execution; otherwise they use the inline/subagent flow in `references/execution-strategy.md`.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:7:Invocation origin supplies no routing authority and may not be detectable. Resolve the same inputs whether `ce-work` was explicitly invoked or selected by the host: current-task intent, still-active session intent, typed caller binding, active project instructions, enabled checkout configuration, then native execution.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:18:6. native execution.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:35:- **Read** `<repo-root>/.compound-engineering/config.local.yaml`, then `config.yaml` (`<repo-root>` = `git rev-parse --show-toplevel`). Missing files are skipped. Gitignore does not change resolution.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:42:Standing configuration selects cross-model execution only when `work_engine_mode` resolves to `prefer` or `require` (`off | prefer | require`) from the two repo files, `config.local.yaml` then `config.yaml`. `off` disables only the standing preference. It does not cancel applicable live intent or a typed caller binding.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:44:When no source applies, run native execution and do not load the cross-model reference. When one does, read `references/cross-model-execution.md` and resolve the route there before any content or authority leaves the host. It owns route strength, the target vocabulary, the `work_engine_preferences` and `work_engine_effort` schema, candidate traversal, and preflight. If no candidate qualifies there, continue natively as that reference directs.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:50:- **Native:** follow `references/execution-strategy.md` for scheduling and dispatch, and the Phase 2 loop in `references/implementation-loop.md`. `ce-work` creates the tasks, orders the units, dispatches, verifies, and commits.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:55:After either engine finishes implementation, inspect the diff and continue with the finishing steps that belong to whoever owns them. On its own, an engine does no more than implementation and local verification.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:59:| **Standalone** (user invoked `ce-work` directly, or `ce-plan` handed off interactively) | Resumes its Phase 3-4 finishing steps: quality checks, simplification, review, commit, and handoff in `references/shipping-workflow.md`. |
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:60:| **Return-to-caller** (`mode:return-to-caller`, e.g. under `lfg`) | Performs implementation and local verification only, then returns the structured summary in `references/return-to-caller.md` (`standalone_shipping_skipped: true`). Does not run simplify/review/PR/CI; the caller runs those. |
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/execution-engines.md:64:Whoever runs the finishing steps opens the PR. During a long run, commit each completed unit so progress stays observable in git. In return-to-caller mode `ce-work` must not open any PR, but it may commit and report progress in its structured summary. Never write progress or status into the plan body; git, commits, and the returned summary carry it.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:7:- **Completion signal checked first.** If any part of the unit's completion depends on out-of-repo state (a console setting, DNS record, CMS object, live-system rows), that part has no git-derived completion signal: decide it from the observed state of the deliverable, never from a clean tree or a tracker write. Mark it complete only when that state is already satisfied; execute only when it is observably unsatisfied and re-applying is safe or the user has authorized it; otherwise ask or block. If the unit's entire completion signal is repository-derived and that work is already present and matches the plan's intent (files exist with the expected capability, or the unit's `Verification` criteria are already satisfied by the current code), the work has likely shipped on a prior branch or session. Verify it matches, mark the task complete, and move on. Do not silently reimplement.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:13:Then mark the task completed in the task tracker and decide whether to commit it (Incremental Commits, below).
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:15:When the selected engine is cross-model execution, this loop still decides unit order, the evidence strategy, inspection of what actually changed, authoritative verification, and incremental canonical commits; the worker's authoring follows the serial external-unit protocol in `references/cross-model-execution.md`. A detached worker process finishing proves only that authoring finished; do not mark the task complete until the controller records the host-owned canonical commit. A unit whose workspace was preserved, or whose restoration is blocked, stops this loop before any fallback, retry, or next unit.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:28:For a parallel wave, the loop pauses after every canonical result so the host can integrate it. Inspect the actual result rather than its declared scope, re-run the independence judgment against the advancing tree, and recompute readiness from committed prerequisites. Affected dependents remain queued. An unaffected sibling may continue only after any failed apply or verification has been restored exactly and the prior integration lock released. Re-dispatch a stale or colliding result on the new base, resolve it explicitly, or finish it serially. Never treat a conflict-free apply as proof that the results are compatible. Repeated collision or broad edits disable further parallel waves for the run.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:59:After completing each task, decide whether to commit. Never commit while its tests fail. **Heuristic:** "Can I write a commit message that describes a complete, valuable change? If yes, commit. If the message would be 'WIP' or 'partial X', wait."
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:61:If the plan has Implementation Units, use them as a starting guide for commit boundaries — but adapt based on what you find during implementation. A unit might need multiple commits if it's larger than expected, or small related units might land together. Use each unit's Goal to inform the commit message.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:63:**Message convention:** match project commit conventions already in context; else match the recent log pattern; else conventional commits (`type(scope): description`). User override wins.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:65:Preserve the full resolved message as data through the selected engine's canonical commit owner. If that owner cannot accept the full message, stop and report the blocker rather than truncate it or bypass the owner's protocol. Cross-model commits follow the controller integration contract in `references/cross-model-execution.md`.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:67:For native host-owned Git commits, pass the full resolved message to Git on stdin, as below, so the shell never interprets message text.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:69:**Native Git commit workflow:**
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:78:git commit -F - -- <files related to this logical unit> <<'CE_COMMIT_MESSAGE_END'
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:89:'@ | git commit -F - -- <files related to this logical unit>
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:92:**Note:** Incremental commits add no plugin-generated attribution. The final Phase 4 handoff passes `branding:on` so `ce-commit-push-pr` can add generic Compound Engineering branding to the PR.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:94:**Workers:** worker commits follow the **No canonical commits** rule in `references/execution-strategy.md`; only the orchestrator makes canonical commits.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:106:In return-to-caller mode, commit the pass's edits once its checks pass, then record that commit's SHA (HEAD when the pass changed nothing) as `simplified_through`. The caller's own simplify step then covers only what came after it. A later pass replaces the recorded SHA. Reviewing the files yourself records nothing.
+/root/.codex/plugins/cache/compound-engineering-plugin/compound-engineering/3.40.0/skills/ce-work/references/implementation-loop.md:110:For UI work built from a Figma design, read `references/agents/figma-design-sync.md` and dispatch a generic subagent seeded with that local prompt to compare the implementation against the design. Do not dispatch a standalone agent by type/name. Apply the reported fixes that hold up against the project's conventions, then compare again until it reports a match or only differences you judge intentional.
+    if [ "$silent" = 1 ]; then
+      journal_row zone silent "$zone" - - - "zone-silent $zone"
+      [ "$MODE" = dry-run ] && echo "zone-silent $zone"
+      echo "zone-silent $zone" >>"$DR_LOG"
+      maybe_alert "zone-silent:$zone" "Зона $zone молчит >${silent_h}ч — нужен агент зоны $zone"
+    else
+      clear_alert "zone-silent:$zone"
+    fi
+  done
+}
+
+[ "${DR_ZONES_ONLY:-}" = 1 ] && { zones_check; exit 0; }
+
+if [ "$MODE" = run ] || [ "$MODE" = dry-run ]; then
+  zones_check
+  scout_cachedir
+fi
+
+# Состояние exhausted: классы отработали, а занятость после уборки выше 88% (код 3).
+if [ "$MODE" = run ] && [ "$pct_after" -gt "$EXHAUSTED_PCT" ]; then
+  state_ledger=exhausted
+  owner_list=""
+  for i in "${!TOP5_DIRS[@]}"; do
+    d="${TOP5_DIRS[$i]}"
+    if denied_top "$d"; then
+      sz=$(du -sm "$d" 2>/dev/null | awk '{print $1}'); sz="${sz:-0}"
+      owner_list+=" ${d}=${sz}M"
+    fi
+  done
+  echo "EXHAUSTED-LIST$owner_list" >>"$DR_LOG"
+  maybe_alert exhausted "Диск занят на ${pct_after}% даже после уборки — скоро может не хватить места. Безопасные кандидаты уборки исчерпаны. Нужен атом для освобождения места; список — в журнале уборки."
+elif [ "$MODE" = run ]; then
+  clear_alert exhausted
+fi
+
+# Алерты о заполнении диска — только обычный прогон.
+if [ "$MODE" = run ]; then
+  # dead-man server-backup: последний успешный прогон старше 36 ч (или не было)
+  F=$DR_LAST_OK
+  last_ok=0
+  [ -f "$F" ] && last_ok=$(cat "$F")
+  if [ ! -f "$F" ] || [ $((now - last_ok)) -gt 129600 ]; then
+    echo "server-backup dead-man: последний успешный прогон старше 36 ч (или не было)" >>"$DR_LOG"
+    maybe_alert backup "Резервная копия сервера не делалась больше 36 часов — данные не защищены. Нужен атом."
+  else
+    clear_alert backup
+  fi
+fi
+
+GATE_STATUS=not-checked
+if [ "$MODE" = run ]; then
+  GATE_STATUS=open
+  if [ "$GATE_RC" = "$RC_GATE_CLOSED" ]; then
+    GATE_STATUS="closed:$GATE_REASON"
+  fi
+fi
+
+[ "$ALERT_SENT" -gt 0 ] && ALERT_RESULT=sent
+[ "$ALERT_FAIL" -gt 0 ] && ALERT_RESULT=failed
+
+df -h / | tail -1 >>"$DR_LOG"
+
+# Итог dry-run: суммарный объём и прогноз занятости (диск при этом не меняется).
+if [ "$MODE" = dry-run ]; then
+  total_kb=$(df -P / | awk 'NR==2 {print $2}')
+  freed_pct=$(awk -v k="$TOTAL_KB" -v t="$total_kb" 'BEGIN{ if (t>0) printf "%.2f", (k/t)*100; else printf "0" }')
+  pct_now=$(use_pct)
+  forecast=$(awk -v p="$pct_now" -v f="$freed_pct" 'BEGIN{ printf "%.1f", p-f }')
+  echo "total candidates: ${TOTAL_KB}K"
+  echo "use now: ${pct_now}% ; forecast after cleanup: ${forecast}% (dry-run, disk unchanged)"
+fi
+
+top5=$(ledger_top5)
+ledger_init
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  "$ts" "$mode_ledger" "$pct_before" "$pct_after" "$freed_mb" \
+  "$state_ledger" "$ALERT_RESULT" "$top5" "$DECLARED_MISSING" >>"$DR_LEDGER"
+
+# Копия журнала в конце прогона.
+cp -f "$DR_JOURNAL" "$DR_JOURNAL_COPY" 2>/dev/null || true
+
+# Сводка за прогон — только обычный прогон (один вызов на run).
+if [ "$MODE" = run ]; then
+  if [ "$freed_mb" -lt 0 ]; then
+    _summary="Уборка диска: занято ${pct_after}% (было ${pct_before}%), диск вырос на $(( -freed_mb )) МБ."
+  else
+    _summary="Уборка диска: занято ${pct_after}% (было ${pct_before}%), освобождено ${freed_mb} МБ."
+  fi
+  if [ "$GATE_STATUS" != open ]; then
+    _summary+=" Уборка приостановлена — нет свежей копии. Нужен атом."
+  fi
+  _tech="disk-rotate: ${pct_before}% → ${pct_after}%, освобождено ${freed_mb} МБ, зафиксировано ${FIXED_COUNT} (${FIXED_MB} МБ), отложено ${DEFERRED_COUNT}, гейт ${GATE_STATUS}, режим ${GATE_MODE}"
+  echo "SUMMARY-LOG-ONLY $_tech" >>"$DR_LOG"
+  if [ "$GATE_STATUS" = open ] && [ "${pct_after%%.*}" -lt "$HARD_PCT" ]; then
+    clear_alert summary
+  fi
+  if [ "$ALERT_SENT" -eq 0 ] && { [ "$GATE_STATUS" != open ] || [ "${pct_after%%.*}" -ge "$HARD_PCT" ] 2>/dev/null; }; then
+    maybe_alert summary "$_summary"
+  fi
+fi
+
+echo "=== $(date '+%F %T') END ===" >>"$DR_LOG"
+
+if [ "$GATE_RC" = "$RC_GATE_CLOSED" ]; then
+  exit $RC_GATE_CLOSED
+fi
+if [ "$CLEANUP_FAILED" -ne 0 ]; then
+  exit $RC_ALERT_FAILED
+fi
+if [ "$state_ledger" = exhausted ]; then
+  exit $RC_EXHAUSTED
+fi
+if [ "$MODE" = run ] && [ "$ALERT_FAIL" -gt 0 ]; then
+  exit $RC_ALERT_FAILED
+fi
+exit 0
+16:DR_STATE_FILE=${DR_STATE_FILE:-/var/lib/disk-rotate/fixed.tsv}
+18:DR_ALERT_STATE_FILE=${DR_ALERT_STATE_FILE:-/var/log/disk-rotate-alert-state.tsv}
+20:DR_LOCK_FILE=${DR_LOCK_FILE:-/var/run/disk-rotate.lock}
+30:DR_JOURNAL_COPY=${DR_JOURNAL_COPY:-/root/workspaces/system/tools/scripts/data/disk-rotate-deletions.tsv}
+194:exec 9>"$DR_LOCK_FILE" || exit $RC_USAGE
+329:  awk -F= -v st="$1" '$1==st{found=1} END{exit !found}' "$DR_ALERT_STATE_FILE" 2>/dev/null
+333:  sed -i "/^$1=/d" "$DR_ALERT_STATE_FILE" 2>/dev/null || true
+334:  echo "$1=$(date +%s)" >>"$DR_ALERT_STATE_FILE"
+338:  [ -f "$DR_ALERT_STATE_FILE" ] || return 0
+339:  sed -i "/^$1=/d" "$DR_ALERT_STATE_FILE"
+347:      val=$(awk -F= -v st="$st" '$1==st{print $2}' "$DR_ALERT_STATE_FILE" 2>/dev/null)
+603:    export RESTIC_REPOSITORY="$DR_RESTIC_REPO" RESTIC_PASSWORD_FILE="$DR_RESTIC_PASSWORD_FILE"
+642:      grep -qxF "$p" <(awk -F'\t' '{print $1}' "$DR_STATE_FILE" 2>/dev/null) && continue
+691:mkdir -p "$(dirname "$DR_STATE_FILE")" /var/lib/disk-rotate
+745:        "$p" "$size" "$mtime" "$sha2" "$snapshot_id" "$(date +%s)" >>"$DR_STATE_FILE"
+757:  [ -f "$DR_STATE_FILE" ] || return 0
+834:  done <"$DR_STATE_FILE"
+835:  mv -f "$tmp" "$DR_STATE_FILE"
+860:  if [ -f "$DR_STATE_FILE" ]; then
+866:    done <"$DR_STATE_FILE"
+929:  marker=$(find -P "$base" \( -name .git -o -name package.json -o -name pyproject.toml -o -name Cargo.toml -o -name go.mod -o -name '*.py' -o -name '*.js' -o -name '*.sh' \) -print -quit 2>/dev/null)
+1040:    for cand in /root/workspaces/git-dirs/"$name".git /root/workspaces/projects/"$name" \
+1048:    bh=$(git -C "$b" rev-parse HEAD 2>/dev/null); lh=$(git -C "$live" rev-parse HEAD 2>/dev/null)
+1332:          done < <(git -C "$path" ls-files --others);;
+1353:      if others=$(git -C "$wt" ls-files --others) && status=$(git -C "$wt" status --porcelain --ignored) && [ -z "$others" ] && [ -z "$status" ] && root=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+1354:        root=${root%/.git}; if git -C "$root" worktree remove -- "$wt"; then journal_row projects worktree-removed "$wt" - - - -; else journal_row projects worktree-kept "$wt" - - - remove-refused; fi
+1611:cp -f "$DR_JOURNAL" "$DR_JOURNAL_COPY" 2>/dev/null || true
+
+  ✓ Read required ranges and establish authorized execution route
+  → Bound calls and verify journal handling
+  • Check syntax and dry run, report diff stat without Git
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc 'scratch=$(mktemp -d /tmp/disk-rotate-timeout.XXXXXXXX) || exit 1
+cp -f scripts/disk-rotate.sh "$scratch/before" || exit 1
+printf '"'%s\\n' \""'$scratch"' in /root/workspaces/tools
+ succeeded in 0ms:
+/tmp/disk-rotate-timeout.VEOKjD36
+
+apply patch
+patch: completed
+/root/workspaces/tools/scripts/disk-rotate.sh
+diff --git a/scripts/disk-rotate.sh b/scripts/disk-rotate.sh
+index ff7a65a6abcd63ddf254a1cffc586f0a2e529c0f..4b9392cd130c110ad007607b64a1339c01b9a6d2
+--- a/scripts/disk-rotate.sh
++++ b/scripts/disk-rotate.sh
+@@ -50,6 +50,9 @@
+ fi
+ RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+ TOOLS=${TOOLS:-/root/workspaces/tools}
++readonly COMMAND_TIMEOUT=15m
++readonly RC_TIMEOUT=124
++readonly RC_JOURNAL_FAILED=125
+ 
+ SOFT_PCT=${SOFT_PCT:-80}
+ HARD_PCT=${HARD_PCT:-90}
+@@ -375,6 +378,28 @@
+     "$(date -Iseconds)" "$RUN_ID" "$JOURNAL_MODE" "$@" >>"$DR_JOURNAL"
+ }
+ 
++bounded_command() {
++  local rc operation="${1##*/}:$2" reason
++  timeout --kill-after=5s "$COMMAND_TIMEOUT" "$@"
++  rc=$?
++  # GNU timeout reports 137 when the kill-after signal is needed.
++  [ "$rc" -ne 137 ] || rc=$RC_TIMEOUT
++  if [ "$rc" -eq 1 ] || [ "$rc" -eq "$RC_TIMEOUT" ]; then
++    reason="exit=$rc"
++    if ! journal_row external-command failed "$operation" - - - "$reason" ||
++       ! tail -n 1 -- "$DR_JOURNAL" |
++         awk -F '\t' -v run="$RUN_ID" -v op="$operation" -v reason="$reason" '
++           NF == 10 && $2 == run && $4 == "external-command" &&
++           $5 == "failed" && $6 == op && $10 == reason { verified = 1 }
++           END { exit !verified }
++         '; then
++      printf 'Cannot verify failure journal for %s (%s)\n' "$operation" "$reason" >&2
++      return "$RC_JOURNAL_FAILED"
++    fi
++  fi
++  return "$rc"
++}
++
+ scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+   local root path first count=0 matches=""
+   local roots=()
+@@ -624,11 +649,17 @@
+     GATE_REASON=last-ok-stale
+     return 1
+   fi
+-  if ! "$RESTIC" cat config >/dev/null 2>&1; then
++  if bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"; then
++    :
++  else
++    [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+     GATE_REASON=restic-unreachable
+     return 1
+   fi
+-  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
++  if bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
++    :
++  else
++    [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+     GATE_REASON=restic-check-failed
+     return 1
+   fi
+@@ -652,15 +683,23 @@
+ if [ "$MODE" = drill ]; then
+   restic_env
+   drill_tag=${DR_DRILL_TAG:-predelete}
+-  drill_id=$("$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>/dev/null \
+-    | jq -r '.[0].short_id' 2>/dev/null)
++  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
++    drill_id=$(jq -r '.[0].short_id' <<<"$drill_json" 2>/dev/null)
++  else
++    drill_id=
++  fi
+   if [ -z "$drill_id" ] || [ "$drill_id" = null ]; then
+     echo "drill: 0 files"
+     exit 1
+   fi
+   drill_d=$(mktemp -d /tmp/restore-drill-XXXX) || exit 1
+-  "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>&1
++  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+   drill_rc=$?
++  if [ "$drill_rc" -ne 0 ]; then
++    rm -rf -- "$drill_d"
++    echo "drill: 0 files"
++    exit "$RC_ALERT_FAILED"
++  fi
+   drill_n=0; drill_m=0; drill_k=0; drill_v=0
+   while IFS= read -r f; do
+     [ -n "$f" ] || continue
+@@ -679,7 +718,7 @@
+   done < <(find "$drill_d" -type f 2>/dev/null)
+   rm -rf -- "$drill_d"
+   echo "drill: $drill_n files, $drill_m match, $drill_k mismatch, $drill_v verified"
+-  if [ "$drill_rc" -eq 0 ] && [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
++  if [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
+     echo "RESTORE_OK $drill_id $((drill_n + drill_v)) files"
+     exit 0
+   fi
+@@ -725,8 +764,12 @@
+     backups) tags=predelete,keep-archive ;;
+     codex-sessions|codex-tmp) tags=predelete,keep-archive,codex ;;
+   esac
+-  dump=$("$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
++  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+   rc=$?
++  if [ "$rc" -eq "$RC_JOURNAL_FAILED" ]; then
++    rm -f -- "$fix_list"
++    exit "$RC_ALERT_FAILED"
++  fi
+   if [ "$rc" -ne 0 ]; then
+     for p in "${fix_paths[@]}"; do
+       size=$(stat -c %s "$p" 2>/dev/null || echo -)
+@@ -758,7 +801,7 @@
+   local tmp now_s path size mtime sha256 snapshot_id fixed_ts sid_path line own
+   local -a rec
+   local -A snap_path=() snap_done=() snap_kept=()
+-  local p s m ms meta snap_size snap_mtime
++  local p s m ms meta snap_size snap_mtime snapshot_json listing
+   tmp=$(mktemp)
+   now_s=$(date +%s)
+   while IFS= read -r line || [ -n "$line" ]; do
+@@ -791,16 +834,33 @@
+       continue
+     fi
+     if [ -z "${snap_done[$snapshot_id]:-}" ]; then
+-      snap_done[$snapshot_id]=1
+-      [ "$class" = backups ] && snap_kept[$snapshot_id]=$("$RESTIC" snapshots --json "$snapshot_id" 2>/dev/null \
+-        | jq -r '.[0].tags // [] | index("keep-archive") != null' 2>/dev/null)
+-      while IFS=$'\t' read -r p s m; do
+-        [ -n "$p" ] || continue
+-        ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
+-        snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
+-      done < <("$RESTIC" ls --json "$snapshot_id" 2>/dev/null \
+-        | jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv')
++      snap_done[$snapshot_id]=ok
++      if [ "$class" = backups ]; then
++        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
++          snap_kept[$snapshot_id]=$(jq -r '.[0].tags // [] | index("keep-archive") != null' <<<"$snapshot_json" 2>/dev/null)
++        else
++          [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
++      if [ "${snap_done[$snapshot_id]}" = ok ]; then
++        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
++          while IFS=$'\t' read -r p s m; do
++            [ -n "$p" ] || continue
++            ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
++            snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
++          done < <(jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv' <<<"$listing")
++        else
++          [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
+     fi
++    if [ "${snap_done[$snapshot_id]}" = failed ]; then
++      journal_row "$class" deferred "$path" "$size" "$snapshot_id" - snapshot-query-failed
++      printf '%s\n' "$line" >>"$tmp"
++      continue
++    fi
+     # backups: удаление только при бессрочной копии (keep-archive), иначе перефиксация с меткой (владелец 10.10)
+     if [ "$class" = backups ] && [ "${snap_kept[$snapshot_id]:-}" != true ]; then
+       journal_row "$class" snapshot-not-kept "$path" "$size" "$snapshot_id" - -
+@@ -881,7 +941,10 @@
+   fi
+   rm -f "$tmp"
+   # срок хранения снимков predelete: 10 дней (владелец 02.10, CR-02 §6 п.4); неудача не блокирует прогон
+-  if ! "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
++  if bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
++    :
++  else
++    [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+     journal_row gate forget-skipped - 0 - - forget-locked
+   fi
+   # при занятости >=95% свежие снимки проходят правило 24 ч сразу
+@@ -1090,9 +1153,10 @@
+     fi
+     # owner 21.11: агрессивная очистка образов — только по явному флагу (по умолчанию off).
+     if [ "${DOCKER_AGGRESSIVE:-0}" = 1 ]; then
+-      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
++      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+         journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+       else
++        [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+         CLEANUP_FAILED=1
+         journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+       fi
+
+apply patch
+patch: completed
+/root/workspaces/tools/scripts/disk-rotate.sh
+diff --git a/scripts/disk-rotate.sh b/scripts/disk-rotate.sh
+index ff7a65a6abcd63ddf254a1cffc586f0a2e529c0f..c0c716d87227018e43c77018e1a4989bff59363d
+--- a/scripts/disk-rotate.sh
++++ b/scripts/disk-rotate.sh
+@@ -50,6 +50,9 @@
+ fi
+ RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+ TOOLS=${TOOLS:-/root/workspaces/tools}
++readonly COMMAND_TIMEOUT=15m
++readonly RC_TIMEOUT=124
++readonly RC_JOURNAL_FAILED=125
+ 
+ SOFT_PCT=${SOFT_PCT:-80}
+ HARD_PCT=${HARD_PCT:-90}
+@@ -375,6 +378,28 @@
+     "$(date -Iseconds)" "$RUN_ID" "$JOURNAL_MODE" "$@" >>"$DR_JOURNAL"
+ }
+ 
++bounded_command() {
++  local rc operation="${1##*/}:$2" reason
++  timeout --kill-after=5s "$COMMAND_TIMEOUT" "$@"
++  rc=$?
++  # GNU timeout reports 137 when the kill-after signal is needed.
++  [ "$rc" -ne 137 ] || rc=$RC_TIMEOUT
++  if [ "$rc" -eq 1 ] || [ "$rc" -eq "$RC_TIMEOUT" ]; then
++    reason="exit=$rc"
++    if ! journal_row external-command failed "$operation" - - - "$reason" ||
++       ! tail -n 1 -- "$DR_JOURNAL" |
++         awk -F '\t' -v run="$RUN_ID" -v op="$operation" -v reason="$reason" '
++           NF == 10 && $2 == run && $4 == "external-command" &&
++           $5 == "failed" && $6 == op && $10 == reason { verified = 1 }
++           END { exit !verified }
++         '; then
++      printf 'Cannot verify failure journal for %s (%s)\n' "$operation" "$reason" >&2
++      return "$RC_JOURNAL_FAILED"
++    fi
++  fi
++  return "$rc"
++}
++
+ scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+   local root path first count=0 matches=""
+   local roots=()
+@@ -613,7 +638,7 @@
+ 
+ gate_open() { # -> 0 если предусловие гейта выполнено; иначе печатает причину в GATE_REASON и 1
+   GATE_REASON=
+-  local last_ok now_s
++  local last_ok now_s rc
+   if [ ! -f "$DR_LAST_OK" ]; then
+     GATE_REASON=no-last-ok
+     return 1
+@@ -624,11 +649,17 @@
+     GATE_REASON=last-ok-stale
+     return 1
+   fi
+-  if ! "$RESTIC" cat config >/dev/null 2>&1; then
++  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
++  rc=$?
++  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++  if [ "$rc" -ne 0 ]; then
+     GATE_REASON=restic-unreachable
+     return 1
+   fi
+-  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
++  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
++  rc=$?
++  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++  if [ "$rc" -ne 0 ]; then
+     GATE_REASON=restic-check-failed
+     return 1
+   fi
+@@ -652,15 +683,23 @@
+ if [ "$MODE" = drill ]; then
+   restic_env
+   drill_tag=${DR_DRILL_TAG:-predelete}
+-  drill_id=$("$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>/dev/null \
+-    | jq -r '.[0].short_id' 2>/dev/null)
++  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
++    drill_id=$(jq -r '.[0].short_id' <<<"$drill_json" 2>/dev/null)
++  else
++    drill_id=
++  fi
+   if [ -z "$drill_id" ] || [ "$drill_id" = null ]; then
+     echo "drill: 0 files"
+     exit 1
+   fi
+   drill_d=$(mktemp -d /tmp/restore-drill-XXXX) || exit 1
+-  "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>&1
++  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+   drill_rc=$?
++  if [ "$drill_rc" -ne 0 ]; then
++    rm -rf -- "$drill_d"
++    echo "drill: 0 files"
++    exit "$RC_ALERT_FAILED"
++  fi
+   drill_n=0; drill_m=0; drill_k=0; drill_v=0
+   while IFS= read -r f; do
+     [ -n "$f" ] || continue
+@@ -679,7 +718,7 @@
+   done < <(find "$drill_d" -type f 2>/dev/null)
+   rm -rf -- "$drill_d"
+   echo "drill: $drill_n files, $drill_m match, $drill_k mismatch, $drill_v verified"
+-  if [ "$drill_rc" -eq 0 ] && [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
++  if [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
+     echo "RESTORE_OK $drill_id $((drill_n + drill_v)) files"
+     exit 0
+   fi
+@@ -725,8 +764,12 @@
+     backups) tags=predelete,keep-archive ;;
+     codex-sessions|codex-tmp) tags=predelete,keep-archive,codex ;;
+   esac
+-  dump=$("$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
++  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+   rc=$?
++  if [ "$rc" -eq "$RC_JOURNAL_FAILED" ]; then
++    rm -f -- "$fix_list"
++    exit "$RC_ALERT_FAILED"
++  fi
+   if [ "$rc" -ne 0 ]; then
+     for p in "${fix_paths[@]}"; do
+       size=$(stat -c %s "$p" 2>/dev/null || echo -)
+@@ -758,7 +801,7 @@
+   local tmp now_s path size mtime sha256 snapshot_id fixed_ts sid_path line own
+   local -a rec
+   local -A snap_path=() snap_done=() snap_kept=()
+-  local p s m ms meta snap_size snap_mtime
++  local p s m ms meta snap_size snap_mtime snapshot_json listing
+   tmp=$(mktemp)
+   now_s=$(date +%s)
+   while IFS= read -r line || [ -n "$line" ]; do
+@@ -791,15 +834,38 @@
+       continue
+     fi
+     if [ -z "${snap_done[$snapshot_id]:-}" ]; then
+-      snap_done[$snapshot_id]=1
+-      [ "$class" = backups ] && snap_kept[$snapshot_id]=$("$RESTIC" snapshots --json "$snapshot_id" 2>/dev/null \
+-        | jq -r '.[0].tags // [] | index("keep-archive") != null' 2>/dev/null)
+-      while IFS=$'\t' read -r p s m; do
+-        [ -n "$p" ] || continue
+-        ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
+-        snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
+-      done < <("$RESTIC" ls --json "$snapshot_id" 2>/dev/null \
+-        | jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv')
++      snap_done[$snapshot_id]=ok
++      if [ "$class" = backups ]; then
++        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
++          snap_kept[$snapshot_id]=$(jq -r '.[0].tags // [] | index("keep-archive") != null' <<<"$snapshot_json" 2>/dev/null)
++        else
++          if [ "$?" -eq "$RC_JOURNAL_FAILED" ]; then
++            rm -f -- "$tmp"
++            exit "$RC_ALERT_FAILED"
++          fi
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
++      if [ "${snap_done[$snapshot_id]}" = ok ]; then
++        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
++          while IFS=$'\t' read -r p s m; do
++            [ -n "$p" ] || continue
++            ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
++            snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
++          done < <(jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv' <<<"$listing")
++        else
++          if [ "$?" -eq "$RC_JOURNAL_FAILED" ]; then
++            rm -f -- "$tmp"
++            exit "$RC_ALERT_FAILED"
++          fi
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
++    fi
++    if [ "${snap_done[$snapshot_id]}" = failed ]; then
++      journal_row "$class" deferred "$path" "$size" "$snapshot_id" - snapshot-query-failed
++      printf '%s\n' "$line" >>"$tmp"
++      continue
+     fi
+     # backups: удаление только при бессрочной копии (keep-archive), иначе перефиксация с меткой (владелец 10.10)
+     if [ "$class" = backups ] && [ "${snap_kept[$snapshot_id]:-}" != true ]; then
+@@ -837,7 +903,7 @@
+ 
+ gate_process() { # class listfile -> 0, либо RC_GATE_CLOSED при закрытом гейте
+   local class=$1 listfile=$2
+-  local p path size rec
++  local p path size rec rc
+   local -A known=()
+   restic_env
+   GATE_REASON=
+@@ -881,7 +947,10 @@
+   fi
+   rm -f "$tmp"
+   # срок хранения снимков predelete: 10 дней (владелец 02.10, CR-02 §6 п.4); неудача не блокирует прогон
+-  if ! "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
++  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
++  rc=$?
++  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++  if [ "$rc" -ne 0 ]; then
+     journal_row gate forget-skipped - 0 - - forget-locked
+   fi
+   # при занятости >=95% свежие снимки проходят правило 24 ч сразу
+@@ -1090,9 +1159,10 @@
+     fi
+     # owner 21.11: агрессивная очистка образов — только по явному флагу (по умолчанию off).
+     if [ "${DOCKER_AGGRESSIVE:-0}" = 1 ]; then
+-      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
++      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+         journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+       else
++        [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+         CLEANUP_FAILED=1
+         journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+       fi
+
+  ✓ Read required ranges and establish authorized execution route
+  ✓ Bound calls and verify journal handling
+  → Check syntax and dry run, report diff stat without Git
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "rg -n '"'^(denied|ledger_top5|scout_cachedir|handle|maybe_alert)'"\\(' scripts/disk-rotate.sh
+sed -n '425,471p;510,556p' scripts/disk-rotate.sh
+rg -n 'bounded_command|\\"'$RESTIC|(''^|[; ])docker '"' scripts/disk-rotate.sh
+test -d /var/lib/disk-rotate && ls -ld /var/lib/disk-rotate
+command -v diffstat" in /root/workspaces/tools
+ exited 1 in 0ms:
+136:denied() { # path -> 0 если путь в запретном списке
+286:ledger_top5() { # имя=вес:дельта; разделитель ';'; дельта к последней строке live
+345:maybe_alert() { # состояние текст
+403:scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+963:handle() { # class [irr]; пути из stdin (NUL). irr — незаменимые: не удалять, копить в IRR_LIST
+    [ "$count" -lt 20000 ] || break
+  done
+  if [ -n "$matches" ]; then
+    matches=$(printf '%s' "${matches%$'\n'}" | sort)
+    matches+=$'\n'
+  fi
+  local scout_dir=${DR_SCOUT_STATE_DIR:-/root/workspaces/tools/state}
+  local scout_state_file="$scout_dir/cachedir-scout.last"
+  local scout_hash previous_hash previous_list list_file today total_mb new_paths new_count new_display
+  scout_hash=$(printf '%s' "$matches" | sha256sum | cut -d' ' -f1)
+  previous_hash=$(cat "$scout_state_file" 2>/dev/null || true)
+  list_file="${scout_state_file}.list"
+  previous_list=$(cat "$list_file" 2>/dev/null || true)
+  mkdir -p "${scout_state_file%/*}"
+  printf '%s\n' "$scout_hash" >"$scout_state_file"
+  printf '%s' "$matches" >"$list_file"
+  if [ "$scout_hash" = "$previous_hash" ]; then
+    printf 'CACHEDIR-SCOUT: unchanged\n'
+  else
+    printf 'CACHEDIR-SCOUT\n'
+  fi
+  if [ -n "$matches" ]; then
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      printf '%s\n' "$path"
+      journal_row cachedir-scout found "$path" - - - discovery-only
+    done <<<"${matches%$'\n'}"
+  fi
+  [ -n "$matches" ] || return 0
+  today=$(date +%F)
+  [ "$(cat "${scout_state_file}.date" 2>/dev/null || true)" != "$today" ] || return 0
+  printf '%s\n' "$today" >"${scout_state_file}.date"
+  total_mb=$(printf '%s' "${matches%$'\n'}" | while IFS= read -r path; do
+    [ -n "$path" ] && printf '%s\0' "$path"
+  done | xargs -0 -r du -sm 2>/dev/null | head -50 | awk '{sum += $1} END {print sum+0}')
+  new_paths=$(comm -13 <(printf '%s\n' "$previous_list" | sed '/^$/d' | sort -u) <(printf '%s' "$matches" | sed '/^$/d' | sort -u))
+  new_count=$(printf '%s\n' "$new_paths" | sed '/^$/d' | wc -l)
+  new_display=$(printf '%s\n' "$new_paths" | sed '/^$/d' | head -5)
+  send_alert "КЭШИ: $(printf '%s' "$matches" | sed '/^$/d' | wc -l) каталогов, ${total_mb} МБ; новые за сутки: ${new_count}${new_display:+$'\n'"$new_display"}" || true
+}
+
+# Верхний уровень /tmp: удаляет старые записи каждый прогон (spec dcfg-oglfz).
+# Щадит чужие процессы, известные временные каталоги и сокеты; в dry-run только печатает.
+cleanup_tmp() {
+  local root=${DR_TMP_ROOT:-/tmp}
+  local age_min=${DR_TMP_AGE_MIN:-1440}
+  local max=${DR_TMP_MAX:-500}
+      printf 'tmp candidate: %s\n' "$p"
+    done
+    return 0
+  fi
+  if [ "$root" = /tmp ]; then
+    nice -n 19 ionice -c3 "$TOOLS/bin/safe-delete" tmp "${candidates[@]}" 2>>"$DR_LOG"
+  else
+    nice -n 19 ionice -c3 rm -r -- "${candidates[@]}" 2>>"$DR_LOG"
+  fi
+  for p in "${candidates[@]}"; do
+    if [ -e "$p" ]; then
+      journal_row tmp failed "$p" - - - "removal failed"
+    else
+      journal_row tmp deleted "$p" - - - -
+      deleted=$((deleted + 1))
+    fi
+  done
+  echo "tmp: deleted $deleted" >>"$DR_LOG"
+}
+
+# Только функции (тесты подключают скрипт через source): выход до основного потока.
+if [ "${DR_SOURCE_ONLY:-}" = 1 ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+# Общий список незаменимых файлов прогона (копится во время классов, фиксируется
+# через гейт после них). Создаётся в начале каждого прогона; удаляется при выходе.
+IRR_LIST=$(mktemp /tmp/disk-rotate-irr-XXXX) || exit 1
+trap 'rm -f -- "$IRR_LIST"' EXIT
+
+# --check-declared: сверка объявленных путей; без уборки и без строки в ledger.
+if [ "$MODE" = check ]; then
+  check_declared
+  if [ "$DECLARED_MISSING" -gt 0 ]; then
+    maybe_alert declared "Уборка диска: не найдено $DECLARED_MISSING запланированных скриптов — часть автозадач не работает. Нужен атом."
+  else
+    clear_alert declared
+  fi
+  print_mechanisms
+  echo "=== $(date '+%F %T') END ===" >>"$DR_LOG"
+  exit 0
+fi
+
+# --report: только отчёт о росте; без уборки, без алерта, без ledger.
+if [ "$MODE" = report ]; then
+  echo "growth:"
+  awk -F'\t' '
+70:TOP5_NAMES=(workspaces docker backups local tmp)
+381:bounded_command() {
+652:  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
+659:  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
+686:  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
+696:  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+767:  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+839:        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
+850:        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
+890:          "$RESTIC restore $snapshot_id --repo '$RESTIC_REPOSITORY' --target /var/lib/disk-rotate/restore/$RUN_ID --include '$path'" -
+950:  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
+1162:      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+drwxr-xr-x 2 root root 4096 Dec 12 20:00 /var/lib/disk-rotate
+
+codex
+Все 9 исполняемых вызовов restic и Docker проходят через общую обёртку. Проверю тайм-аут, журнал и обработку частичного вывода на изолированных данных.
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+bash -n scripts/disk-rotate.sh || exit 1
+mkdir -p \""'$scratch/candidates" "$scratch/scout"
+touch "$scratch/candidates/a" "$scratch/candidates/b" "$scratch/candidates/c"
+env DR_TEST_ONLY=1 DR_TEST_IRREPLACEABLE_DIR="$scratch/candidates" DR_TEST_CACHEDIR_ROOT="$scratch/scout" DR_SCOUT_STATE_DIR="$scratch/scout" DR_ZONES_EXPECTED=claude DR_USAGE_PCT=50 DR_LOG="$scratch/dry.log" DR_LEDGER="$scratch/dry.ledger" DR_STATE_FILE="$scratch/fixed" DR_JOURNAL="$scratch/dry.journal" DR_JOURNAL_COPY="$scratch/dry.copy" DR_ALERT_STATE_FILE="$scratch/dry.alert" DR_LOCK_FILE="$scratch/dry.lock" DR_LOGROTATE_STATE="$scratch/logrotate" DR_ZONES_TSV="$scratch/zones" bash scripts/disk-rotate.sh --dry-run >"$scratch/dry.out" 2>"$scratch/dry.err"
+rc=$?
+printf '"'dry-run exit: %s\\n' \""'$rc"
+head -n 5 "$scratch/dry.out"
+if [ -s "$scratch/dry.err" ]; then cat "$scratch/dry.err"; exit 1; fi
+case "$rc" in 0|1|2|3|4|5) exit 0 ;; *) exit 1 ;; esac' in /root/workspaces/tools
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+DR_JOURNAL=\""'$scratch/command.journal"
+DR_LOG="$scratch/command.log"
+RUN_ID=atom-test JOURNAL_MODE=shadow
+RC_TIMEOUT=124 RC_JOURNAL_FAILED=125 COMMAND_TIMEOUT=15m
+source <(sed -n '"'/"'^journal_row() {/,/''^}/p; /''^bounded_command() {/,/''^}/p; /''^verify_and_delete() {/,/''^}/p'"' scripts/disk-rotate.sh)
+timeout() {
+  [ \""'$1:$2" = '"'--kill-after=5s:15m' ] || return 99
+  command timeout --kill-after=0.1s 0.1s \""'${@:3}"
+}
+bounded_command bash -c '"'exit 1'
+[ \""'$?" -eq 1 ] || exit 1
+bounded_command bash -c '"'sleep 10'
+[ \""'$?" -eq 124 ] || exit 1
+bounded_command bash -c '"'trap \"\" TERM; sleep 10' 2>\""'$scratch/command.err"
+[ "$?" -eq 124 ] || exit 1
+awk -F '"'\\t' 'NF==10 && "'$2=="atom-test" && $6=="bash:-c" { count[$10]++ } END { exit !(NR==3 && count["exit=1"]==1 && count["exit=124"]==2) }'"' \""'$DR_JOURNAL" || exit 1
+(DR_JOURNAL="$scratch" bounded_command bash -c '"'exit 1') 2>\""'$scratch/bad-journal.err"
+[ "$?" -eq 125 ] || exit 1
+grep -q '"'Cannot verify failure journal' \""'$scratch/bad-journal.err" || exit 1
+fixture="$scratch/verified-fixture"
+printf '"'sample\\n' >\""'$fixture"
+size=$(stat -c %s "$fixture")
+mtime=$(stat -c %Y "$fixture")
+sha=$(sha256sum <"$fixture" | cut -c1-64)
+DR_STATE_FILE="$scratch/snapshot-state"
+printf '"'%s\\t%s\\t%s\\t%s\\tsnapshot\\t%s\\n' \""'$fixture" "$size" "$mtime" "$sha" "$(date +%s)" >"$DR_STATE_FILE"
+cp -f "$DR_STATE_FILE" "$scratch/expected-state"
+DR_TEST_IRREPLACEABLE_DIR="$scratch"
+DEFERRED_COUNT=0
+GATE_MODE=shadow
+RESTIC="$scratch/restic-fixture"
+printf '"'#"'!/bin/bash'"\\nprintf \"%%s\\\\n\" %q\\nexit 1\\n' \""'$(jq -cn --arg path "$fixture" --arg mtime "$(date -Idate -d "@$mtime")" --argjson size "$size" '"'{struct_type:\"node\",type:\"file\",path:"'$path,size:$size,mtime:$mtime}'"')\" >\""'$RESTIC"
+chmod u+x "$RESTIC"
+verify_and_delete test-irreplaceable || exit 1
+cmp "$DR_STATE_FILE" "$scratch/expected-state" || exit 1
+awk -F '"'\\t' '"'$(NF)=="snapshot-query-failed" { deferred++ } $5=="would-delete" { unsafe++ } END { exit !(deferred==1 && unsafe==0) }'"' \""'$DR_JOURNAL" || exit 1
+printf '"'PASS: status 1, TERM/KILL deadline 124, unavailable journal, partial snapshot output rejected\\n'" in /root/workspaces/tools
+ succeeded in 392ms:
+PASS: status 1, TERM/KILL deadline 124, unavailable journal, partial snapshot output rejected
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+diff -U0 --label before --label after \""'$scratch/before" scripts/disk-rotate.sh >"$scratch/change.diff"
+[ "$?" -eq 1 ] || exit 1
+awk '"'/"'^'"\\+["'^+]/ || /''^'"\\+"'$/ { added++ } /''^-[''^-]/ || /''^-$/ { removed++ } END { printf "scripts/disk-rotate.sh | +%d -%d'"\\n\", added, removed; exit "'!(added && removed) }'"' \""'$scratch/change.diff"
+printf '"'Bounded executable call sites: '
+rg -c 'bounded_command (\"\\"'$RESTIC"|docker)'"' scripts/disk-rotate.sh
+printf 'Non-executable restore instruction: '
+rg -c '"'^'"\\s*\"\\"'$RESTIC restore'"' scripts/disk-rotate.sh" in /root/workspaces/tools
+ succeeded in 0ms:
+scripts/disk-rotate.sh | +91 -21
+Bounded executable call sites: 9
+Non-executable restore instruction: 1
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+sed -n '286,309p' scripts/disk-rotate.sh
+wc -l \""'$scratch/dry.out" "$scratch/dry.err"
+tail -n 2 "$scratch/dry.log"
+rg -n '"'ledger_top5|bounded_command' \""'$scratch/change.diff" | head -15' in /root/workspaces/tools
+ succeeded in 0ms:
+ledger_top5() { # имя=вес:дельта; разделитель ';'; дельта к последней строке live
+  local i n w lastw delta out="" base seg
+  base=$(awk -F'\t' '$2=="live"{last=$8} END{if (last!="") print last}' "$DR_LEDGER" 2>/dev/null)
+  for i in "${!TOP5_DIRS[@]}"; do
+    n="${TOP5_NAMES[$i]}"
+    w=$(du -sm "${TOP5_DIRS[$i]}" 2>/dev/null | awk '{print $1}'); w="${w:-0}"
+    lastw=""
+    if [ -n "$base" ]; then
+      for seg in ${base//;/ }; do
+        [[ "$seg" == "$n="* ]] && { lastw="${seg#*=}"; lastw="${lastw%%:*}"; break; }
+      done
+    fi
+    if [ -n "$lastw" ] && [[ "$lastw" =~ ^[0-9]+$ ]]; then
+      delta=$((w - lastw))
+    else
+      delta=0
+    fi
+    out+="$n=$w:${delta};"
+  done
+  echo "${out%;}"
+}
+
+# --- алерт (один на состояние до восстановления) ---
+send_alert() { # text -> 0/1
+  6 /tmp/disk-rotate-timeout.VEOKjD36/dry.out
+  0 /tmp/disk-rotate-timeout.VEOKjD36/dry.err
+  6 total
+/dev/sda1        99G   88G   11G  89% /
+/dev/sda1        99G   88G   11G  89% /
+8:+bounded_command() {
+35:+  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
+41:+  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
+48:+  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
+55:+  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+67:+  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+88:+        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
+99:+        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
+123:+  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
+129:+      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+RC_ALERT_FAILED=1 RC_TIMEOUT=124 RC_JOURNAL_FAILED=125 COMMAND_TIMEOUT=15m
+RUN_ID=atom-branches JOURNAL_MODE=shadow
+DR_LOG=\""'$scratch/branches.log" DR_JOURNAL="$scratch/branches.journal" DR_LAST_OK="$scratch/last-ok"
+date +%s >"$DR_LAST_OK"
+source <(sed -n '"'/"'^journal_row() {/,/''^}/p; /''^bounded_command() {/,/''^}/p; /''^gate_open() {/,/''^}/p; /''^cleanup_cache() {/,/''^}/p'"' scripts/disk-rotate.sh)
+mkdir -p \""'$scratch/fixture-bin"
+printf '"'#"'!/bin/bash'"\\nexit 124\\n' >\""'$scratch/fixture-bin/restic"
+printf '"'#"'!/bin/bash'"\\n[[ \""'$*" == "image prune -a -f" ]] || exit 99'"\\nexit 124\\n' >\""'$scratch/fixture-bin/docker"
+chmod u+x "$scratch/fixture-bin/restic" "$scratch/fixture-bin/docker"
+RESTIC="$scratch/fixture-bin/restic"
+PATH="$scratch/fixture-bin:$PATH"
+gate_open
+[ "$?" -eq 1 ] && [ "$GATE_REASON" = restic-unreachable ] || exit 1
+clean_dir() { return 0; }
+apt-get() { return 0; }
+journalctl() { return 0; }
+MODE=run DOCKER_AGGRESSIVE=1 CLEANUP_FAILED=0
+cleanup_cache || exit 1
+[ "$CLEANUP_FAILED" -eq 1 ] || exit 1
+awk -F '"'\\t' '"'$4=="external-command" && $6=="restic:cat" && $10=="exit=124" { restic=NR } $4=="external-command" && $6=="docker:image" && $10=="exit=124" { docker=NR } $4=="docker-images" && $5=="failed" { failed=NR } END { exit !(restic && docker && failed>docker) }'"' \""'$DR_JOURNAL" || exit 1
+printf '"'PASS: Restic gate failure mapping and Docker failure after verified timeout journal\\n'" in /root/workspaces/tools
+ succeeded in 31ms:
+PASS: Restic gate failure mapping and Docker failure after verified timeout journal
+
+ succeeded in 49619ms:
+dry-run exit: 0
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/a	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/c	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/b	0k	0d	irreplaceable
+CACHEDIR-SCOUT
+total candidates: 0K
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+cat >\""'$scratch/beads-reason" <<'"'EOF'
+R1 inspected the requested ranges and all Restic/Docker executable call sites. R2: 9 calls use the shared 15m deadline with 5s hard-stop grace; internal 124 is journaled alongside status 1 and read back. Partial failed snapshot output is ignored. Stub checks passed: TERM and KILL timeout mapping, unreadable journal handling, preserved snapshot state, Restic gate failure, and Docker failure after journal confirmation. R3: bash -n passed and isolated --dry-run returned 0 with 6 stdout lines and no stderr; first 5 captured in the execution result. R4: no-Git diff against pre-edit copy is +91/-21 in scripts/disk-rotate.sh only. No live cleanup or service restart.
+EOF
+bd close tools-s4e --reason-file \""'$scratch/beads-reason" --json | jq -r '"'.[] | [.id,.status] | @tsv'" in /root/workspaces/tools
+ succeeded in 675ms:
+tools-s4e	closed
+
+  ✓ Read required ranges and establish authorized execution route
+  ✓ Bound calls and verify journal handling
+  ✓ Check syntax and dry run, report diff stat without Git
+codex
+Код приёмки `0`. `bash -n` прошёл, изолированный `--dry-run` вернул `0`.
+
+Все 9 вызовов restic и Docker ограничены 15 минутами с 5 секундами на завершение. Проверка журнала после `1` и `124` прошла на заглушках.
+
+```text
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/a	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/c	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/b	0k	0d	irreplaceable
+CACHEDIR-SCOUT
+total candidates: 0K
+```
+
+Diff stat без Git — `scripts/disk-rotate.sh +91 −21`. `tools-s4e` закрыт. Реальная очистка и перезапуски не выполнялись.
+hook: Stop
+hook: Stop
+hook: Stop Completed
+hook: Stop Completed
+tokens used
+79,813
+Код приёмки `0`. `bash -n` прошёл, изолированный `--dry-run` вернул `0`.
+
+Все 9 вызовов restic и Docker ограничены 15 минутами с 5 секундами на завершение. Проверка журнала после `1` и `124` прошла на заглушках.
+
+```text
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/a	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/c	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/b	0k	0d	irreplaceable
+CACHEDIR-SCOUT
+total candidates: 0K
+```
+
+Diff stat без Git — `scripts/disk-rotate.sh +91 −21`. `tools-s4e` закрыт. Реальная очистка и перезапуски не выполнялись.

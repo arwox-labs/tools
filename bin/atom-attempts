@@ -9,14 +9,17 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
+import uuid
 
 
 parser = argparse.ArgumentParser(description="Track failures by operation, independently of atom names.")
 commands = parser.add_subparsers(dest="command", required=True)
-for name in ("check", "record"):
+for name in ("check", "reserve", "record"):
     command = commands.add_parser(name)
     command.add_argument("--op", required=True)
     if name == "record":
+        command.add_argument("--id", help="Complete the reservation with this ID.")
         command.add_argument("--result", choices=("fail", "ok"), required=True)
         command.add_argument("--note", required=True)
 commands.add_parser("list")
@@ -32,7 +35,7 @@ def read_record(path, operation=None):
     if operation is not None and data["operation"] != operation:
         raise ValueError(f"Operation key collision: {path}")
     for record in data["records"]:
-        if record.get("result") not in ("fail", "ok"):
+        if record.get("result") not in ("fail", "ok", "reserved", "blocked"):
             raise ValueError(f"Invalid result: {path}")
     return data
 
@@ -41,11 +44,26 @@ def failures(data):
     return sum(record["result"] == "fail" for record in data["records"])
 
 
+def lock_operation(lock):
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.05, remaining))
+            if time.monotonic() >= deadline:
+                raise TimeoutError("operation lock timed out after 5s")
+
+
 try:
     if args.command == "list":
         for path in sorted(directory.glob("*.json")):
             data = read_record(path)
-            last_result = data["records"][-1]["result"] if data["records"] else "-"
+            last_result = next((record["result"] for record in reversed(data["records"])
+                                if record["result"] in ("fail", "ok")), "-")
             print(f'{failures(data)} {last_result} {data["operation"]}')
     else:
         if not args.op or "\n" in args.op or "\r" in args.op:
@@ -54,17 +72,36 @@ try:
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{key}.json"
         with (directory / f"{key}.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_operation(lock)
             data = read_record(path, args.op) if path.exists() else {"operation": args.op, "records": []}
+            records = data["records"]
+            count = failures(data)
+            pending = any(record["result"] == "reserved" for record in records)
+            blocked = count >= 2 or pending
             if args.command == "check":
-                count = failures(data)
-                print("ATTEMPTS: BLOCKED" if count >= 2 else f"ATTEMPTS: {count}")
-                sys.exit(3 if count >= 2 else 0)
-            data["records"].append({
-                "time": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
-                "result": args.result,
-                "note": args.note,
-            })
+                print("ATTEMPTS: BLOCKED" if blocked else f"ATTEMPTS: {count}")
+                sys.exit(3 if blocked else 0)
+
+            now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+            exit_code = 0
+            if args.command == "reserve":
+                if blocked:
+                    exit_code = 3
+                    records.append({"time": now, "result": "blocked", "rc": exit_code})
+                else:
+                    reservation_id = uuid.uuid4().hex
+                    records.append({"time": now, "result": "reserved", "id": reservation_id})
+            elif args.id is not None:
+                reservation = next((record for record in records
+                                    if record.get("id") == args.id and record["result"] == "reserved"), None)
+                if reservation is None:
+                    raise ValueError("reservation ID is unknown or already completed")
+                reservation.update(result=args.result, note=args.note, completed_at=now)
+            else:
+                if pending or (args.result == "fail" and blocked):
+                    print("ATTEMPTS: BLOCKED")
+                    sys.exit(3)
+                records.append({"time": now, "result": args.result, "note": args.note})
             temporary = None
             try:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False) as target:
@@ -78,6 +115,9 @@ try:
             finally:
                 if temporary is not None:
                     os.remove(temporary)
+            if args.command == "reserve":
+                print("ATTEMPTS: BLOCKED" if exit_code else reservation_id)
+            sys.exit(exit_code)
 except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
     print(f"atom-attempts: {error}", file=sys.stderr)
     sys.exit(1)

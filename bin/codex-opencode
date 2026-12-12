@@ -35,10 +35,15 @@ if [[ ! -d $project ]]; then
     printf 'codex-opencode: project directory does not exist: %s\n' "$project" >&2
     exit 2
 fi
+seconds=${CODEX_TIMEOUT_SECONDS-900}
+if [[ ! $seconds =~ ^[1-9][0-9]{0,8}$ ]]; then
+    printf 'codex-opencode: CODEX_TIMEOUT_SECONDS must be a positive integer of at most 9 digits\n' >&2
+    exit 2
+fi
 prompt=$(<"$atom")
 
 mode=workspace-write
-args=(timeout 900 codex exec --ignore-user-config --skip-git-repo-check
+args=(codex exec --ignore-user-config --skip-git-repo-check
     -C "$project" --add-dir "$project"
     -m gpt-6-luna
     -c model_reasoning_effort="medium"
@@ -53,6 +58,12 @@ fi
 args+=(-s "$mode" "$prompt")
 
 rc=0
-"${args[@]}" || rc=$?
+timeout "$seconds" bash -c '
+    # Give Codex its own process group so a timeout can kill its children too.
+    set -m
+    trap "kill -KILL %1 2>/dev/null; exit 124" TERM
+    "$@" &
+    wait "$!"
+' bash "${args[@]}" || rc=$?
 printf 'RUNNER profile=opencode model=gpt-6-luna sandbox=%s rc=%s atom=%s\n' "$mode" "$rc" "$atom"
 exit "$rc"

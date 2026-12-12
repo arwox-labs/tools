@@ -107,7 +107,32 @@ mkdir -p "$out" || exit 2
 artifact=$out/$(printf '%02d' "$order")-$role-$(basename "${atom%.md}").md
 atom_sha=$(sha256sum "$atom" | cut -d' ' -f1)
 runner_sha=$(sha256sum "$0" | cut -d' ' -f1)
-timeout_s=$([[ "$sandbox" == "read-only" ]] && echo 900 || echo 1800)
+if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
+    timeout_s=${CODEX_ROLE_TIMEOUT-900}
+    if [[ ! "$timeout_s" =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ || "$timeout_s" != *[1-9]* ]]; then
+        echo 'codex-role: CODEX_ROLE_TIMEOUT must be a positive number of seconds' >&2
+        exit 2
+    fi
+    snapshot=$(mktemp "$out/.runner-$runner_sha.XXXXXX.sh") || exit 2
+    cp -f "$0" "$snapshot" && chmod +x "$snapshot" || { rm -f "$snapshot"; exit 2; }
+    snapshot_args=("$role" "$atom" --project "$project" --out "$out")
+    [[ -n "$repo" ]] && snapshot_args+=(--repo "$repo")
+    [[ -n "$write_passport" ]] && snapshot_args+=(--write-passport "$write_passport")
+
+    # Keep the snapshot and all its commands in timeout's process group.
+    ROADMAP_CHECK=$(dirname "$0")/roadmap-check CODEX_ROLE_SNAPSHOT=$runner_sha \
+        timeout --signal=KILL "$timeout_s" bash "$snapshot" "${snapshot_args[@]}"
+    rc=$?
+    rm -f -- "$snapshot" "$snapshot.sessions"
+    if [[ $rc -eq 137 ]]; then
+        printf 'RUNNER role=%s model=%s sandbox=%s rc=124 reason=timeout atom_sha=%s runner_sha=%s out=%s\n' \
+            "$role" "$model" "$launch_sandbox" "$atom_sha" "$runner_sha" "$artifact"
+        exit 124
+    fi
+    exit "$rc"
+fi
+snapshot=$0
+
 effective_sandbox=$sandbox
 effective_workdir=$project
 codex_sandbox_config=()
@@ -153,16 +178,8 @@ prompt+=$'\n\nНавыки и плагины не подключай: работ
 if [[ "$sandbox" == "read-only" ]]; then
     prompt+=$'\n\nФайлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.'
 fi
-if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
-    snapshot=$(mktemp "$out/.runner-$runner_sha.XXXXXX.sh") || exit 2
-    cp -f "$0" "$snapshot" && chmod +x "$snapshot" || { rm -f "$snapshot"; exit 2; }
-    snapshot_args=("$role" "$atom" --project "$project" --out "$out")
-    [[ -n "$repo" ]] && snapshot_args+=(--repo "$repo")
-    [[ -n "$write_passport" ]] && snapshot_args+=(--write-passport "$write_passport")
-    ROADMAP_CHECK=$(dirname "$0")/roadmap-check CODEX_ROLE_SNAPSHOT=$runner_sha bash "$snapshot" "${snapshot_args[@]}"
-    exit $?
-fi
-snapshot=$0
+prompt+=$'\n\nPut PASS on its own line in the final report only if all acceptance checks passed. Report FAIL otherwise.'
+
 release_codex_role_scope() {
     flock -x 9 || return 2
     rm -f -- "$lock_file" "$lock_files"
@@ -283,19 +300,22 @@ session_snapshot_ok=0
 if list_codex_sessions >"$session_snapshot"; then
     session_snapshot_ok=1
 fi
-setsid timeout "$timeout_s" codex exec -m "$model" \
+codex exec -m "$model" \
     -c model_reasoning_effort="$effort" \
     -c 'approval_policy="never"' \
     "${codex_sandbox_config[@]}" \
     -s "$launch_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
     </dev/null >"$artifact" 2>"$artifact.err" &
-pgid=$!
+codex_pid=$!
 hb_start=$SECONDS
+next_heartbeat=$((hb_start + 15))
 session_id=${OPENCODE_SESSION_ID:-}
 todo_file=/tmp/opencode/todo/${session_id//[^A-Za-z0-9_-]/_}.json
-while kill -0 "$pgid" 2>/dev/null; do
-    sleep 15
-    kill -0 "$pgid" 2>/dev/null || break
+while kill -0 "$codex_pid" 2>/dev/null; do
+    sleep 0.2
+    (( SECONDS >= next_heartbeat )) || continue
+    kill -0 "$codex_pid" 2>/dev/null || break
+    next_heartbeat=$((SECONDS + 15))
     active_todo=
     if [[ -n "$session_id" && -f "$todo_file" ]]; then
         active_todo=$(python3 - "$todo_file" 2>/dev/null <<'PY'
@@ -318,7 +338,7 @@ PY
     printf 'RUNNING role=%s model=%s todo=%s elapsed=%ss out=%s\n' \
         "$role" "$model" "${active_todo:-не определён}" "$((SECONDS - hb_start))" "$artifact" >&2
 done
-wait $pgid; rc=$?
+wait "$codex_pid"; rc=$?
 transcript=none
 if [[ $session_snapshot_ok -eq 0 ]] ||
     ! session_jsonl=$(list_codex_sessions | LC_ALL=C comm -13 "$session_snapshot" -) ||
@@ -334,12 +354,6 @@ elif [[ -n "$session_jsonl" ]]; then
     fi
 fi
 after=$( { git -C "$project" status --porcelain -uall 2>/dev/null; git -C "$project" diff 2>/dev/null; find "$project" -type f -not -path '*/.git/*' -not -path '*/.agent-work/*' -not -path '*/.beads/*' -not -path '*/node_modules/*' -not -path '*/state/*' -not -path '*/logs/*' -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | cut -d' ' -f1)
-if [[ $rc -eq 124 ]]; then
-    kill -TERM -$pgid 2>/dev/null || true
-    sleep 5
-    kill -KILL -$pgid 2>/dev/null || true
-fi
-rm -f "$snapshot" "$session_snapshot"
 # 28.11 ba-sanatory: `-o/--output-last-message` убран — он падает с
 # `Error: Failed to write last message file ... output path was replaced` и теряет готовый ответ.
 # Guard пустого ответа — проверка непустого "$artifact" ниже.
@@ -385,6 +399,11 @@ if [[ $from_stderr -eq 1 ]]; then
 fi
 if grep -qiE '^[[:space:]]*(PASSPORT|VERDICT|RESULT|OUTCOME)[[:space:]]*:[[:space:]]*FAIL|^[[:space:]]*FAIL[[:space:]]*$' "$artifact"; then
     printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s verdict=fail tree=%s transcript=%s\n' \
+        "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
+    exit 1
+fi
+if ! grep -qiE '^[[:space:]]*((PASSPORT|VERDICT|RESULT|OUTCOME)[[:space:]]*:[[:space:]]*)?PASS[[:space:]]*$' "$artifact"; then
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s verdict=missing-pass tree=%s transcript=%s\n' \
         "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
     exit 1
 fi

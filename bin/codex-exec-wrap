@@ -19,9 +19,29 @@ if [[ ${1:-} != -- ]]; then
 fi
 shift
 
+if [[ ${1:-} != exec || $# -lt 2 ]]; then
+    usage
+    exit 2
+fi
+
 if ! "$(dirname "$0")/roadmap-check" "$atom" >/dev/null 2>&1; then
     printf 'CODEX-EXEC-WRAP: no roadmap %s\n' "$atom" >&2
     exit 2
 fi
 
-exec codex "$@"
+seconds=${CODEX_TIMEOUT_SECONDS-900}
+if [[ ! $seconds =~ ^[1-9][0-9]{0,8}$ ]]; then
+    printf 'CODEX-EXEC-WRAP: CODEX_TIMEOUT_SECONDS must be a positive integer of at most 9 digits\n' >&2
+    exit 2
+fi
+
+rc=0
+timeout "$seconds" bash -c '
+    # Give Codex its own process group so a timeout can kill its children too.
+    set -m
+    trap "kill -KILL %1 2>/dev/null; exit 124" TERM
+    "$@" &
+    wait "$!"
+' bash codex "$@" || rc=$?
+printf 'RUNNER profile=exec-wrap rc=%s atom=%s\n' "$rc" "$atom"
+exit "$rc"

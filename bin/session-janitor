@@ -13,9 +13,18 @@ IDLE_MIN=${IDLE_MIN:-15}
 MAX_AGE_MIN=${MAX_AGE_MIN:-90}
 LOOP_MIN=${LOOP_MIN:-10}
 LOG=${LOG:-/root/workspaces/tools/logs/session-janitor.log}
-mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+if [ "$DRY" = 0 ]; then
+  mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+fi
 
-log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+log() {
+  local message="[$(date '+%F %T')] $*"
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' "$message"
+  else
+    printf '%s\n' "$message" | tee -a "$LOG"
+  fi
+}
 
 has_receipt() {
   local repo
@@ -42,21 +51,66 @@ except (OSError, ValueError, TypeError, KeyError):
 sys.exit(0 if verified else 1)
 PY
 }
-sessions=$(opencode api GET /api/session 2>/dev/null) || { log "api unavailable; skip"; exit 0; }
+api() {
+  local status
+  if timeout 30s opencode api "$@" 2>/dev/null; then
+    return 0
+  else
+    status=$?
+    log "api $1 failed (exit $status)" >&2
+    [ "$status" = 124 ] && return 124
+    return 1
+  fi
+}
+
+read_sessions() {
+  local response
+  response=$(api GET /api/session) || return "$?"
+  jq -ers --arg id "${1-}" --argjson now "$now" \
+    --argjson idle_limit "$(( IDLE_MIN * 60 ))" --argjson age_limit "$(( MAX_AGE_MIN * 60 ))" '
+      if length != 1 or (.[0].data | type) != "array" then
+        error("expected a session list")
+      else .[0].data end
+      | map(select((.id // "") | test("^ses_[a-zA-Z0-9_-]+$"))
+            | select((.parentID // "" | length > 0) and ($id == "" or .id == $id)))
+      | if length != (unique_by(.id) | length) then error("duplicate session ID") else . end
+      | map(
+          (.time.created // .time.updated // 0 | . / 1000 | floor) as $created
+          | (.time.idle // .time.updated // 0 | . / 1000 | floor) as $idle
+          | select($now - $idle > $idle_limit or $now - $created > $age_limit)
+          | [.id, .parentID, $created, $idle,
+             ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0),
+             (.directory // .location.directory // "")]
+          | @tsv)
+      | join("\n")
+    ' <<< "$response" || return 1
+}
+
+remove_session() {
+  local response
+  response=$(api DELETE "/api/session/$1") || return "$?"
+  case "$response" in ''|undefined) return 2 ;; esac
+  case "$(jq -ers '
+    if length != 1 then error("expected a single result") else .[0] end
+    | if type == "object" and has("data") then .data else . end
+    | if . == true then "removed" elif . == null then "unknown" else "failed" end
+  ' <<< "$response")" in
+    removed) return 0 ;;
+    unknown) return 2 ;;
+    *) return 1 ;;
+  esac
+}
 
 removed=0
 killed=0
 skipped=0 would_remove=0
 now=$(date +%s)
+sessions=$(read_sessions) || exit "$?"
 
 while IFS=$'\t' read -r id parent created idle activity directory; do
   [ -n "${id:-}" ] && [ -n "${parent:-}" ] || continue
-  [[ $id == ses_* ]] || continue
-  case "${idle:-}" in ''|*[!0-9]*) continue ;; esac
-  case "${created:-}" in ''|*[!0-9]*) created=$idle ;; esac
   age=$(( now - idle ))
   total=$(( now - created ))
-  if [ "$age" -le $(( IDLE_MIN * 60 )) ] && [ "$total" -le $(( MAX_AGE_MIN * 60 )) ]; then continue; fi
   if ! has_receipt "$directory" "$id" "$created" "$activity"; then
     log "skip no-receipt $id"
     skipped=$((skipped + 1))
@@ -66,22 +120,46 @@ while IFS=$'\t' read -r id parent created idle activity directory; do
     log "would-remove $id parent=$parent idle=${age}s age=${total}s"
     would_remove=$((would_remove + 1))
   else
-    if opencode api DELETE "/api/session/$id" >/dev/null 2>&1; then
-      log "removed $id parent=$parent idle=${age}s age=${total}s"
-      removed=$((removed + 1))
-    else
-      log "remove-failed $id parent=$parent idle=${age}s age=${total}s"
+    status=0
+    remove_session "$id" || status=$?
+    if [ "$status" = 2 ]; then
+      fresh=$(read_sessions "$id") || exit "$?"
+      if [ -z "$fresh" ]; then
+        log "skip absent-or-ineligible $id after unknown DELETE result"
+        continue
+      fi
+      IFS=$'\t' read -r id parent created idle activity directory <<< "$fresh"
+      if ! has_receipt "$directory" "$id" "$created" "$activity"; then
+        log "skip no-receipt $id"
+        skipped=$((skipped + 1))
+        continue
+      fi
+      status=0
+      remove_session "$id" || status=$?
     fi
+    if [ "$status" != 0 ]; then
+      log "remove-failed $id"
+      [ "$status" = 124 ] && exit 124
+      exit 1
+    fi
+    log "removed $id parent=$parent idle=$(( now - idle ))s age=$(( now - created ))s"
+    removed=$((removed + 1))
   fi
-done < <(printf '%s' "$sessions" | jq -r '.data[]? | select(.parentID // "" | length > 0) | [.id, .parentID, ((.time.created // .time.updated // 0) / 1000 | floor), ((.time.idle // .time.updated // 0) / 1000 | floor), ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0), (.directory // .location.directory // "")] | @tsv' 2>/dev/null)
+done <<< "$sessions"
 
-for p in $(pgrep -f 'seq 1 [0-9]' 2>/dev/null); do
+loops=$(pgrep -f 'seq 1 [0-9]' 2>/dev/null) || [ "$?" = 1 ] || exit 1
+for p in $loops; do
   et=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
   [ -n "$et" ] && [ "$et" -gt $(( LOOP_MIN * 60 )) ] || continue
   if [ "$DRY" = 1 ]; then
     log "would-kill $p loop age=${et}s"
   else
-    kill "$p" 2>/dev/null && { log "killed $p loop age=${et}s"; killed=$((killed + 1)); }
+    if ! kill "$p" 2>/dev/null; then
+      log "kill-failed $p"
+      exit 1
+    fi
+    log "killed $p loop age=${et}s"
+    killed=$((killed + 1))
   fi
 done
 

@@ -50,6 +50,9 @@ else
 fi
 RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
 TOOLS=${TOOLS:-/root/workspaces/tools}
+readonly COMMAND_TIMEOUT=15m
+readonly RC_TIMEOUT=124
+readonly RC_JOURNAL_FAILED=125
 
 SOFT_PCT=${SOFT_PCT:-80}
 HARD_PCT=${HARD_PCT:-90}
@@ -375,6 +378,28 @@ journal_row() { # class action path size snapshot restore reason -> 10-коло�
     "$(date -Iseconds)" "$RUN_ID" "$JOURNAL_MODE" "$@" >>"$DR_JOURNAL"
 }
 
+bounded_command() {
+  local rc operation="${1##*/}:$2" reason
+  timeout --kill-after=5s "$COMMAND_TIMEOUT" "$@"
+  rc=$?
+  # GNU timeout reports 137 when the kill-after signal is needed.
+  [ "$rc" -ne 137 ] || rc=$RC_TIMEOUT
+  if [ "$rc" -eq 1 ] || [ "$rc" -eq "$RC_TIMEOUT" ]; then
+    reason="exit=$rc"
+    if ! journal_row external-command failed "$operation" - - - "$reason" ||
+       ! tail -n 1 -- "$DR_JOURNAL" |
+         awk -F '\t' -v run="$RUN_ID" -v op="$operation" -v reason="$reason" '
+           NF == 10 && $2 == run && $4 == "external-command" &&
+           $5 == "failed" && $6 == op && $10 == reason { verified = 1 }
+           END { exit !verified }
+         '; then
+      printf 'Cannot verify failure journal for %s (%s)\n' "$operation" "$reason" >&2
+      return "$RC_JOURNAL_FAILED"
+    fi
+  fi
+  return "$rc"
+}
+
 scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
   local root path first count=0 matches=""
   local roots=()
@@ -613,7 +638,7 @@ restic_env() { # задать RESTIC_REPOSITORY/RESTIC_PASSWORD_FILE из DR_RES
 
 gate_open() { # -> 0 если предусловие гейта выполнено; иначе печатает причину в GATE_REASON и 1
   GATE_REASON=
-  local last_ok now_s
+  local last_ok now_s rc
   if [ ! -f "$DR_LAST_OK" ]; then
     GATE_REASON=no-last-ok
     return 1
@@ -624,11 +649,17 @@ gate_open() { # -> 0 если предусловие гейта выполнен
     GATE_REASON=last-ok-stale
     return 1
   fi
-  if ! "$RESTIC" cat config >/dev/null 2>&1; then
+  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
+  rc=$?
+  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+  if [ "$rc" -ne 0 ]; then
     GATE_REASON=restic-unreachable
     return 1
   fi
-  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
+  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
+  rc=$?
+  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+  if [ "$rc" -ne 0 ]; then
     GATE_REASON=restic-check-failed
     return 1
   fi
@@ -652,15 +683,23 @@ irrep_candidates() { # -> незаменимые кандидаты (не в sta
 if [ "$MODE" = drill ]; then
   restic_env
   drill_tag=${DR_DRILL_TAG:-predelete}
-  drill_id=$("$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>/dev/null \
-    | jq -r '.[0].short_id' 2>/dev/null)
+  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
+    drill_id=$(jq -r '.[0].short_id' <<<"$drill_json" 2>/dev/null)
+  else
+    drill_id=
+  fi
   if [ -z "$drill_id" ] || [ "$drill_id" = null ]; then
     echo "drill: 0 files"
     exit 1
   fi
   drill_d=$(mktemp -d /tmp/restore-drill-XXXX) || exit 1
-  "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>&1
+  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
   drill_rc=$?
+  if [ "$drill_rc" -ne 0 ]; then
+    rm -rf -- "$drill_d"
+    echo "drill: 0 files"
+    exit "$RC_ALERT_FAILED"
+  fi
   drill_n=0; drill_m=0; drill_k=0; drill_v=0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -679,7 +718,7 @@ if [ "$MODE" = drill ]; then
   done < <(find "$drill_d" -type f 2>/dev/null)
   rm -rf -- "$drill_d"
   echo "drill: $drill_n files, $drill_m match, $drill_k mismatch, $drill_v verified"
-  if [ "$drill_rc" -eq 0 ] && [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
+  if [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
     echo "RESTORE_OK $drill_id $((drill_n + drill_v)) files"
     exit 0
   fi
@@ -725,8 +764,12 @@ fix_candidates() { # class listfile -> 0/1; фиксирует незамени�
     backups) tags=predelete,keep-archive ;;
     codex-sessions|codex-tmp) tags=predelete,keep-archive,codex ;;
   esac
-  dump=$("$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
   rc=$?
+  if [ "$rc" -eq "$RC_JOURNAL_FAILED" ]; then
+    rm -f -- "$fix_list"
+    exit "$RC_ALERT_FAILED"
+  fi
   if [ "$rc" -ne 0 ]; then
     for p in "${fix_paths[@]}"; do
       size=$(stat -c %s "$p" 2>/dev/null || echo -)
@@ -758,7 +801,7 @@ verify_and_delete() { # class -> удаление по гейту: провер�
   local tmp now_s path size mtime sha256 snapshot_id fixed_ts sid_path line own
   local -a rec
   local -A snap_path=() snap_done=() snap_kept=()
-  local p s m ms meta snap_size snap_mtime
+  local p s m ms meta snap_size snap_mtime snapshot_json listing
   tmp=$(mktemp)
   now_s=$(date +%s)
   while IFS= read -r line || [ -n "$line" ]; do
@@ -791,15 +834,38 @@ verify_and_delete() { # class -> удаление по гейту: провер�
       continue
     fi
     if [ -z "${snap_done[$snapshot_id]:-}" ]; then
-      snap_done[$snapshot_id]=1
-      [ "$class" = backups ] && snap_kept[$snapshot_id]=$("$RESTIC" snapshots --json "$snapshot_id" 2>/dev/null \
-        | jq -r '.[0].tags // [] | index("keep-archive") != null' 2>/dev/null)
-      while IFS=$'\t' read -r p s m; do
-        [ -n "$p" ] || continue
-        ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
-        snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
-      done < <("$RESTIC" ls --json "$snapshot_id" 2>/dev/null \
-        | jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv')
+      snap_done[$snapshot_id]=ok
+      if [ "$class" = backups ]; then
+        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
+          snap_kept[$snapshot_id]=$(jq -r '.[0].tags // [] | index("keep-archive") != null' <<<"$snapshot_json" 2>/dev/null)
+        else
+          if [ "$?" -eq "$RC_JOURNAL_FAILED" ]; then
+            rm -f -- "$tmp"
+            exit "$RC_ALERT_FAILED"
+          fi
+          snap_done[$snapshot_id]=failed
+        fi
+      fi
+      if [ "${snap_done[$snapshot_id]}" = ok ]; then
+        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
+          while IFS=$'\t' read -r p s m; do
+            [ -n "$p" ] || continue
+            ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
+            snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
+          done < <(jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv' <<<"$listing")
+        else
+          if [ "$?" -eq "$RC_JOURNAL_FAILED" ]; then
+            rm -f -- "$tmp"
+            exit "$RC_ALERT_FAILED"
+          fi
+          snap_done[$snapshot_id]=failed
+        fi
+      fi
+    fi
+    if [ "${snap_done[$snapshot_id]}" = failed ]; then
+      journal_row "$class" deferred "$path" "$size" "$snapshot_id" - snapshot-query-failed
+      printf '%s\n' "$line" >>"$tmp"
+      continue
     fi
     # backups: удаление только при бессрочной копии (keep-archive), иначе перефиксация с меткой (владелец 10.10)
     if [ "$class" = backups ] && [ "${snap_kept[$snapshot_id]:-}" != true ]; then
@@ -837,7 +903,7 @@ verify_and_delete() { # class -> удаление по гейту: провер�
 
 gate_process() { # class listfile -> 0, либо RC_GATE_CLOSED при закрытом гейте
   local class=$1 listfile=$2
-  local p path size rec
+  local p path size rec rc
   local -A known=()
   restic_env
   GATE_REASON=
@@ -881,7 +947,10 @@ gate_process() { # class listfile -> 0, либо RC_GATE_CLOSED при закр�
   fi
   rm -f "$tmp"
   # срок хранения снимков predelete: 10 дней (владелец 02.10, CR-02 §6 п.4); неудача не блокирует прогон
-  if ! "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
+  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
+  rc=$?
+  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+  if [ "$rc" -ne 0 ]; then
     journal_row gate forget-skipped - 0 - - forget-locked
   fi
   # при занятости >=95% свежие снимки проходят правило 24 ч сразу
@@ -1090,9 +1159,10 @@ cleanup_cache() { # только доказанные заменимые кэш�
     fi
     # owner 21.11: агрессивная очистка образов — только по явному флагу (по умолчанию off).
     if [ "${DOCKER_AGGRESSIVE:-0}" = 1 ]; then
-      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
+      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
         journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
       else
+        [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
         CLEANUP_FAILED=1
         journal_row docker-images failed - - replaceable - "docker image prune -a failed"
       fi
