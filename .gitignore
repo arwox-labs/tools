@@ -70,3 +70,4 @@ docs/codex-audit/*/out-*/
 /bin/mcpfs
 /bin/mcpfs-fusefs
 /bin/mcpfs-virtiofs
+docs/codex-audit/**/*.out

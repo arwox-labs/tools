@@ -1,0 +1,85 @@
+warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.
+Reading additional input from stdin...
+OpenAI Codex v0.177.3
+--------
+workdir: /root/workspaces/projects
+model: gpt-6.2-sol
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR, /tmp] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a26b97-f108-71e0-9baa-711ad69ac338
+--------
+user
+# Atom: run-migration-archive-script (builder)
+
+Owner decision 2026-12-12 (recorded): this atom archives `/root/workspaces/projects/.tmp/repo-migration-backups` into the encrypted restic repository, verifies SHA-256, then removes the source. Same route already executed successfully for `hh-clean` (snapshot bbe61ea8, compare=MATCH).
+
+Allowed paths, explicitly:
+- `/root/workspaces/projects/.tmp/repo-migration-backups` (source)
+- `/tmp/repo-migration-backups-del` (staging, same filesystem)
+- `/root/workspaces/projects/.agent-work/disk-20261212/repo-migration-backups-20261212.tar.zst` (archive)
+
+## Roadmap
+- [ ] R1: run `/tmp/opencode/archive-migration.sh` verbatim with `bash`. Do not modify it.
+- [ ] R2: print the full output.
+- [ ] R3: print the exit code.
+
+## Allowed files
+The three paths above; execution of the script only.
+
+## Contract
+Exit 0 when the output contains `MIGRATION-BACKUPS snapshot=… sha=… freed_bytes=…`; 1 otherwise with the failing STEP line quoted.
+
+## Checks
+1. `STEP5 compare=MATCH`.
+2. `STEP7 both_absent=yes`.
+3. Failing line quoted if any.
+
+## Prohibitions
+No edits to the script, no extra scans, no other paths, no git.
+
+## Fail condition
+Removal before a matching hash, or a path outside the three listed.
+codex
+Запущу скрипт без изменений и сверю его вывод с 3 контрольными строками.
+exec
+/bin/bash -lc 'bash /tmp/opencode/archive-migration.sh' in /root/workspaces/projects
+codex
+`STEP1` зафиксировал размер источника — 364 613 632 байта. Скрипт ещё выполняется, следующих строк пока нет.
+ exited 1 in 66406ms:
+STEP1 before_avail=10802511872 src_bytes=364613632
+/root/workspaces/projects/.agent-work/disk-20261212/repo-migration-backups-20261212.tar.zst: 357580800 bytes 
+STEP2 arc_bytes=288074821 entries=3299 sha=35267d36a513f7714e6399bf7544659886fba6f9018cf8c6aa0ba117760aefe0
+STEP4 snapshot=
+STEP5 sha_remote=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+STEP5 compare=MISMATCH
+
+codex
+Код выхода — `1`. Строка сбоя — `STEP5 compare=MISMATCH`. `STEP4` вернул пустой идентификатор снимка. Строки `STEP7 both_absent=yes` и `MIGRATION-BACKUPS snapshot=… sha=… freed_bytes=…` отсутствуют. Удаление источника по выводу не подтверждено.
+
+Полный вывод скрипта:
+
+```text
+STEP1 before_avail=10802511872 src_bytes=364613632
+/root/workspaces/projects/.agent-work/disk-20261212/repo-migration-backups-20261212.tar.zst: 357580800 bytes 
+STEP2 arc_bytes=288074821 entries=3299 sha=35267d36a513f7714e6399bf7544659886fba6f9018cf8c6aa0ba117760aefe0
+STEP4 snapshot=
+STEP5 sha_remote=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+STEP5 compare=MISMATCH
+```
+tokens used
+20,471
+Код выхода — `1`. Строка сбоя — `STEP5 compare=MISMATCH`. `STEP4` вернул пустой идентификатор снимка. Строки `STEP7 both_absent=yes` и `MIGRATION-BACKUPS snapshot=… sha=… freed_bytes=…` отсутствуют. Удаление источника по выводу не подтверждено.
+
+Полный вывод скрипта:
+
+```text
+STEP1 before_avail=10802511872 src_bytes=364613632
+/root/workspaces/projects/.agent-work/disk-20261212/repo-migration-backups-20261212.tar.zst: 357580800 bytes 
+STEP2 arc_bytes=288074821 entries=3299 sha=35267d36a513f7714e6399bf7544659886fba6f9018cf8c6aa0ba117760aefe0
+STEP4 snapshot=
+STEP5 sha_remote=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+STEP5 compare=MISMATCH
+```
