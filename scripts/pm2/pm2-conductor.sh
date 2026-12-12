@@ -7,7 +7,7 @@ set -o pipefail
 # Configuration
 CONDUCTOR_HOME="/root/workspaces/tools/acc1-scripts"
 CONFIG_FILE="$CONDUCTOR_HOME/config/error-patterns.json"
-LOG_FILE="$CONDUCTOR_HOME/logs/conductor.log"
+LOG_FILE="/var/log/pm2-conductor/conductor.log"
 DATA_FILE="$CONDUCTOR_HOME/data/conductor-state.json"
 REDIS_DB="${CONDUCTOR_REDIS_DB:-3}"
 POLL_INTERVAL="${CONDUCTOR_POLL_INTERVAL:-30}"
