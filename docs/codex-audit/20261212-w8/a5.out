@@ -1083,3 +1083,126 @@ exit "$rc"
  succeeded in 625ms:
 direct-timeout: exit 0
 
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "sed -n '1,100p' bin/roadmap-check; sed -n '1,72p' bin/codex-exec-wrap-test; rg -n '"'^work_engine'"' .compound-engineering/config.local.yaml .compound-engineering/config.yaml" in /root/workspaces/tools
+exec
+/bin/bash -lc "repowise distill --source hook-codex rg -n 'codex-exec-wrap' --glob '"'!*.jsonl'"' --glob '"'!*.log'"' --max-count 2 bin config docs opencode-plugins" in /root/workspaces/tools
+ exited 2 in 171ms:
+#!/usr/bin/env bash
+set -u
+
+check_file() {
+    local file=$1
+    [[ -n "$file" && -r "$file" ]] || { printf 'ROADMAP: error\n'; return 2; }
+    awk '
+        /^##[[:space:]]+(Roadmap|Дорожная карта)[[:space:]]*$/ || /^\*\*(Roadmap|Дорожная карта):\*\*[[:space:]]*$/ { found=1; active=1; next }
+        active && /^##[[:space:]]/ { active=0 }
+        active && /^[[:space:]]*-[[:space:]]+\[[ x]\]/ { count++ }
+        END {
+            if (!found) { print "ROADMAP: missing"; exit 1 }
+            if (count < 2) { print "ROADMAP: short"; exit 1 }
+            print "ROADMAP: ok"
+        }
+    ' "$file"
+}
+
+if [[ ${1:-} == --selftest ]]; then
+    tmp=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$tmp"' EXIT
+    printf '## Roadmap\n- [ ] one\n- [x] two\n' >"$tmp/ok"
+    printf '## Plan\n- [ ] one\n' >"$tmp/missing"
+    printf '**Roadmap:**\n- [ ] one\n' >"$tmp/short"
+    passed=0
+    failed=0
+    check_file "$tmp/ok" >/dev/null; rc=$?; [[ $rc -eq 0 ]] && ((passed+=1)) || ((failed+=1))
+    check_file "$tmp/missing" >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]] && ((passed+=1)) || ((failed+=1))
+    check_file "$tmp/short" >/dev/null 2>&1; rc=$?; [[ $rc -eq 1 ]] && ((passed+=1)) || ((failed+=1))
+    check_file '' >/dev/null 2>&1; rc=$?; [[ $rc -eq 2 ]] && ((passed+=1)) || ((failed+=1))
+    printf 'roadmap-check selftest: %d passed, %d failed\n' "$passed" "$failed"
+    (( failed == 0 ))
+    exit $?
+fi
+
+[[ $# -eq 1 ]] || { printf 'ROADMAP: error\n'; exit 2; }
+check_file "$1"
+#!/usr/bin/env bash
+set -u
+
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$tmp"' EXIT
+
+passed=0
+failed=0
+
+fail() {
+    printf 'not ok - %s\n' "$1"
+    ((failed+=1))
+}
+
+ok() {
+    printf 'ok - %s\n' "$1"
+    ((passed+=1))
+}
+
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/codex" <<'STUB'
+#!/usr/bin/env bash
+printf 'STUB'
+printf ' <%s>' "$@"
+printf '\n'
+STUB
+chmod +x "$tmp/bin/codex"
+
+printf '## Summary\n- [ ] no roadmap\n' >"$tmp/no-roadmap.md"
+printf '## Roadmap\n- [ ] first\n- [x] second\n' >"$tmp/roadmap.md"
+
+output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" "$tmp/no-roadmap.md" -- exec echo blocked 2>&1)
+rc=$?
+if [[ $rc -eq 2 && "$output" == *'CODEX-EXEC-WRAP: no roadmap'* && "$output" != *STUB* ]]; then
+    ok 'missing roadmap rejected with rc=2'
+else
+    fail 'missing roadmap rejected with rc=2'
+fi
+
+output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" "$tmp/roadmap.md" -- exec --model test-model 'hello world' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && "$output" == *'STUB <exec> <--model> <test-model> <hello world>'* ]]; then
+    ok 'roadmap permits transparent codex argument forwarding'
+else
+    fail 'roadmap permits transparent codex argument forwarding'
+fi
+
+output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" 2>&1)
+rc=$?
+if [[ $rc -eq 2 && "$output" == *usage:* ]]; then
+    ok 'no arguments prints usage with rc=2'
+else
+    fail 'no arguments prints usage with rc=2'
+fi
+
+printf 'codex-exec-wrap-test: %d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))
+rg: .compound-engineering/config.yaml: No such file or directory (os error 2)
+
+ succeeded in 530ms:
+bin/codex-exec-wrap:5:    printf 'usage: codex-exec-wrap <atom-file> -- <arguments for codex exec>\n' >&2
+bin/codex-exec-wrap-test:33:output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" "$tmp/no-roadmap.md" -- exec echo blocked 2>&1)
+bin/codex-exec-wrap-test:41:output=$(PATH="$tmp/bin:$PATH" "$here/codex-exec-wrap" "$tmp/roadmap.md" -- exec --model test-model 'hello world' 2>&1)
+docs/codex-audit/20261212-w8/04-spec-gaps.md:21:| Прямой `codex exec` · `bin/codex-exec-wrap:8–27`, `bin/codex-opencode:30–58`, `opencode-plugins/exec-contour-gate/index.js:1–23` | Напрямую 0 или произвольный rc CLI. Обёртка добавляет 2 за вход, профиль с timeout допускает 124. Проверка фонового запуска не ограничивает передний план | У голого exec нет гарантии срока, записи или PASS. Не допускать его к выдаче без внешнего контроля. В контролируемом вызове повтор только после сверки исходного сбоя. | `direct` — неподконтрольный вызов отклонён до старта, зависшая заглушка под контролем даёт 124 и 0 живых потомков. |
+docs/codex-audit/20261212-w8/04-spec-gaps.md:50:| 5 | И · сроки прямых входов и запись исхода | `bin/codex-exec-wrap`, `bin/codex-opencode`, `tests/launch-contract.py` | `A direct-timeout` (часть direct с зависанием) | нет | Закрыть прямой маршрут до проверки. |
+docs/codex-audit/20261212-w8/a5.out:17:- [ ] R1: read bin/codex-exec-wrap:8-27 and bin/codex-opencode:30-58.
+docs/codex-audit/20261212-w8/a5.out:19:- [ ] R3: `bash -n bin/codex-exec-wrap && bash -n bin/codex-opencode`; `python3 tests/launch-contract.py direct-timeout` → 0 or print the observed code.
+docs/codex-audit/20261209/pi-ext/a14/07-builder-pi-ext-a14.md:815:bin/codex-exec-wrap-test
+docs/codex-audit/20261208/07-builder-codex-exec-wrap.md:3:Добавлены только [codex-exec-wrap](/root/workspaces/tools/bin/codex-exec-wrap) и [codex-exec-wrap-test](/root/workspaces/tools/bin/codex-exec-wrap-test). Обёртка проверяет атом через `roadmap-check`, отказывает с кодом `2` без дорожной карты и прозрачно передаёт аргументы в `codex` при успешной проверке.
+docs/codex-audit/20261208/07-builder-codex-exec-wrap.md:13:1. `codex-exec-wrap-test: 3 passed, 0 failed`
+
+
