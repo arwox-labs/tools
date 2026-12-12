@@ -131,7 +131,8 @@ else
     )
 fi
 
-prompt=$(cat "$atom")
+card=$(cat "$atom")
+prompt=$card
 if [[ "$sandbox" == "read-only" ]]; then
     prompt=$'SANDBOX: read-only. You cannot write files. Print the entire report to stdout; it is captured as the artifact. Do not attempt to create files.\n'"$prompt"
     bd_open_snapshot=$out/bd-open.json
@@ -162,7 +163,75 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     exit $?
 fi
 snapshot=$0
-if [[ "$sandbox" == "workspace-write" ]]; then
+release_codex_role_scope() {
+    flock -x 9 || return 2
+    rm -f -- "$lock_file" "$lock_files"
+}
+
+acquire_codex_role_scope() {
+    local other_lock other_pid overlap lock_pid remaining
+    while :; do
+        # Serialize the overlap check and registration across all scopes.
+        flock -x 9 || return 2
+        lock_pid=$(cat "$lock_file" 2>/dev/null || true)
+        if [[ ! "$lock_pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$lock_pid" 2>/dev/null; then
+            break
+        fi
+        remaining=$((lock_deadline - SECONDS))
+        if (( remaining <= 0 )); then
+            printf 'lock busy (pid %s)\n' "$lock_pid" >&2
+            return 3
+        fi
+        flock -u 9 || return 2
+        printf 'lock wait (pid %s)\n' "$lock_pid" >&2
+        if (( remaining > 3 )); then remaining=3; fi
+        sleep "$remaining"
+    done
+
+    for other_lock in "$lock_dir"/*.lock; do
+        [[ -f "$other_lock" && "$other_lock" != "$lock_file" ]] || continue
+        other_pid=$(cat "$other_lock") || return 2
+        [[ "$other_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$other_pid" 2>/dev/null || continue
+        overlap=$(LC_ALL=C comm -12 -- "${other_lock%.lock}.files" - <<<"$scope_files") || return 2
+        if [[ -n "$overlap" ]]; then
+            printf 'lock overlap with %s: %s\n' "$(basename -- "$other_lock" .lock)" "${overlap%%$'\n'*}" >&2
+            return 3
+        fi
+    done
+
+    trap 'release_codex_role_scope 9<"$lock_dir"' EXIT
+    printf '%s\n' "$scope_files" >"$lock_files" && printf '%s\n' "$$" >"$lock_file" || return 2
+}
+
+if [[ -v CODEX_LOCK_SCOPE ]]; then
+    if [[ ! "$CODEX_LOCK_SCOPE" =~ ^[abcdefghijklmnopqrstuvwxyz0123456789_-]{1,40}$ ]]; then
+        echo 'codex-role: CODEX_LOCK_SCOPE must match ^[a-z0-9_-]{1,40}$' >&2
+        exit 2
+    fi
+    scope_files=$(awk '
+        /^## / { in_files = /^## (Allowed files|Файлы)[[:space:]]*$/; next }
+        in_files {
+            while (match($0, /`[^`]*`/)) {
+                path = substr($0, RSTART + 1, RLENGTH - 2)
+                $0 = substr($0, RSTART + RLENGTH)
+                sub(/^(\.\/)+/, "", path)
+                if (path != "") print path
+            }
+        }
+    ' <<<"$card" | LC_ALL=C sort -u) || exit 2
+    if [[ -z "$scope_files" ]]; then
+        echo 'lock exclusive: card declares no files' >&2
+        exit 3
+    fi
+    lock_dir=$project/.agent-work/codex-role.locks
+    mkdir -p "$lock_dir" || exit 2
+    lock_file=$lock_dir/$CODEX_LOCK_SCOPE.lock
+    lock_files=$lock_dir/$CODEX_LOCK_SCOPE.files
+    lock_wait=${CODEX_LOCK_WAIT:-180}
+    [[ "$lock_wait" =~ ^[0-9]+$ ]] || { echo 'codex-role: CODEX_LOCK_WAIT must be a non-negative integer' >&2; exit 2; }
+    lock_deadline=$((SECONDS + 10#$lock_wait))
+    acquire_codex_role_scope 9<"$lock_dir" || exit $?
+elif [[ "$sandbox" == "workspace-write" ]]; then
     mkdir -p "$project/.agent-work" || exit 2
     lock_file=$project/.agent-work/codex-role.lock
     lock_wait=${CODEX_LOCK_WAIT:-180}
