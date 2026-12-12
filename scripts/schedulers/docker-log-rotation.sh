@@ -106,6 +106,7 @@ log "START docker-log-rotation scheduler (interval=30m, max=${MAX_SIZE_BYTES} by
 
 while true; do
     check_logs
-    check_docker_json_logs
+    # Docker's json-file driver rotates container JSON logs.
+    # check_docker_json_logs
     sleep 1800  # 30 minutes
 done
