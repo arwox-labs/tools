@@ -1636,3 +1636,758 @@ printf '"'%s\\n' \""'$scratch"' in /root/workspaces/tools
  succeeded in 0ms:
 /tmp/disk-rotate-timeout.VEOKjD36
 
+apply patch
+patch: completed
+/root/workspaces/tools/scripts/disk-rotate.sh
+diff --git a/scripts/disk-rotate.sh b/scripts/disk-rotate.sh
+index ff7a65a6abcd63ddf254a1cffc586f0a2e529c0f..4b9392cd130c110ad007607b64a1339c01b9a6d2
+--- a/scripts/disk-rotate.sh
++++ b/scripts/disk-rotate.sh
+@@ -50,6 +50,9 @@
+ fi
+ RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+ TOOLS=${TOOLS:-/root/workspaces/tools}
++readonly COMMAND_TIMEOUT=15m
++readonly RC_TIMEOUT=124
++readonly RC_JOURNAL_FAILED=125
+ 
+ SOFT_PCT=${SOFT_PCT:-80}
+ HARD_PCT=${HARD_PCT:-90}
+@@ -375,6 +378,28 @@
+     "$(date -Iseconds)" "$RUN_ID" "$JOURNAL_MODE" "$@" >>"$DR_JOURNAL"
+ }
+ 
++bounded_command() {
++  local rc operation="${1##*/}:$2" reason
++  timeout --kill-after=5s "$COMMAND_TIMEOUT" "$@"
++  rc=$?
++  # GNU timeout reports 137 when the kill-after signal is needed.
++  [ "$rc" -ne 137 ] || rc=$RC_TIMEOUT
++  if [ "$rc" -eq 1 ] || [ "$rc" -eq "$RC_TIMEOUT" ]; then
++    reason="exit=$rc"
++    if ! journal_row external-command failed "$operation" - - - "$reason" ||
++       ! tail -n 1 -- "$DR_JOURNAL" |
++         awk -F '\t' -v run="$RUN_ID" -v op="$operation" -v reason="$reason" '
++           NF == 10 && $2 == run && $4 == "external-command" &&
++           $5 == "failed" && $6 == op && $10 == reason { verified = 1 }
++           END { exit !verified }
++         '; then
++      printf 'Cannot verify failure journal for %s (%s)\n' "$operation" "$reason" >&2
++      return "$RC_JOURNAL_FAILED"
++    fi
++  fi
++  return "$rc"
++}
++
+ scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+   local root path first count=0 matches=""
+   local roots=()
+@@ -624,11 +649,17 @@
+     GATE_REASON=last-ok-stale
+     return 1
+   fi
+-  if ! "$RESTIC" cat config >/dev/null 2>&1; then
++  if bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"; then
++    :
++  else
++    [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+     GATE_REASON=restic-unreachable
+     return 1
+   fi
+-  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
++  if bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
++    :
++  else
++    [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+     GATE_REASON=restic-check-failed
+     return 1
+   fi
+@@ -652,15 +683,23 @@
+ if [ "$MODE" = drill ]; then
+   restic_env
+   drill_tag=${DR_DRILL_TAG:-predelete}
+-  drill_id=$("$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>/dev/null \
+-    | jq -r '.[0].short_id' 2>/dev/null)
++  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
++    drill_id=$(jq -r '.[0].short_id' <<<"$drill_json" 2>/dev/null)
++  else
++    drill_id=
++  fi
+   if [ -z "$drill_id" ] || [ "$drill_id" = null ]; then
+     echo "drill: 0 files"
+     exit 1
+   fi
+   drill_d=$(mktemp -d /tmp/restore-drill-XXXX) || exit 1
+-  "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>&1
++  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+   drill_rc=$?
++  if [ "$drill_rc" -ne 0 ]; then
++    rm -rf -- "$drill_d"
++    echo "drill: 0 files"
++    exit "$RC_ALERT_FAILED"
++  fi
+   drill_n=0; drill_m=0; drill_k=0; drill_v=0
+   while IFS= read -r f; do
+     [ -n "$f" ] || continue
+@@ -679,7 +718,7 @@
+   done < <(find "$drill_d" -type f 2>/dev/null)
+   rm -rf -- "$drill_d"
+   echo "drill: $drill_n files, $drill_m match, $drill_k mismatch, $drill_v verified"
+-  if [ "$drill_rc" -eq 0 ] && [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
++  if [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
+     echo "RESTORE_OK $drill_id $((drill_n + drill_v)) files"
+     exit 0
+   fi
+@@ -725,8 +764,12 @@
+     backups) tags=predelete,keep-archive ;;
+     codex-sessions|codex-tmp) tags=predelete,keep-archive,codex ;;
+   esac
+-  dump=$("$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
++  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+   rc=$?
++  if [ "$rc" -eq "$RC_JOURNAL_FAILED" ]; then
++    rm -f -- "$fix_list"
++    exit "$RC_ALERT_FAILED"
++  fi
+   if [ "$rc" -ne 0 ]; then
+     for p in "${fix_paths[@]}"; do
+       size=$(stat -c %s "$p" 2>/dev/null || echo -)
+@@ -758,7 +801,7 @@
+   local tmp now_s path size mtime sha256 snapshot_id fixed_ts sid_path line own
+   local -a rec
+   local -A snap_path=() snap_done=() snap_kept=()
+-  local p s m ms meta snap_size snap_mtime
++  local p s m ms meta snap_size snap_mtime snapshot_json listing
+   tmp=$(mktemp)
+   now_s=$(date +%s)
+   while IFS= read -r line || [ -n "$line" ]; do
+@@ -791,16 +834,33 @@
+       continue
+     fi
+     if [ -z "${snap_done[$snapshot_id]:-}" ]; then
+-      snap_done[$snapshot_id]=1
+-      [ "$class" = backups ] && snap_kept[$snapshot_id]=$("$RESTIC" snapshots --json "$snapshot_id" 2>/dev/null \
+-        | jq -r '.[0].tags // [] | index("keep-archive") != null' 2>/dev/null)
+-      while IFS=$'\t' read -r p s m; do
+-        [ -n "$p" ] || continue
+-        ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
+-        snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
+-      done < <("$RESTIC" ls --json "$snapshot_id" 2>/dev/null \
+-        | jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv')
++      snap_done[$snapshot_id]=ok
++      if [ "$class" = backups ]; then
++        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
++          snap_kept[$snapshot_id]=$(jq -r '.[0].tags // [] | index("keep-archive") != null' <<<"$snapshot_json" 2>/dev/null)
++        else
++          [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
++      if [ "${snap_done[$snapshot_id]}" = ok ]; then
++        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
++          while IFS=$'\t' read -r p s m; do
++            [ -n "$p" ] || continue
++            ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
++            snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
++          done < <(jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv' <<<"$listing")
++        else
++          [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
+     fi
++    if [ "${snap_done[$snapshot_id]}" = failed ]; then
++      journal_row "$class" deferred "$path" "$size" "$snapshot_id" - snapshot-query-failed
++      printf '%s\n' "$line" >>"$tmp"
++      continue
++    fi
+     # backups: удаление только при бессрочной копии (keep-archive), иначе перефиксация с меткой (владелец 10.10)
+     if [ "$class" = backups ] && [ "${snap_kept[$snapshot_id]:-}" != true ]; then
+       journal_row "$class" snapshot-not-kept "$path" "$size" "$snapshot_id" - -
+@@ -881,7 +941,10 @@
+   fi
+   rm -f "$tmp"
+   # срок хранения снимков predelete: 10 дней (владелец 02.10, CR-02 §6 п.4); неудача не блокирует прогон
+-  if ! "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
++  if bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
++    :
++  else
++    [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+     journal_row gate forget-skipped - 0 - - forget-locked
+   fi
+   # при занятости >=95% свежие снимки проходят правило 24 ч сразу
+@@ -1090,9 +1153,10 @@
+     fi
+     # owner 21.11: агрессивная очистка образов — только по явному флагу (по умолчанию off).
+     if [ "${DOCKER_AGGRESSIVE:-0}" = 1 ]; then
+-      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
++      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+         journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+       else
++        [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+         CLEANUP_FAILED=1
+         journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+       fi
+
+apply patch
+patch: completed
+/root/workspaces/tools/scripts/disk-rotate.sh
+diff --git a/scripts/disk-rotate.sh b/scripts/disk-rotate.sh
+index ff7a65a6abcd63ddf254a1cffc586f0a2e529c0f..c0c716d87227018e43c77018e1a4989bff59363d
+--- a/scripts/disk-rotate.sh
++++ b/scripts/disk-rotate.sh
+@@ -50,6 +50,9 @@
+ fi
+ RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+ TOOLS=${TOOLS:-/root/workspaces/tools}
++readonly COMMAND_TIMEOUT=15m
++readonly RC_TIMEOUT=124
++readonly RC_JOURNAL_FAILED=125
+ 
+ SOFT_PCT=${SOFT_PCT:-80}
+ HARD_PCT=${HARD_PCT:-90}
+@@ -375,6 +378,28 @@
+     "$(date -Iseconds)" "$RUN_ID" "$JOURNAL_MODE" "$@" >>"$DR_JOURNAL"
+ }
+ 
++bounded_command() {
++  local rc operation="${1##*/}:$2" reason
++  timeout --kill-after=5s "$COMMAND_TIMEOUT" "$@"
++  rc=$?
++  # GNU timeout reports 137 when the kill-after signal is needed.
++  [ "$rc" -ne 137 ] || rc=$RC_TIMEOUT
++  if [ "$rc" -eq 1 ] || [ "$rc" -eq "$RC_TIMEOUT" ]; then
++    reason="exit=$rc"
++    if ! journal_row external-command failed "$operation" - - - "$reason" ||
++       ! tail -n 1 -- "$DR_JOURNAL" |
++         awk -F '\t' -v run="$RUN_ID" -v op="$operation" -v reason="$reason" '
++           NF == 10 && $2 == run && $4 == "external-command" &&
++           $5 == "failed" && $6 == op && $10 == reason { verified = 1 }
++           END { exit !verified }
++         '; then
++      printf 'Cannot verify failure journal for %s (%s)\n' "$operation" "$reason" >&2
++      return "$RC_JOURNAL_FAILED"
++    fi
++  fi
++  return "$rc"
++}
++
+ scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+   local root path first count=0 matches=""
+   local roots=()
+@@ -613,7 +638,7 @@
+ 
+ gate_open() { # -> 0 если предусловие гейта выполнено; иначе печатает причину в GATE_REASON и 1
+   GATE_REASON=
+-  local last_ok now_s
++  local last_ok now_s rc
+   if [ ! -f "$DR_LAST_OK" ]; then
+     GATE_REASON=no-last-ok
+     return 1
+@@ -624,11 +649,17 @@
+     GATE_REASON=last-ok-stale
+     return 1
+   fi
+-  if ! "$RESTIC" cat config >/dev/null 2>&1; then
++  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
++  rc=$?
++  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++  if [ "$rc" -ne 0 ]; then
+     GATE_REASON=restic-unreachable
+     return 1
+   fi
+-  if ! "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1; then
++  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
++  rc=$?
++  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++  if [ "$rc" -ne 0 ]; then
+     GATE_REASON=restic-check-failed
+     return 1
+   fi
+@@ -652,15 +683,23 @@
+ if [ "$MODE" = drill ]; then
+   restic_env
+   drill_tag=${DR_DRILL_TAG:-predelete}
+-  drill_id=$("$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>/dev/null \
+-    | jq -r '.[0].short_id' 2>/dev/null)
++  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
++    drill_id=$(jq -r '.[0].short_id' <<<"$drill_json" 2>/dev/null)
++  else
++    drill_id=
++  fi
+   if [ -z "$drill_id" ] || [ "$drill_id" = null ]; then
+     echo "drill: 0 files"
+     exit 1
+   fi
+   drill_d=$(mktemp -d /tmp/restore-drill-XXXX) || exit 1
+-  "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>&1
++  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+   drill_rc=$?
++  if [ "$drill_rc" -ne 0 ]; then
++    rm -rf -- "$drill_d"
++    echo "drill: 0 files"
++    exit "$RC_ALERT_FAILED"
++  fi
+   drill_n=0; drill_m=0; drill_k=0; drill_v=0
+   while IFS= read -r f; do
+     [ -n "$f" ] || continue
+@@ -679,7 +718,7 @@
+   done < <(find "$drill_d" -type f 2>/dev/null)
+   rm -rf -- "$drill_d"
+   echo "drill: $drill_n files, $drill_m match, $drill_k mismatch, $drill_v verified"
+-  if [ "$drill_rc" -eq 0 ] && [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
++  if [ "$drill_k" -eq 0 ] && [ $((drill_n + drill_v)) -gt 0 ]; then
+     echo "RESTORE_OK $drill_id $((drill_n + drill_v)) files"
+     exit 0
+   fi
+@@ -725,8 +764,12 @@
+     backups) tags=predelete,keep-archive ;;
+     codex-sessions|codex-tmp) tags=predelete,keep-archive,codex ;;
+   esac
+-  dump=$("$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
++  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+   rc=$?
++  if [ "$rc" -eq "$RC_JOURNAL_FAILED" ]; then
++    rm -f -- "$fix_list"
++    exit "$RC_ALERT_FAILED"
++  fi
+   if [ "$rc" -ne 0 ]; then
+     for p in "${fix_paths[@]}"; do
+       size=$(stat -c %s "$p" 2>/dev/null || echo -)
+@@ -758,7 +801,7 @@
+   local tmp now_s path size mtime sha256 snapshot_id fixed_ts sid_path line own
+   local -a rec
+   local -A snap_path=() snap_done=() snap_kept=()
+-  local p s m ms meta snap_size snap_mtime
++  local p s m ms meta snap_size snap_mtime snapshot_json listing
+   tmp=$(mktemp)
+   now_s=$(date +%s)
+   while IFS= read -r line || [ -n "$line" ]; do
+@@ -791,15 +834,38 @@
+       continue
+     fi
+     if [ -z "${snap_done[$snapshot_id]:-}" ]; then
+-      snap_done[$snapshot_id]=1
+-      [ "$class" = backups ] && snap_kept[$snapshot_id]=$("$RESTIC" snapshots --json "$snapshot_id" 2>/dev/null \
+-        | jq -r '.[0].tags // [] | index("keep-archive") != null' 2>/dev/null)
+-      while IFS=$'\t' read -r p s m; do
+-        [ -n "$p" ] || continue
+-        ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
+-        snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
+-      done < <("$RESTIC" ls --json "$snapshot_id" 2>/dev/null \
+-        | jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv')
++      snap_done[$snapshot_id]=ok
++      if [ "$class" = backups ]; then
++        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
++          snap_kept[$snapshot_id]=$(jq -r '.[0].tags // [] | index("keep-archive") != null' <<<"$snapshot_json" 2>/dev/null)
++        else
++          if [ "$?" -eq "$RC_JOURNAL_FAILED" ]; then
++            rm -f -- "$tmp"
++            exit "$RC_ALERT_FAILED"
++          fi
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
++      if [ "${snap_done[$snapshot_id]}" = ok ]; then
++        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
++          while IFS=$'\t' read -r p s m; do
++            [ -n "$p" ] || continue
++            ms=$(date -d "$m" +%s 2>/dev/null || echo 0)
++            snap_path["$snapshot_id"$'\x1f'"$p"]="$s"$'\t'"$ms"
++          done < <(jq -r 'select(.struct_type=="node" and .type=="file") | [.path, (.size|tostring), .mtime] | @tsv' <<<"$listing")
++        else
++          if [ "$?" -eq "$RC_JOURNAL_FAILED" ]; then
++            rm -f -- "$tmp"
++            exit "$RC_ALERT_FAILED"
++          fi
++          snap_done[$snapshot_id]=failed
++        fi
++      fi
++    fi
++    if [ "${snap_done[$snapshot_id]}" = failed ]; then
++      journal_row "$class" deferred "$path" "$size" "$snapshot_id" - snapshot-query-failed
++      printf '%s\n' "$line" >>"$tmp"
++      continue
+     fi
+     # backups: удаление только при бессрочной копии (keep-archive), иначе перефиксация с меткой (владелец 10.10)
+     if [ "$class" = backups ] && [ "${snap_kept[$snapshot_id]:-}" != true ]; then
+@@ -837,7 +903,7 @@
+ 
+ gate_process() { # class listfile -> 0, либо RC_GATE_CLOSED при закрытом гейте
+   local class=$1 listfile=$2
+-  local p path size rec
++  local p path size rec rc
+   local -A known=()
+   restic_env
+   GATE_REASON=
+@@ -881,7 +947,10 @@
+   fi
+   rm -f "$tmp"
+   # срок хранения снимков predelete: 10 дней (владелец 02.10, CR-02 §6 п.4); неудача не блокирует прогон
+-  if ! "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1; then
++  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
++  rc=$?
++  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
++  if [ "$rc" -ne 0 ]; then
+     journal_row gate forget-skipped - 0 - - forget-locked
+   fi
+   # при занятости >=95% свежие снимки проходят правило 24 ч сразу
+@@ -1090,9 +1159,10 @@
+     fi
+     # owner 21.11: агрессивная очистка образов — только по явному флагу (по умолчанию off).
+     if [ "${DOCKER_AGGRESSIVE:-0}" = 1 ]; then
+-      if docker image prune -a -f >>"$DR_LOG" 2>&1; then
++      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+         journal_row docker-images cleaned - - replaceable - "docker image prune -a (DOCKER_AGGRESSIVE=1)"
+       else
++        [ "$?" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+         CLEANUP_FAILED=1
+         journal_row docker-images failed - - replaceable - "docker image prune -a failed"
+       fi
+
+  ✓ Read required ranges and establish authorized execution route
+  ✓ Bound calls and verify journal handling
+  → Check syntax and dry run, report diff stat without Git
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "rg -n '"'^(denied|ledger_top5|scout_cachedir|handle|maybe_alert)'"\\(' scripts/disk-rotate.sh
+sed -n '425,471p;510,556p' scripts/disk-rotate.sh
+rg -n 'bounded_command|\\"'$RESTIC|(''^|[; ])docker '"' scripts/disk-rotate.sh
+test -d /var/lib/disk-rotate && ls -ld /var/lib/disk-rotate
+command -v diffstat" in /root/workspaces/tools
+ exited 1 in 0ms:
+136:denied() { # path -> 0 если путь в запретном списке
+286:ledger_top5() { # имя=вес:дельта; разделитель ';'; дельта к последней строке live
+345:maybe_alert() { # состояние текст
+403:scout_cachedir() { # discovery only; marker matches and __pycache__, bounded to 20000 directories
+963:handle() { # class [irr]; пути из stdin (NUL). irr — незаменимые: не удалять, копить в IRR_LIST
+    [ "$count" -lt 20000 ] || break
+  done
+  if [ -n "$matches" ]; then
+    matches=$(printf '%s' "${matches%$'\n'}" | sort)
+    matches+=$'\n'
+  fi
+  local scout_dir=${DR_SCOUT_STATE_DIR:-/root/workspaces/tools/state}
+  local scout_state_file="$scout_dir/cachedir-scout.last"
+  local scout_hash previous_hash previous_list list_file today total_mb new_paths new_count new_display
+  scout_hash=$(printf '%s' "$matches" | sha256sum | cut -d' ' -f1)
+  previous_hash=$(cat "$scout_state_file" 2>/dev/null || true)
+  list_file="${scout_state_file}.list"
+  previous_list=$(cat "$list_file" 2>/dev/null || true)
+  mkdir -p "${scout_state_file%/*}"
+  printf '%s\n' "$scout_hash" >"$scout_state_file"
+  printf '%s' "$matches" >"$list_file"
+  if [ "$scout_hash" = "$previous_hash" ]; then
+    printf 'CACHEDIR-SCOUT: unchanged\n'
+  else
+    printf 'CACHEDIR-SCOUT\n'
+  fi
+  if [ -n "$matches" ]; then
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      printf '%s\n' "$path"
+      journal_row cachedir-scout found "$path" - - - discovery-only
+    done <<<"${matches%$'\n'}"
+  fi
+  [ -n "$matches" ] || return 0
+  today=$(date +%F)
+  [ "$(cat "${scout_state_file}.date" 2>/dev/null || true)" != "$today" ] || return 0
+  printf '%s\n' "$today" >"${scout_state_file}.date"
+  total_mb=$(printf '%s' "${matches%$'\n'}" | while IFS= read -r path; do
+    [ -n "$path" ] && printf '%s\0' "$path"
+  done | xargs -0 -r du -sm 2>/dev/null | head -50 | awk '{sum += $1} END {print sum+0}')
+  new_paths=$(comm -13 <(printf '%s\n' "$previous_list" | sed '/^$/d' | sort -u) <(printf '%s' "$matches" | sed '/^$/d' | sort -u))
+  new_count=$(printf '%s\n' "$new_paths" | sed '/^$/d' | wc -l)
+  new_display=$(printf '%s\n' "$new_paths" | sed '/^$/d' | head -5)
+  send_alert "КЭШИ: $(printf '%s' "$matches" | sed '/^$/d' | wc -l) каталогов, ${total_mb} МБ; новые за сутки: ${new_count}${new_display:+$'\n'"$new_display"}" || true
+}
+
+# Верхний уровень /tmp: удаляет старые записи каждый прогон (spec dcfg-oglfz).
+# Щадит чужие процессы, известные временные каталоги и сокеты; в dry-run только печатает.
+cleanup_tmp() {
+  local root=${DR_TMP_ROOT:-/tmp}
+  local age_min=${DR_TMP_AGE_MIN:-1440}
+  local max=${DR_TMP_MAX:-500}
+      printf 'tmp candidate: %s\n' "$p"
+    done
+    return 0
+  fi
+  if [ "$root" = /tmp ]; then
+    nice -n 19 ionice -c3 "$TOOLS/bin/safe-delete" tmp "${candidates[@]}" 2>>"$DR_LOG"
+  else
+    nice -n 19 ionice -c3 rm -r -- "${candidates[@]}" 2>>"$DR_LOG"
+  fi
+  for p in "${candidates[@]}"; do
+    if [ -e "$p" ]; then
+      journal_row tmp failed "$p" - - - "removal failed"
+    else
+      journal_row tmp deleted "$p" - - - -
+      deleted=$((deleted + 1))
+    fi
+  done
+  echo "tmp: deleted $deleted" >>"$DR_LOG"
+}
+
+# Только функции (тесты подключают скрипт через source): выход до основного потока.
+if [ "${DR_SOURCE_ONLY:-}" = 1 ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+# Общий список незаменимых файлов прогона (копится во время классов, фиксируется
+# через гейт после них). Создаётся в начале каждого прогона; удаляется при выходе.
+IRR_LIST=$(mktemp /tmp/disk-rotate-irr-XXXX) || exit 1
+trap 'rm -f -- "$IRR_LIST"' EXIT
+
+# --check-declared: сверка объявленных путей; без уборки и без строки в ledger.
+if [ "$MODE" = check ]; then
+  check_declared
+  if [ "$DECLARED_MISSING" -gt 0 ]; then
+    maybe_alert declared "Уборка диска: не найдено $DECLARED_MISSING запланированных скриптов — часть автозадач не работает. Нужен атом."
+  else
+    clear_alert declared
+  fi
+  print_mechanisms
+  echo "=== $(date '+%F %T') END ===" >>"$DR_LOG"
+  exit 0
+fi
+
+# --report: только отчёт о росте; без уборки, без алерта, без ledger.
+if [ "$MODE" = report ]; then
+  echo "growth:"
+  awk -F'\t' '
+70:TOP5_NAMES=(workspaces docker backups local tmp)
+381:bounded_command() {
+652:  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
+659:  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
+686:  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
+696:  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+767:  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+839:        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
+850:        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
+890:          "$RESTIC restore $snapshot_id --repo '$RESTIC_REPOSITORY' --target /var/lib/disk-rotate/restore/$RUN_ID --include '$path'" -
+950:  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
+1162:      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+drwxr-xr-x 2 root root 4096 Dec 12 20:00 /var/lib/disk-rotate
+
+codex
+Все 9 исполняемых вызовов restic и Docker проходят через общую обёртку. Проверю тайм-аут, журнал и обработку частичного вывода на изолированных данных.
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+bash -n scripts/disk-rotate.sh || exit 1
+mkdir -p \""'$scratch/candidates" "$scratch/scout"
+touch "$scratch/candidates/a" "$scratch/candidates/b" "$scratch/candidates/c"
+env DR_TEST_ONLY=1 DR_TEST_IRREPLACEABLE_DIR="$scratch/candidates" DR_TEST_CACHEDIR_ROOT="$scratch/scout" DR_SCOUT_STATE_DIR="$scratch/scout" DR_ZONES_EXPECTED=claude DR_USAGE_PCT=50 DR_LOG="$scratch/dry.log" DR_LEDGER="$scratch/dry.ledger" DR_STATE_FILE="$scratch/fixed" DR_JOURNAL="$scratch/dry.journal" DR_JOURNAL_COPY="$scratch/dry.copy" DR_ALERT_STATE_FILE="$scratch/dry.alert" DR_LOCK_FILE="$scratch/dry.lock" DR_LOGROTATE_STATE="$scratch/logrotate" DR_ZONES_TSV="$scratch/zones" bash scripts/disk-rotate.sh --dry-run >"$scratch/dry.out" 2>"$scratch/dry.err"
+rc=$?
+printf '"'dry-run exit: %s\\n' \""'$rc"
+head -n 5 "$scratch/dry.out"
+if [ -s "$scratch/dry.err" ]; then cat "$scratch/dry.err"; exit 1; fi
+case "$rc" in 0|1|2|3|4|5) exit 0 ;; *) exit 1 ;; esac' in /root/workspaces/tools
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+DR_JOURNAL=\""'$scratch/command.journal"
+DR_LOG="$scratch/command.log"
+RUN_ID=atom-test JOURNAL_MODE=shadow
+RC_TIMEOUT=124 RC_JOURNAL_FAILED=125 COMMAND_TIMEOUT=15m
+source <(sed -n '"'/"'^journal_row() {/,/''^}/p; /''^bounded_command() {/,/''^}/p; /''^verify_and_delete() {/,/''^}/p'"' scripts/disk-rotate.sh)
+timeout() {
+  [ \""'$1:$2" = '"'--kill-after=5s:15m' ] || return 99
+  command timeout --kill-after=0.1s 0.1s \""'${@:3}"
+}
+bounded_command bash -c '"'exit 1'
+[ \""'$?" -eq 1 ] || exit 1
+bounded_command bash -c '"'sleep 10'
+[ \""'$?" -eq 124 ] || exit 1
+bounded_command bash -c '"'trap \"\" TERM; sleep 10' 2>\""'$scratch/command.err"
+[ "$?" -eq 124 ] || exit 1
+awk -F '"'\\t' 'NF==10 && "'$2=="atom-test" && $6=="bash:-c" { count[$10]++ } END { exit !(NR==3 && count["exit=1"]==1 && count["exit=124"]==2) }'"' \""'$DR_JOURNAL" || exit 1
+(DR_JOURNAL="$scratch" bounded_command bash -c '"'exit 1') 2>\""'$scratch/bad-journal.err"
+[ "$?" -eq 125 ] || exit 1
+grep -q '"'Cannot verify failure journal' \""'$scratch/bad-journal.err" || exit 1
+fixture="$scratch/verified-fixture"
+printf '"'sample\\n' >\""'$fixture"
+size=$(stat -c %s "$fixture")
+mtime=$(stat -c %Y "$fixture")
+sha=$(sha256sum <"$fixture" | cut -c1-64)
+DR_STATE_FILE="$scratch/snapshot-state"
+printf '"'%s\\t%s\\t%s\\t%s\\tsnapshot\\t%s\\n' \""'$fixture" "$size" "$mtime" "$sha" "$(date +%s)" >"$DR_STATE_FILE"
+cp -f "$DR_STATE_FILE" "$scratch/expected-state"
+DR_TEST_IRREPLACEABLE_DIR="$scratch"
+DEFERRED_COUNT=0
+GATE_MODE=shadow
+RESTIC="$scratch/restic-fixture"
+printf '"'#"'!/bin/bash'"\\nprintf \"%%s\\\\n\" %q\\nexit 1\\n' \""'$(jq -cn --arg path "$fixture" --arg mtime "$(date -Idate -d "@$mtime")" --argjson size "$size" '"'{struct_type:\"node\",type:\"file\",path:"'$path,size:$size,mtime:$mtime}'"')\" >\""'$RESTIC"
+chmod u+x "$RESTIC"
+verify_and_delete test-irreplaceable || exit 1
+cmp "$DR_STATE_FILE" "$scratch/expected-state" || exit 1
+awk -F '"'\\t' '"'$(NF)=="snapshot-query-failed" { deferred++ } $5=="would-delete" { unsafe++ } END { exit !(deferred==1 && unsafe==0) }'"' \""'$DR_JOURNAL" || exit 1
+printf '"'PASS: status 1, TERM/KILL deadline 124, unavailable journal, partial snapshot output rejected\\n'" in /root/workspaces/tools
+ succeeded in 392ms:
+PASS: status 1, TERM/KILL deadline 124, unavailable journal, partial snapshot output rejected
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+diff -U0 --label before --label after \""'$scratch/before" scripts/disk-rotate.sh >"$scratch/change.diff"
+[ "$?" -eq 1 ] || exit 1
+awk '"'/"'^'"\\+["'^+]/ || /''^'"\\+"'$/ { added++ } /''^-[''^-]/ || /''^-$/ { removed++ } END { printf "scripts/disk-rotate.sh | +%d -%d'"\\n\", added, removed; exit "'!(added && removed) }'"' \""'$scratch/change.diff"
+printf '"'Bounded executable call sites: '
+rg -c 'bounded_command (\"\\"'$RESTIC"|docker)'"' scripts/disk-rotate.sh
+printf 'Non-executable restore instruction: '
+rg -c '"'^'"\\s*\"\\"'$RESTIC restore'"' scripts/disk-rotate.sh" in /root/workspaces/tools
+ succeeded in 0ms:
+scripts/disk-rotate.sh | +91 -21
+Bounded executable call sites: 9
+Non-executable restore instruction: 1
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+sed -n '286,309p' scripts/disk-rotate.sh
+wc -l \""'$scratch/dry.out" "$scratch/dry.err"
+tail -n 2 "$scratch/dry.log"
+rg -n '"'ledger_top5|bounded_command' \""'$scratch/change.diff" | head -15' in /root/workspaces/tools
+ succeeded in 0ms:
+ledger_top5() { # имя=вес:дельта; разделитель ';'; дельта к последней строке live
+  local i n w lastw delta out="" base seg
+  base=$(awk -F'\t' '$2=="live"{last=$8} END{if (last!="") print last}' "$DR_LEDGER" 2>/dev/null)
+  for i in "${!TOP5_DIRS[@]}"; do
+    n="${TOP5_NAMES[$i]}"
+    w=$(du -sm "${TOP5_DIRS[$i]}" 2>/dev/null | awk '{print $1}'); w="${w:-0}"
+    lastw=""
+    if [ -n "$base" ]; then
+      for seg in ${base//;/ }; do
+        [[ "$seg" == "$n="* ]] && { lastw="${seg#*=}"; lastw="${lastw%%:*}"; break; }
+      done
+    fi
+    if [ -n "$lastw" ] && [[ "$lastw" =~ ^[0-9]+$ ]]; then
+      delta=$((w - lastw))
+    else
+      delta=0
+    fi
+    out+="$n=$w:${delta};"
+  done
+  echo "${out%;}"
+}
+
+# --- алерт (один на состояние до восстановления) ---
+send_alert() { # text -> 0/1
+  6 /tmp/disk-rotate-timeout.VEOKjD36/dry.out
+  0 /tmp/disk-rotate-timeout.VEOKjD36/dry.err
+  6 total
+/dev/sda1        99G   88G   11G  89% /
+/dev/sda1        99G   88G   11G  89% /
+8:+bounded_command() {
+35:+  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
+41:+  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
+48:+  if drill_json=$(bounded_command "$RESTIC" snapshots --tag "$drill_tag" --latest 1 --json 2>>"$DR_LOG"); then
+55:+  bounded_command "$RESTIC" restore "$drill_id" --target "$drill_d" --verify >/dev/null 2>>"$DR_LOG"
+67:+  dump=$(bounded_command "$RESTIC" backup --files-from-verbatim "$fix_list" --tag "$tags" --host "$(hostname)" --json)
+88:+        if snapshot_json=$(bounded_command "$RESTIC" snapshots --json "$snapshot_id" 2>>"$DR_LOG"); then
+99:+        if listing=$(bounded_command "$RESTIC" ls --json "$snapshot_id" 2>>"$DR_LOG"); then
+123:+  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
+129:+      if bounded_command docker image prune -a -f >>"$DR_LOG" 2>&1; then
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+RC_ALERT_FAILED=1 RC_TIMEOUT=124 RC_JOURNAL_FAILED=125 COMMAND_TIMEOUT=15m
+RUN_ID=atom-branches JOURNAL_MODE=shadow
+DR_LOG=\""'$scratch/branches.log" DR_JOURNAL="$scratch/branches.journal" DR_LAST_OK="$scratch/last-ok"
+date +%s >"$DR_LAST_OK"
+source <(sed -n '"'/"'^journal_row() {/,/''^}/p; /''^bounded_command() {/,/''^}/p; /''^gate_open() {/,/''^}/p; /''^cleanup_cache() {/,/''^}/p'"' scripts/disk-rotate.sh)
+mkdir -p \""'$scratch/fixture-bin"
+printf '"'#"'!/bin/bash'"\\nexit 124\\n' >\""'$scratch/fixture-bin/restic"
+printf '"'#"'!/bin/bash'"\\n[[ \""'$*" == "image prune -a -f" ]] || exit 99'"\\nexit 124\\n' >\""'$scratch/fixture-bin/docker"
+chmod u+x "$scratch/fixture-bin/restic" "$scratch/fixture-bin/docker"
+RESTIC="$scratch/fixture-bin/restic"
+PATH="$scratch/fixture-bin:$PATH"
+gate_open
+[ "$?" -eq 1 ] && [ "$GATE_REASON" = restic-unreachable ] || exit 1
+clean_dir() { return 0; }
+apt-get() { return 0; }
+journalctl() { return 0; }
+MODE=run DOCKER_AGGRESSIVE=1 CLEANUP_FAILED=0
+cleanup_cache || exit 1
+[ "$CLEANUP_FAILED" -eq 1 ] || exit 1
+awk -F '"'\\t' '"'$4=="external-command" && $6=="restic:cat" && $10=="exit=124" { restic=NR } $4=="external-command" && $6=="docker:image" && $10=="exit=124" { docker=NR } $4=="docker-images" && $5=="failed" { failed=NR } END { exit !(restic && docker && failed>docker) }'"' \""'$DR_JOURNAL" || exit 1
+printf '"'PASS: Restic gate failure mapping and Docker failure after verified timeout journal\\n'" in /root/workspaces/tools
+ succeeded in 31ms:
+PASS: Restic gate failure mapping and Docker failure after verified timeout journal
+
+ succeeded in 49619ms:
+dry-run exit: 0
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/a	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/c	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/b	0k	0d	irreplaceable
+CACHEDIR-SCOUT
+total candidates: 0K
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "scratch='/tmp/disk-rotate-timeout.VEOKjD36'
+cat >\""'$scratch/beads-reason" <<'"'EOF'
+R1 inspected the requested ranges and all Restic/Docker executable call sites. R2: 9 calls use the shared 15m deadline with 5s hard-stop grace; internal 124 is journaled alongside status 1 and read back. Partial failed snapshot output is ignored. Stub checks passed: TERM and KILL timeout mapping, unreadable journal handling, preserved snapshot state, Restic gate failure, and Docker failure after journal confirmation. R3: bash -n passed and isolated --dry-run returned 0 with 6 stdout lines and no stderr; first 5 captured in the execution result. R4: no-Git diff against pre-edit copy is +91/-21 in scripts/disk-rotate.sh only. No live cleanup or service restart.
+EOF
+bd close tools-s4e --reason-file \""'$scratch/beads-reason" --json | jq -r '"'.[] | [.id,.status] | @tsv'" in /root/workspaces/tools
+ succeeded in 675ms:
+tools-s4e	closed
+
+  ✓ Read required ranges and establish authorized execution route
+  ✓ Bound calls and verify journal handling
+  ✓ Check syntax and dry run, report diff stat without Git
+codex
+Код приёмки `0`. `bash -n` прошёл, изолированный `--dry-run` вернул `0`.
+
+Все 9 вызовов restic и Docker ограничены 15 минутами с 5 секундами на завершение. Проверка журнала после `1` и `124` прошла на заглушках.
+
+```text
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/a	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/c	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/b	0k	0d	irreplaceable
+CACHEDIR-SCOUT
+total candidates: 0K
+```
+
+Diff stat без Git — `scripts/disk-rotate.sh +91 −21`. `tools-s4e` закрыт. Реальная очистка и перезапуски не выполнялись.
+hook: Stop
+hook: Stop
+hook: Stop Completed
+hook: Stop Completed
+tokens used
+79,813
+Код приёмки `0`. `bash -n` прошёл, изолированный `--dry-run` вернул `0`.
+
+Все 9 вызовов restic и Docker ограничены 15 минутами с 5 секундами на завершение. Проверка журнала после `1` и `124` прошла на заглушках.
+
+```text
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/a	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/c	0k	0d	irreplaceable
+/tmp/disk-rotate-timeout.VEOKjD36/candidates/b	0k	0d	irreplaceable
+CACHEDIR-SCOUT
+total candidates: 0K
+```
+
+Diff stat без Git — `scripts/disk-rotate.sh +91 −21`. `tools-s4e` закрыт. Реальная очистка и перезапуски не выполнялись.

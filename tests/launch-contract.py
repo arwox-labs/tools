@@ -2,6 +2,10 @@
 """Exercise the launch contract with isolated state and a fake model CLI."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -63,7 +67,7 @@ class Fixture:
         path.write_text("#!/bin/bash\nset -eu\n" + body, encoding="utf-8")
         path.chmod(0o700)
 
-    def run(self, tool, *args):
+    def run(self, tool, *args, timeout=3):
         command = [str(self.commands / "bash"), str(BIN / tool), *map(str, args)]
         with subprocess.Popen(
             command, cwd=self.root, env=self.env, stdout=subprocess.PIPE,
@@ -71,13 +75,13 @@ class Fixture:
             errors="replace", start_new_session=True,
         ) as process:
             try:
-                stdout, stderr = process.communicate(timeout=3)
+                stdout, stderr = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired as error:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                raise RuntimeError(f"{tool} exceeded the 3s test deadline") from error
+                raise RuntimeError(f"{tool} exceeded the {timeout}s test deadline") from error
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     def expect(self, condition, message):
@@ -96,20 +100,56 @@ class Fixture:
 def budget(fixture):
     operation = "launch-contract-operation"
 
-    def record(result, note):
+    def record(result, note, *args):
         return fixture.run("atom-attempts", "record", "--op", operation,
-                           "--result", result, "--note", note)
+                           "--result", result, "--note", note, *args)
 
     def check():
         return fixture.run("atom-attempts", "check", "--op", operation)
 
+    def reserve(**kwargs):
+        return fixture.run("atom-attempts", "reserve", "--op", operation, **kwargs)
+
     fixture.expect_exit(record("fail", "first atom"), 0, "record failure 1")
     fixture.expect_exit(check(), 0, "check after failure 1")
-    fixture.expect_exit(record("fail", "renamed atom"), 0, "record failure 2")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reservations = [pool.submit(reserve) for _ in range(2)]
+        outcomes = sorted((reservation.result() for reservation in reservations),
+                          key=lambda result: result.returncode)
+    fixture.expect([result.returncode for result in outcomes] == [0, 3],
+                   "concurrent reservations must admit exactly one attempt")
+    reservation_id = outcomes[0].stdout.strip()
+    fixture.expect(bool(reservation_id), "reservation must return an ID")
+    fixture.expect_exit(check(), 3, "check with an outstanding reservation")
+    fixture.expect_exit(record("fail", "wrong ID", "--id", "unknown"), 1,
+                        "refuse completion with an unknown ID")
+    fixture.expect_exit(record("ok", "successful recovery", "--id", reservation_id), 0,
+                        "complete reservation successfully")
+    fixture.expect_exit(record("fail", "duplicate", "--id", reservation_id), 1,
+                        "refuse duplicate completion")
+    fixture.expect(check().stdout.strip() == "ATTEMPTS: 1", "success must retain failure 1")
+
+    second = reserve()
+    fixture.expect_exit(second, 0, "reserve after successful completion")
+    fixture.expect_exit(record("fail", "renamed atom", "--id", second.stdout.strip()), 0,
+                        "record failure 2")
     fixture.expect_exit(check(), 3, "check after failure 2")
-    fixture.expect_exit(record("ok", "successful recovery"), 0, "record ok")
+    fixture.expect_exit(record("ok", "legacy success"), 0, "record ok")
     fixture.expect_exit(check(), 3, "check after ok")
+    fixture.expect_exit(reserve(), 3, "refuse reservation at limit")
     fixture.expect_exit(record("fail", "third atom"), 3, "refuse failure 3")
+
+    key = hashlib.sha1(operation.encode("utf-8")).hexdigest()[:12]
+    directory = Path(fixture.env["ATOM_ATTEMPTS_DIR"])
+    with (directory / f"{key}.json").open(encoding="utf-8") as source:
+        records = json.load(source)["records"]
+    fixture.expect(records[-1].get("rc") == 3, "refused reservation must be recorded with rc=3")
+    with (directory / f"{key}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        timed_out = reserve(timeout=7)
+    fixture.expect_exit(timed_out, 1, "lock timeout")
+    fixture.expect("operation lock timed out after 5s" in timed_out.stderr,
+                   "lock contention must report the timeout")
 
     listing = fixture.run("atom-attempts", "list")
     fixture.expect_exit(listing, 0, "list attempts")

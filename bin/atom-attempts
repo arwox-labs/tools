@@ -52,9 +52,10 @@ def lock_operation(lock):
             return
         except BlockingIOError:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining > 0:
+                time.sleep(min(0.05, remaining))
+            if time.monotonic() >= deadline:
                 raise TimeoutError("operation lock timed out after 5s")
-            time.sleep(min(0.05, remaining))
 
 
 try:
@@ -75,7 +76,8 @@ try:
             data = read_record(path, args.op) if path.exists() else {"operation": args.op, "records": []}
             records = data["records"]
             count = failures(data)
-            blocked = count >= 2 or any(record["result"] == "reserved" for record in records)
+            pending = any(record["result"] == "reserved" for record in records)
+            blocked = count >= 2 or pending
             if args.command == "check":
                 print("ATTEMPTS: BLOCKED" if blocked else f"ATTEMPTS: {count}")
                 sys.exit(3 if blocked else 0)
@@ -96,7 +98,7 @@ try:
                     raise ValueError("reservation ID is unknown or already completed")
                 reservation.update(result=args.result, note=args.note, completed_at=now)
             else:
-                if args.result == "fail" and blocked:
+                if pending or (args.result == "fail" and blocked):
                     print("ATTEMPTS: BLOCKED")
                     sys.exit(3)
                 records.append({"time": now, "result": args.result, "note": args.note})

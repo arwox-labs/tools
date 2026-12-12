@@ -1206,3 +1206,434 @@ docs/codex-audit/20261208/07-builder-codex-exec-wrap.md:3:Добавлены т�
 docs/codex-audit/20261208/07-builder-codex-exec-wrap.md:13:1. `codex-exec-wrap-test: 3 passed, 0 failed`
 
 
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc 'cat bin/codex-exec-wrap' in /root/workspaces/tools
+ succeeded in 0ms:
+#!/usr/bin/env bash
+set -u
+
+usage() {
+    printf 'usage: codex-exec-wrap <atom-file> -- <arguments for codex exec>\n' >&2
+}
+
+if [[ $# -lt 1 ]]; then
+    usage
+    exit 2
+fi
+
+atom=$1
+shift
+
+if [[ ${1:-} != -- ]]; then
+    usage
+    exit 2
+fi
+shift
+
+if ! "$(dirname "$0")/roadmap-check" "$atom" >/dev/null 2>&1; then
+    printf 'CODEX-EXEC-WRAP: no roadmap %s\n' "$atom" >&2
+    exit 2
+fi
+
+exec codex "$@"
+
+exec
+/bin/bash -lc 'cat bin/codex-opencode' in /root/workspaces/tools
+ succeeded in 0ms:
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1-}" in -h|--help) echo "usage: codex-opencode <atom-file> --project DIR"; exit 0;; esac
+
+usage() {
+    printf 'usage: codex-opencode <atom-file> --project <dir> [--readonly]\n' >&2
+}
+
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+    usage
+    exit 2
+fi
+
+atom=$1
+shift
+if [[ ${1:-} != --project || -z ${2:-} ]]; then
+    usage
+    exit 2
+fi
+project=$2
+shift 2
+readonly_mode=false
+if [[ ${1:-} == --readonly && $# -eq 1 ]]; then
+    readonly_mode=true
+elif [[ $# -ne 0 ]]; then
+    usage
+    exit 2
+fi
+
+if [[ ! -r $atom || ! -f $atom ]]; then
+    printf 'codex-opencode: atom file is not readable: %s\n' "$atom" >&2
+    exit 2
+fi
+if [[ ! -d $project ]]; then
+    printf 'codex-opencode: project directory does not exist: %s\n' "$project" >&2
+    exit 2
+fi
+prompt=$(<"$atom")
+
+mode=workspace-write
+args=(timeout 900 codex exec --ignore-user-config --skip-git-repo-check
+    -C "$project" --add-dir "$project"
+    -m gpt-6-luna
+    -c model_reasoning_effort="medium"
+    -c approval_policy="never"
+    -c sandbox_workspace_write.network_access=true)
+if [[ $readonly_mode == true ]]; then
+    mode=read-only
+else
+    roots="[\"$project\",\"$project/.agent-work\",\"/root/workspaces/projects/.beads\",\"/root/workspaces/tools/.beads\",\"/root/workspaces/tools/docs\",\"/root/workspaces/tools/state\",\"/root/.local/share/opencode/log\"]"
+    args+=(-c "sandbox_workspace_write.writable_roots=$roots")
+fi
+args+=(-s "$mode" "$prompt")
+
+rc=0
+"${args[@]}" || rc=$?
+printf 'RUNNER profile=opencode model=gpt-6-luna sandbox=%s rc=%s atom=%s\n' "$mode" "$rc" "$atom"
+exit "$rc"
+
+  ✓ Read wrapper sections and applicable workflow
+  → Implement bounded execution and outcome recording
+  • Run acceptance and print diff stat
+apply patch
+patch: completed
+/root/workspaces/tools/bin/codex-exec-wrap
+/root/workspaces/tools/bin/codex-opencode
+diff --git a/bin/codex-exec-wrap b/bin/codex-exec-wrap
+index a6f7664e6090df1ba346f1526a72f9155ce948e1..5ec2e702572f1c0de327cc6b416fe3e5dc526dfc
+--- a/bin/codex-exec-wrap
++++ b/bin/codex-exec-wrap
+@@ -19,9 +19,29 @@
+ fi
+ shift
+ 
++if [[ ${1:-} != exec || $# -lt 2 ]]; then
++    usage
++    exit 2
++fi
++
+ if ! "$(dirname "$0")/roadmap-check" "$atom" >/dev/null 2>&1; then
+     printf 'CODEX-EXEC-WRAP: no roadmap %s\n' "$atom" >&2
+     exit 2
+ fi
+ 
+-exec codex "$@"
++seconds=${CODEX_TIMEOUT_SECONDS-900}
++if [[ ! $seconds =~ ^[1-9][0-9]{0,8}$ ]]; then
++    printf 'CODEX-EXEC-WRAP: CODEX_TIMEOUT_SECONDS must be a positive integer of at most 9 digits\n' >&2
++    exit 2
++fi
++
++rc=0
++timeout "$seconds" bash -c '
++    # Give Codex its own process group so a timeout can kill its children too.
++    set -m
++    trap "kill -KILL %1 2>/dev/null; exit 124" TERM
++    "$@" &
++    wait "$!"
++' bash codex "$@" || rc=$?
++printf 'RUNNER profile=exec-wrap rc=%s atom=%s\n' "$rc" "$atom"
++exit "$rc"
+diff --git a/bin/codex-opencode b/bin/codex-opencode
+index 0fe46d81dc31cc8081feef481deac850b0677179..6b090889948f4475d24a7594f9b6ed528b319018
+--- a/bin/codex-opencode
++++ b/bin/codex-opencode
+@@ -35,10 +35,15 @@
+     printf 'codex-opencode: project directory does not exist: %s\n' "$project" >&2
+     exit 2
+ fi
++seconds=${CODEX_TIMEOUT_SECONDS-900}
++if [[ ! $seconds =~ ^[1-9][0-9]{0,8}$ ]]; then
++    printf 'codex-opencode: CODEX_TIMEOUT_SECONDS must be a positive integer of at most 9 digits\n' >&2
++    exit 2
++fi
+ prompt=$(<"$atom")
+ 
+ mode=workspace-write
+-args=(timeout 900 codex exec --ignore-user-config --skip-git-repo-check
++args=(codex exec --ignore-user-config --skip-git-repo-check
+     -C "$project" --add-dir "$project"
+     -m gpt-6-luna
+     -c model_reasoning_effort="medium"
+@@ -53,6 +58,12 @@
+ args+=(-s "$mode" "$prompt")
+ 
+ rc=0
+-"${args[@]}" || rc=$?
++timeout "$seconds" bash -c '
++    # Give Codex its own process group so a timeout can kill its children too.
++    set -m
++    trap "kill -KILL %1 2>/dev/null; exit 124" TERM
++    "$@" &
++    wait "$!"
++' bash "${args[@]}" || rc=$?
+ printf 'RUNNER profile=opencode model=gpt-6-luna sandbox=%s rc=%s atom=%s\n' "$mode" "$rc" "$atom"
+ exit "$rc"
+
+  ✓ Read wrapper sections and applicable workflow
+  ✓ Implement bounded execution and outcome recording
+  → Run acceptance and print diff stat
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "python3 - <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path.cwd()
+with tempfile.TemporaryDirectory(prefix=\"wrappers-probe-\") as directory:
+    fixture = Path(directory)
+    atom = fixture / \"atom.md\"
+    atom.write_text(\"## Roadmap\\n- [ ] Start\\n- [ ] Finish\\n\")
+    model = fixture / \"codex\"
+    model.write_text(\"\"\"#"'!/bin/bash
+trap '"'' TERM
+sleep 30 &
+printf '%s %s\\n' \""'$$" "$!" > "$WRAPPER_PIDS"
+wait
+""")
+    model.chmod(0o700)
+    pids = fixture / "pids"
+    env = dict(os.environ, PATH=f"{fixture}{os.pathsep}{os.defpath}",
+               CODEX_TIMEOUT_SECONDS="1", WRAPPER_PIDS=str(pids))
+    cases = {
+        "exec-wrap": [root / "bin/codex-exec-wrap", atom, "--", "exec", "stub"],
+        "opencode": [root / "bin/codex-opencode", atom, "--project", fixture],
+    }
+    for profile, args in cases.items():
+        result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=4)
+        assert result.returncode == 124, (profile, result)
+        assert f"RUNNER profile={profile} " in result.stdout and "rc=124" in result.stdout, result
+        observed = pids.read_text().split()
+        assert len(observed) == 2, observed
+        for pid in observed:
+            status = Path(f"/proc/{pid}/stat")
+            try:
+                state = status.read_text().rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                continue
+            assert state in ("Z", "X"), (profile, pid, state)
+        pids.unlink()
+        rejected = subprocess.run(args, env=dict(env, CODEX_TIMEOUT_SECONDS="0"),
+                                  capture_output=True, timeout=4)
+        assert rejected.returncode == 2 and not pids.exists(), (profile, rejected)
+        print(f"{profile}: timeout=124, outcome=recorded, live children=0, zero duration rejected")
+    for args in (["exec", "stub"], [atom, "--", "exec"], [atom, "--", "--help"]):
+        result = subprocess.run([cases["exec-wrap"][0], *args], env=env,
+                                capture_output=True, timeout=4)
+        assert result.returncode == 2 and not pids.exists(), result
+    print("exec-wrap: bare and malformed calls rejected before launch")
+PY' in /root/workspaces/tools
+exec
+/bin/bash -lc bin/codex-exec-wrap-test in /root/workspaces/tools
+exec
+/bin/bash -lc 'bash -n bin/codex-exec-wrap && bash -n bin/codex-opencode && python3 tests/launch-contract.py direct-timeout' in /root/workspaces/tools
+ succeeded in 99ms:
+ok - missing roadmap rejected with rc=2
+ok - roadmap permits transparent codex argument forwarding
+ok - no arguments prints usage with rc=2
+codex-exec-wrap-test: 3 passed, 0 failed
+
+ succeeded in 631ms:
+direct-timeout: exit 0
+
+ succeeded in 2141ms:
+exec-wrap: timeout=124, outcome=recorded, live children=0, zero duration rejected
+opencode: timeout=124, outcome=recorded, live children=0, zero duration rejected
+exec-wrap: bare and malformed calls rejected before launch
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc 'cat bin/codex-exec-wrap' in /root/workspaces/tools
+exec
+/bin/bash -lc 'cat bin/codex-opencode' in /root/workspaces/tools
+ succeeded in 134ms:
+#!/usr/bin/env bash
+set -u
+
+usage() {
+    printf 'usage: codex-exec-wrap <atom-file> -- <arguments for codex exec>\n' >&2
+}
+
+if [[ $# -lt 1 ]]; then
+    usage
+    exit 2
+fi
+
+atom=$1
+shift
+
+if [[ ${1:-} != -- ]]; then
+    usage
+    exit 2
+fi
+shift
+
+if [[ ${1:-} != exec || $# -lt 2 ]]; then
+    usage
+    exit 2
+fi
+
+if ! "$(dirname "$0")/roadmap-check" "$atom" >/dev/null 2>&1; then
+    printf 'CODEX-EXEC-WRAP: no roadmap %s\n' "$atom" >&2
+    exit 2
+fi
+
+seconds=${CODEX_TIMEOUT_SECONDS-900}
+if [[ ! $seconds =~ ^[1-9][0-9]{0,8}$ ]]; then
+    printf 'CODEX-EXEC-WRAP: CODEX_TIMEOUT_SECONDS must be a positive integer of at most 9 digits\n' >&2
+    exit 2
+fi
+
+rc=0
+timeout "$seconds" bash -c '
+    # Give Codex its own process group so a timeout can kill its children too.
+    set -m
+    trap "kill -KILL %1 2>/dev/null; exit 124" TERM
+    "$@" &
+    wait "$!"
+' bash codex "$@" || rc=$?
+printf 'RUNNER profile=exec-wrap rc=%s atom=%s\n' "$rc" "$atom"
+exit "$rc"
+
+ succeeded in 108ms:
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1-}" in -h|--help) echo "usage: codex-opencode <atom-file> --project DIR"; exit 0;; esac
+
+usage() {
+    printf 'usage: codex-opencode <atom-file> --project <dir> [--readonly]\n' >&2
+}
+
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+    usage
+    exit 2
+fi
+
+atom=$1
+shift
+if [[ ${1:-} != --project || -z ${2:-} ]]; then
+    usage
+    exit 2
+fi
+project=$2
+shift 2
+readonly_mode=false
+if [[ ${1:-} == --readonly && $# -eq 1 ]]; then
+    readonly_mode=true
+elif [[ $# -ne 0 ]]; then
+    usage
+    exit 2
+fi
+
+if [[ ! -r $atom || ! -f $atom ]]; then
+    printf 'codex-opencode: atom file is not readable: %s\n' "$atom" >&2
+    exit 2
+fi
+if [[ ! -d $project ]]; then
+    printf 'codex-opencode: project directory does not exist: %s\n' "$project" >&2
+    exit 2
+fi
+seconds=${CODEX_TIMEOUT_SECONDS-900}
+if [[ ! $seconds =~ ^[1-9][0-9]{0,8}$ ]]; then
+    printf 'codex-opencode: CODEX_TIMEOUT_SECONDS must be a positive integer of at most 9 digits\n' >&2
+    exit 2
+fi
+prompt=$(<"$atom")
+
+mode=workspace-write
+args=(codex exec --ignore-user-config --skip-git-repo-check
+    -C "$project" --add-dir "$project"
+    -m gpt-6-luna
+    -c model_reasoning_effort="medium"
+    -c approval_policy="never"
+    -c sandbox_workspace_write.network_access=true)
+if [[ $readonly_mode == true ]]; then
+    mode=read-only
+else
+    roots="[\"$project\",\"$project/.agent-work\",\"/root/workspaces/projects/.beads\",\"/root/workspaces/tools/.beads\",\"/root/workspaces/tools/docs\",\"/root/workspaces/tools/state\",\"/root/.local/share/opencode/log\"]"
+    args+=(-c "sandbox_workspace_write.writable_roots=$roots")
+fi
+args+=(-s "$mode" "$prompt")
+
+rc=0
+timeout "$seconds" bash -c '
+    # Give Codex its own process group so a timeout can kill its children too.
+    set -m
+    trap "kill -KILL %1 2>/dev/null; exit 124" TERM
+    "$@" &
+    wait "$!"
+' bash "${args[@]}" || rc=$?
+printf 'RUNNER profile=opencode model=gpt-6-luna sandbox=%s rc=%s atom=%s\n' "$mode" "$rc" "$atom"
+exit "$rc"
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "set -o pipefail
+bd close tools-qem --reason-file <(printf '%s\\n' 'Both bash syntax checks and direct-timeout exited 0. Existing exec wrapper checks: 3 passed. Local stubs verified both outcomes rc=124, zero live processes in each tested child group, and pre-launch rejection. Diff against the pre-edit versions: 2 files, 34 insertions, 3 deletions. No Git or live launches.') --json | jq -c 'if type == \"array\" then .[] else . end | {id,status}'" in /root/workspaces/tools
+ succeeded in 648ms:
+{"id":"tools-qem","status":"closed"}
+
+  ✓ Read wrapper sections and applicable workflow
+  ✓ Implement bounded execution and outcome recording
+  ✓ Run acceptance and print diff stat
+codex
+Обе обёртки ограничивают запуск 900 с по умолчанию. При тайм-ауте они завершают группу процессов, печатают `rc=124` и возвращают `124`. Голый вызов отклоняется до запуска.
+
+`bash -n` и `direct-timeout` вернули `0`. Заглушки подтвердили `124` и 0 живых потомков в обеих группах.
+
+- `bin/codex-exec-wrap` `+21 −1`
+- `bin/codex-opencode` `+13 −2`
+
+`tools-qem` закрыт. Git и реальные запуски не использовались.
+hook: Stop
+hook: Stop
+hook: Stop Completed
+hook: Stop Completed
+tokens used
+63,761
+Обе обёртки ограничивают запуск 900 с по умолчанию. При тайм-ауте они завершают группу процессов, печатают `rc=124` и возвращают `124`. Голый вызов отклоняется до запуска.
+
+`bash -n` и `direct-timeout` вернули `0`. Заглушки подтвердили `124` и 0 живых потомков в обеих группах.
+
+- `bin/codex-exec-wrap` `+21 −1`
+- `bin/codex-opencode` `+13 −2`
+
+`tools-qem` закрыт. Git и реальные запуски не использовались.

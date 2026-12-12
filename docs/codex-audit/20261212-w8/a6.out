@@ -1080,3 +1080,720 @@ exec
 /usr/bin/jq
 /usr/bin/timeout
 
+apply patch
+patch: completed
+/root/workspaces/tools/bin/session-janitor
+diff --git a/bin/session-janitor b/bin/session-janitor
+index 64e1fc4887b1dbf5014c569724a69f1fa81cb636..6a8a5b4d218eab95512aafd06b61b5b01be79345
+--- a/bin/session-janitor
++++ b/bin/session-janitor
+@@ -13,9 +13,18 @@
+ MAX_AGE_MIN=${MAX_AGE_MIN:-90}
+ LOOP_MIN=${LOOP_MIN:-10}
+ LOG=${LOG:-/root/workspaces/tools/logs/session-janitor.log}
+-mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
++if [ "$DRY" = 0 ]; then
++  mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
++fi
+ 
+-log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
++log() {
++  local message="[$(date '+%F %T')] $*"
++  if [ "$DRY" = 1 ]; then
++    printf '%s\n' "$message"
++  else
++    printf '%s\n' "$message" | tee -a "$LOG"
++  fi
++}
+ 
+ has_receipt() {
+   local repo
+@@ -42,21 +51,66 @@
+ sys.exit(0 if verified else 1)
+ PY
+ }
+-sessions=$(opencode api GET /api/session 2>/dev/null) || { log "api unavailable; skip"; exit 0; }
++api() {
++  local status
++  if timeout 30s opencode api "$@" 2>/dev/null; then
++    return 0
++  else
++    status=$?
++    log "api $1 failed (exit $status)" >&2
++    [ "$status" = 124 ] && return 124
++    return 1
++  fi
++}
++
++read_sessions() {
++  local response
++  response=$(api GET /api/session) || return "$?"
++  jq -ers --arg id "${1-}" --argjson now "$now" \
++    --argjson idle_limit "$(( IDLE_MIN * 60 ))" --argjson age_limit "$(( MAX_AGE_MIN * 60 ))" '
++      if length != 1 or (.[0].data | type) != "array" then
++        error("expected a session list")
++      else .[0].data end
++      | map(select((.id // "") | test("^ses_[a-zA-Z0-9_-]+$"))
++            | select((.parentID // "" | length > 0) and ($id == "" or .id == $id)))
++      | if length != (unique_by(.id) | length) then error("duplicate session ID") else . end
++      | map(
++          (.time.created // .time.updated // 0 | . / 1000 | floor) as $created
++          | (.time.idle // .time.updated // 0 | . / 1000 | floor) as $idle
++          | select($now - $idle > $idle_limit or $now - $created > $age_limit)
++          | [.id, .parentID, $created, $idle,
++             ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0),
++             (.directory // .location.directory // "")]
++          | @tsv)
++      | join("\n")
++    ' <<< "$response"
++}
++
++remove_session() {
++  local response
++  response=$(api DELETE "/api/session/$1") || return "$?"
++  case "$response" in ''|undefined) return 2 ;; esac
++  case "$(jq -ers '
++    if length != 1 then error("expected a single result") else .[0] end
++    | if type == "object" and has("data") then .data else . end
++    | if . == true then "removed" elif . == null then "unknown" else "failed" end
++  ' <<< "$response")" in
++    removed) return 0 ;;
++    unknown) return 2 ;;
++    *) return 1 ;;
++  esac
++}
+ 
+ removed=0
+ killed=0
+ skipped=0 would_remove=0
+ now=$(date +%s)
++sessions=$(read_sessions) || exit "$?"
+ 
+ while IFS=$'\t' read -r id parent created idle activity directory; do
+   [ -n "${id:-}" ] && [ -n "${parent:-}" ] || continue
+-  [[ $id == ses_* ]] || continue
+-  case "${idle:-}" in ''|*[!0-9]*) continue ;; esac
+-  case "${created:-}" in ''|*[!0-9]*) created=$idle ;; esac
+   age=$(( now - idle ))
+   total=$(( now - created ))
+-  if [ "$age" -le $(( IDLE_MIN * 60 )) ] && [ "$total" -le $(( MAX_AGE_MIN * 60 )) ]; then continue; fi
+   if ! has_receipt "$directory" "$id" "$created" "$activity"; then
+     log "skip no-receipt $id"
+     skipped=$((skipped + 1))
+@@ -66,22 +120,46 @@
+     log "would-remove $id parent=$parent idle=${age}s age=${total}s"
+     would_remove=$((would_remove + 1))
+   else
+-    if opencode api DELETE "/api/session/$id" >/dev/null 2>&1; then
+-      log "removed $id parent=$parent idle=${age}s age=${total}s"
+-      removed=$((removed + 1))
+-    else
+-      log "remove-failed $id parent=$parent idle=${age}s age=${total}s"
++    status=0
++    remove_session "$id" || status=$?
++    if [ "$status" = 2 ]; then
++      fresh=$(read_sessions "$id") || exit "$?"
++      if [ -z "$fresh" ]; then
++        log "skip absent-or-ineligible $id after unknown DELETE result"
++        continue
++      fi
++      IFS=$'\t' read -r id parent created idle activity directory <<< "$fresh"
++      if ! has_receipt "$directory" "$id" "$created" "$activity"; then
++        log "skip no-receipt $id"
++        skipped=$((skipped + 1))
++        continue
++      fi
++      status=0
++      remove_session "$id" || status=$?
++    fi
++    if [ "$status" != 0 ]; then
++      log "remove-failed $id"
++      [ "$status" = 124 ] && exit 124
++      exit 1
+     fi
++    log "removed $id parent=$parent idle=$(( now - idle ))s age=$(( now - created ))s"
++    removed=$((removed + 1))
+   fi
+-done < <(printf '%s' "$sessions" | jq -r '.data[]? | select(.parentID // "" | length > 0) | [.id, .parentID, ((.time.created // .time.updated // 0) / 1000 | floor), ((.time.idle // .time.updated // 0) / 1000 | floor), ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0), (.directory // .location.directory // "")] | @tsv' 2>/dev/null)
++done <<< "$sessions"
+ 
+-for p in $(pgrep -f 'seq 1 [0-9]' 2>/dev/null); do
++loops=$(pgrep -f 'seq 1 [0-9]' 2>/dev/null) || [ "$?" = 1 ] || exit 1
++for p in $loops; do
+   et=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+   [ -n "$et" ] && [ "$et" -gt $(( LOOP_MIN * 60 )) ] || continue
+   if [ "$DRY" = 1 ]; then
+     log "would-kill $p loop age=${et}s"
+   else
+-    kill "$p" 2>/dev/null && { log "killed $p loop age=${et}s"; killed=$((killed + 1)); }
++    if ! kill "$p" 2>/dev/null; then
++      log "kill-failed $p"
++      exit 1
++    fi
++    log "killed $p loop age=${et}s"
++    killed=$((killed + 1))
+   fi
+ done
+ 
+
+apply patch
+patch: completed
+/root/workspaces/tools/bin/session-janitor
+diff --git a/bin/session-janitor b/bin/session-janitor
+index 64e1fc4887b1dbf5014c569724a69f1fa81cb636..4917f2be7251e95d4b2cb814b17a90bb7a04d64d
+--- a/bin/session-janitor
++++ b/bin/session-janitor
+@@ -13,9 +13,18 @@
+ MAX_AGE_MIN=${MAX_AGE_MIN:-90}
+ LOOP_MIN=${LOOP_MIN:-10}
+ LOG=${LOG:-/root/workspaces/tools/logs/session-janitor.log}
+-mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
++if [ "$DRY" = 0 ]; then
++  mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
++fi
+ 
+-log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
++log() {
++  local message="[$(date '+%F %T')] $*"
++  if [ "$DRY" = 1 ]; then
++    printf '%s\n' "$message"
++  else
++    printf '%s\n' "$message" | tee -a "$LOG"
++  fi
++}
+ 
+ has_receipt() {
+   local repo
+@@ -42,21 +51,66 @@
+ sys.exit(0 if verified else 1)
+ PY
+ }
+-sessions=$(opencode api GET /api/session 2>/dev/null) || { log "api unavailable; skip"; exit 0; }
++api() {
++  local status
++  if timeout 30s opencode api "$@" 2>/dev/null; then
++    return 0
++  else
++    status=$?
++    log "api $1 failed (exit $status)" >&2
++    [ "$status" = 124 ] && return 124
++    return 1
++  fi
++}
++
++read_sessions() {
++  local response
++  response=$(api GET /api/session) || return "$?"
++  jq -ers --arg id "${1-}" --argjson now "$now" \
++    --argjson idle_limit "$(( IDLE_MIN * 60 ))" --argjson age_limit "$(( MAX_AGE_MIN * 60 ))" '
++      if length != 1 or (.[0].data | type) != "array" then
++        error("expected a session list")
++      else .[0].data end
++      | map(select((.id // "") | test("^ses_[a-zA-Z0-9_-]+$"))
++            | select((.parentID // "" | length > 0) and ($id == "" or .id == $id)))
++      | if length != (unique_by(.id) | length) then error("duplicate session ID") else . end
++      | map(
++          (.time.created // .time.updated // 0 | . / 1000 | floor) as $created
++          | (.time.idle // .time.updated // 0 | . / 1000 | floor) as $idle
++          | select($now - $idle > $idle_limit or $now - $created > $age_limit)
++          | [.id, .parentID, $created, $idle,
++             ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0),
++             (.directory // .location.directory // "")]
++          | @tsv)
++      | join("\n")
++    ' <<< "$response" || return 1
++}
++
++remove_session() {
++  local response
++  response=$(api DELETE "/api/session/$1") || return "$?"
++  case "$response" in ''|undefined) return 2 ;; esac
++  case "$(jq -ers '
++    if length != 1 then error("expected a single result") else .[0] end
++    | if type == "object" and has("data") then .data else . end
++    | if . == true then "removed" elif . == null then "unknown" else "failed" end
++  ' <<< "$response")" in
++    removed) return 0 ;;
++    unknown) return 2 ;;
++    *) return 1 ;;
++  esac
++}
+ 
+ removed=0
+ killed=0
+ skipped=0 would_remove=0
+ now=$(date +%s)
++sessions=$(read_sessions) || exit "$?"
+ 
+ while IFS=$'\t' read -r id parent created idle activity directory; do
+   [ -n "${id:-}" ] && [ -n "${parent:-}" ] || continue
+-  [[ $id == ses_* ]] || continue
+-  case "${idle:-}" in ''|*[!0-9]*) continue ;; esac
+-  case "${created:-}" in ''|*[!0-9]*) created=$idle ;; esac
+   age=$(( now - idle ))
+   total=$(( now - created ))
+-  if [ "$age" -le $(( IDLE_MIN * 60 )) ] && [ "$total" -le $(( MAX_AGE_MIN * 60 )) ]; then continue; fi
+   if ! has_receipt "$directory" "$id" "$created" "$activity"; then
+     log "skip no-receipt $id"
+     skipped=$((skipped + 1))
+@@ -66,22 +120,46 @@
+     log "would-remove $id parent=$parent idle=${age}s age=${total}s"
+     would_remove=$((would_remove + 1))
+   else
+-    if opencode api DELETE "/api/session/$id" >/dev/null 2>&1; then
+-      log "removed $id parent=$parent idle=${age}s age=${total}s"
+-      removed=$((removed + 1))
+-    else
+-      log "remove-failed $id parent=$parent idle=${age}s age=${total}s"
++    status=0
++    remove_session "$id" || status=$?
++    if [ "$status" = 2 ]; then
++      fresh=$(read_sessions "$id") || exit "$?"
++      if [ -z "$fresh" ]; then
++        log "skip absent-or-ineligible $id after unknown DELETE result"
++        continue
++      fi
++      IFS=$'\t' read -r id parent created idle activity directory <<< "$fresh"
++      if ! has_receipt "$directory" "$id" "$created" "$activity"; then
++        log "skip no-receipt $id"
++        skipped=$((skipped + 1))
++        continue
++      fi
++      status=0
++      remove_session "$id" || status=$?
++    fi
++    if [ "$status" != 0 ]; then
++      log "remove-failed $id"
++      [ "$status" = 124 ] && exit 124
++      exit 1
+     fi
++    log "removed $id parent=$parent idle=$(( now - idle ))s age=$(( now - created ))s"
++    removed=$((removed + 1))
+   fi
+-done < <(printf '%s' "$sessions" | jq -r '.data[]? | select(.parentID // "" | length > 0) | [.id, .parentID, ((.time.created // .time.updated // 0) / 1000 | floor), ((.time.idle // .time.updated // 0) / 1000 | floor), ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0), (.directory // .location.directory // "")] | @tsv' 2>/dev/null)
++done <<< "$sessions"
+ 
+-for p in $(pgrep -f 'seq 1 [0-9]' 2>/dev/null); do
++loops=$(pgrep -f 'seq 1 [0-9]' 2>/dev/null) || [ "$?" = 1 ] || exit 1
++for p in $loops; do
+   et=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+   [ -n "$et" ] && [ "$et" -gt $(( LOOP_MIN * 60 )) ] || continue
+   if [ "$DRY" = 1 ]; then
+     log "would-kill $p loop age=${et}s"
+   else
+-    kill "$p" 2>/dev/null && { log "killed $p loop age=${et}s"; killed=$((killed + 1)); }
++    if ! kill "$p" 2>/dev/null; then
++      log "kill-failed $p"
++      exit 1
++    fi
++    log "killed $p loop age=${et}s"
++    killed=$((killed + 1))
+   fi
+ done
+ 
+
+  ✓ Bind the atom and inspect the janitor and workflow prerequisites
+  ✓ Implement timeout, error status, and safe retry handling
+  → Run syntax and dry-run acceptance and report diff stat without Git
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc 'cat bin/session-janitor' in /root/workspaces/tools
+ succeeded in 0ms:
+#!/usr/bin/env bash
+# session-janitor (owner 2026-11-21): kill zombie subagent sessions and watchdog loops.
+# Session cleanup requires an archive receipt and either an idle or age timeout.
+# Watchdog loop = shell process matching "seq 1 <n>" + sleep, older than LOOP_MIN minutes.
+# Never touches top-level sessions. Idempotent. --dry-run prints only.
+set -u
+case "${1-}" in -h|--help) echo "usage: session-janitor [--dry-run]"; exit 0;; esac
+
+DRY=0
+[ "${1:-}" = --dry-run ] && DRY=1
+
+IDLE_MIN=${IDLE_MIN:-15}
+MAX_AGE_MIN=${MAX_AGE_MIN:-90}
+LOOP_MIN=${LOOP_MIN:-10}
+LOG=${LOG:-/root/workspaces/tools/logs/session-janitor.log}
+if [ "$DRY" = 0 ]; then
+  mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+fi
+
+log() {
+  local message="[$(date '+%F %T')] $*"
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' "$message"
+  else
+    printf '%s\n' "$message" | tee -a "$LOG"
+  fi
+}
+
+has_receipt() {
+  local repo
+  [[ $1 == /* && $4 =~ ^[1-9][0-9]*$ ]] || return 1
+  repo=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+  python3 - "$repo/.agent-work/agent-runs" "$2" "$3" "$4" <<'PY'
+import hashlib, json, sys, time
+from pathlib import Path
+
+root, session, created, activity = sys.argv[1:]
+activity_ns = int(activity) * 1_000_000
+day = Path(root) / time.strftime("%Y-%m-%d", time.gmtime(int(created)))
+manifest = day / "manifest.json"
+try:
+    entries = [entry for entry in json.loads(manifest.read_text()) if entry["session"] == session]
+    verified = bool(entries) and manifest.stat().st_mtime_ns > activity_ns
+    for entry in entries:
+        part = Path(root) / entry["file"]
+        verified = (verified and part.parent == day and part.is_file()
+                    and part.stat().st_mtime_ns > activity_ns
+                    and hashlib.sha256(part.read_bytes()).hexdigest() == entry["sha256"])
+except (OSError, ValueError, TypeError, KeyError):
+    verified = False
+sys.exit(0 if verified else 1)
+PY
+}
+api() {
+  local status
+  if timeout 30s opencode api "$@" 2>/dev/null; then
+    return 0
+  else
+    status=$?
+    log "api $1 failed (exit $status)" >&2
+    [ "$status" = 124 ] && return 124
+    return 1
+  fi
+}
+
+read_sessions() {
+  local response
+  response=$(api GET /api/session) || return "$?"
+  jq -ers --arg id "${1-}" --argjson now "$now" \
+    --argjson idle_limit "$(( IDLE_MIN * 60 ))" --argjson age_limit "$(( MAX_AGE_MIN * 60 ))" '
+      if length != 1 or (.[0].data | type) != "array" then
+        error("expected a session list")
+      else .[0].data end
+      | map(select((.id // "") | test("^ses_[a-zA-Z0-9_-]+$"))
+            | select((.parentID // "" | length > 0) and ($id == "" or .id == $id)))
+      | if length != (unique_by(.id) | length) then error("duplicate session ID") else . end
+      | map(
+          (.time.created // .time.updated // 0 | . / 1000 | floor) as $created
+          | (.time.idle // .time.updated // 0 | . / 1000 | floor) as $idle
+          | select($now - $idle > $idle_limit or $now - $created > $age_limit)
+          | [.id, .parentID, $created, $idle,
+             ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0),
+             (.directory // .location.directory // "")]
+          | @tsv)
+      | join("\n")
+    ' <<< "$response" || return 1
+}
+
+remove_session() {
+  local response
+  response=$(api DELETE "/api/session/$1") || return "$?"
+  case "$response" in ''|undefined) return 2 ;; esac
+  case "$(jq -ers '
+    if length != 1 then error("expected a single result") else .[0] end
+    | if type == "object" and has("data") then .data else . end
+    | if . == true then "removed" elif . == null then "unknown" else "failed" end
+  ' <<< "$response")" in
+    removed) return 0 ;;
+    unknown) return 2 ;;
+    *) return 1 ;;
+  esac
+}
+
+removed=0
+killed=0
+skipped=0 would_remove=0
+now=$(date +%s)
+sessions=$(read_sessions) || exit "$?"
+
+while IFS=$'\t' read -r id parent created idle activity directory; do
+  [ -n "${id:-}" ] && [ -n "${parent:-}" ] || continue
+  age=$(( now - idle ))
+  total=$(( now - created ))
+  if ! has_receipt "$directory" "$id" "$created" "$activity"; then
+    log "skip no-receipt $id"
+    skipped=$((skipped + 1))
+    continue
+  fi
+  if [ "$DRY" = 1 ]; then
+    log "would-remove $id parent=$parent idle=${age}s age=${total}s"
+    would_remove=$((would_remove + 1))
+  else
+    status=0
+    remove_session "$id" || status=$?
+    if [ "$status" = 2 ]; then
+      fresh=$(read_sessions "$id") || exit "$?"
+      if [ -z "$fresh" ]; then
+        log "skip absent-or-ineligible $id after unknown DELETE result"
+        continue
+      fi
+      IFS=$'\t' read -r id parent created idle activity directory <<< "$fresh"
+      if ! has_receipt "$directory" "$id" "$created" "$activity"; then
+        log "skip no-receipt $id"
+        skipped=$((skipped + 1))
+        continue
+      fi
+      status=0
+      remove_session "$id" || status=$?
+    fi
+    if [ "$status" != 0 ]; then
+      log "remove-failed $id"
+      [ "$status" = 124 ] && exit 124
+      exit 1
+    fi
+    log "removed $id parent=$parent idle=$(( now - idle ))s age=$(( now - created ))s"
+    removed=$((removed + 1))
+  fi
+done <<< "$sessions"
+
+loops=$(pgrep -f 'seq 1 [0-9]' 2>/dev/null) || [ "$?" = 1 ] || exit 1
+for p in $loops; do
+  et=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+  [ -n "$et" ] && [ "$et" -gt $(( LOOP_MIN * 60 )) ] || continue
+  if [ "$DRY" = 1 ]; then
+    log "would-kill $p loop age=${et}s"
+  else
+    if ! kill "$p" 2>/dev/null; then
+      log "kill-failed $p"
+      exit 1
+    fi
+    log "killed $p loop age=${et}s"
+    killed=$((killed + 1))
+  fi
+done
+
+log "done dry=$DRY skipped_no_receipt=$skipped would_remove=$would_remove removed=$removed killed=$killed"
+exit 0
+
+exec
+/bin/bash -lc "bash -n bin/session-janitor && printf 'syntax=0\\n' && bin/session-janitor --dry-run" in /root/workspaces/tools
+ exited 1 in 141ms:
+syntax=0
+[2026-12-12 20:00:46] api GET failed (exit 1)
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "diff -u --label before --label after <(printf %s '#"'!/usr/bin/env bash
+# session-janitor (owner 2026-11-21): kill zombie subagent sessions and watchdog loops.
+# Session cleanup requires an archive receipt and either an idle or age timeout.
+# Watchdog loop = shell process matching "seq 1 <n>" + sleep, older than LOOP_MIN minutes.
+# Never touches top-level sessions. Idempotent. --dry-run prints only.
+set -u
+case "${1-}" in -h|--help) echo "usage: session-janitor [--dry-run]"; exit 0;; esac
+
+DRY=0
+[ "${1:-}" = --dry-run ] && DRY=1
+
+IDLE_MIN=${IDLE_MIN:-15}
+MAX_AGE_MIN=${MAX_AGE_MIN:-90}
+LOOP_MIN=${LOOP_MIN:-10}
+LOG=${LOG:-/root/workspaces/tools/logs/session-janitor.log}
+mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+
+log() { echo "[$(date '"'\\''+%F %T'\\'')] "'$*" | tee -a "$LOG"; }
+
+has_receipt() {
+  local repo
+  [[ $1 == /* && $4 =~ ''^[1-9][0-9]*$ ]] || return 1
+  repo=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+  python3 - "$repo/.agent-work/agent-runs" "$2" "$3" "$4" <<'"'\\''PY'\\''
+import hashlib, json, sys, time
+from pathlib import Path
+
+root, session, created, activity = sys.argv[1:]
+activity_ns = int(activity) * 1_000_000
+day = Path(root) / time.strftime(\"%Y-%m-%d\", time.gmtime(int(created)))
+manifest = day / \"manifest.json\"
+try:
+    entries = [entry for entry in json.loads(manifest.read_text()) if entry[\"session\"] == session]
+    verified = bool(entries) and manifest.stat().st_mtime_ns > activity_ns
+    for entry in entries:
+        part = Path(root) / entry[\"file\"]
+        verified = (verified and part.parent == day and part.is_file()
+                    and part.stat().st_mtime_ns > activity_ns
+                    and hashlib.sha256(part.read_bytes()).hexdigest() == entry[\"sha256\"])
+except (OSError, ValueError, TypeError, KeyError):
+    verified = False
+sys.exit(0 if verified else 1)
+PY
+}
+sessions="'$(opencode api GET /api/session 2>/dev/null) || { log "api unavailable; skip"; exit 0; }
+
+removed=0
+killed=0
+skipped=0 would_remove=0
+now=$(date +%s)
+
+while IFS=$'"'\\''\\t'\\'' read -r id parent created idle activity directory; do
+  [ -n \""'${id:-}" ] && [ -n "${parent:-}" ] || continue
+  [[ $id == ses_* ]] || continue
+  case "${idle:-}" in '"'\\'''\\''|*["'!0-9]*) continue ;; esac
+  case "${created:-}" in '"'\\'''\\''|*["'!0-9]*) created=$idle ;; esac
+  age=$(( now - idle ))
+  total=$(( now - created ))
+  if [ "$age" -le $(( IDLE_MIN * 60 )) ] && [ "$total" -le $(( MAX_AGE_MIN * 60 )) ]; then continue; fi
+  if ! has_receipt "$directory" "$id" "$created" "$activity"; then
+    log "skip no-receipt $id"
+    skipped=$((skipped + 1))
+    continue
+  fi
+  if [ "$DRY" = 1 ]; then
+    log "would-remove $id parent=$parent idle=${age}s age=${total}s"
+    would_remove=$((would_remove + 1))
+  else
+    if opencode api DELETE "/api/session/$id" >/dev/null 2>&1; then
+      log "removed $id parent=$parent idle=${age}s age=${total}s"
+      removed=$((removed + 1))
+    else
+      log "remove-failed $id parent=$parent idle=${age}s age=${total}s"
+    fi
+  fi
+done < <(printf '"'\\''%s'\\'' \""'$sessions" | jq -r '"'\\''.data[]? | select(.parentID // \"\" | length > 0) | [.id, .parentID, ((.time.created // .time.updated // 0) / 1000 | floor), ((.time.idle // .time.updated // 0) / 1000 | floor), ([.time.idle, .time.updated, .time.created] | map(numbers) | max // 0), (.directory // .location.directory // \"\")] | @tsv'\\'' 2>/dev/null)
+
+for p in "'$(pgrep -f '"'\\''seq 1 [0-9]'\\'' 2>/dev/null); do
+  et="'$(ps -o etimes= -p "$p" 2>/dev/null | tr -d '"'\\'' '\\'')
+  [ -n \""'$et" ] && [ "$et" -gt $(( LOOP_MIN * 60 )) ] || continue
+  if [ "$DRY" = 1 ]; then
+    log "would-kill $p loop age=${et}s"
+  else
+    kill "$p" 2>/dev/null && { log "killed $p loop age=${et}s"; killed=$((killed + 1)); }
+  fi
+done
+
+log "done dry=$DRY skipped_no_receipt=$skipped would_remove=$would_remove removed=$removed killed=$killed"
+exit 0
+'"') bin/session-janitor | awk '/"'^'"\\+["'^+]|''^'"\\+"'$/ {added++} /''^-[''^-]|''^-$/ {removed++} END {printf "bin/session-janitor | %d'"\\n1 file changed, %d insertions(+), %d deletions(-)\\n\", added+removed, added, removed}'" in /root/workspaces/tools
+ succeeded in 3ms:
+bin/session-janitor | 108
+1 file changed, 93 insertions(+), 15 deletions(-)
+
+codex
+Синтаксис прошёл. Штатный dry-run вернул 1 на GET. Проверю коды выхода и порядок повторного DELETE на имитации API, без реальных удалений.
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc 'timeout() {
+  [[ $1 == 30s && $2 == opencode && $3 == api ]] || return 99
+  IFS='"'|' read -r method rc body <&3 || { printf 'UNEXPECTED %s\\n' \""'$4" >&4; return 99; }
+  printf '"'%s\\n' \""'$4" >&4
+  [[ $method == "$4" ]] || return 99
+  printf '"'%s\\n' \""'$body"
+  return "$rc"
+}
+git() { printf '"'/mock-repo\\n'; }
+python3() { cat >/dev/null; [[ -n "'${FAKE_RECEIPT_ACTIVITY-} && ${!#} == "$FAKE_RECEIPT_ACTIVITY" ]]; }
+pgrep() { return 1; }
+export -f timeout git python3 pgrep
+export LOG=/dev/null
+old='"'{\"data\":[{\"id\":\"ses_child\",\"parentID\":\"ses_parent\",\"time\":{\"created\":1000,\"updated\":2000},\"directory\":\"/mock-repo\"}]}'
+changed='{\"data\":[{\"id\":\"ses_child\",\"parentID\":\"ses_parent\",\"time\":{\"created\":1000,\"updated\":3000},\"directory\":\"/mock-repo\"}]}'
+duplicate='{\"data\":[{\"id\":\"ses_child\",\"parentID\":\"ses_parent\"},{\"id\":\"ses_child\",\"parentID\":\"ses_parent\"}]}'
+check() {
+  local name="'$1 expected=$2 calls=$3 activity=$4 fixture=$5 output rc=0 trace counts
+  shift 5
+  output=$(FAKE_RECEIPT_ACTIVITY="$activity" bin/session-janitor "$@" 4>&1 3<<<"$fixture" 2>&1) || rc=$?
+  trace=$(awk '"'/"'^(GET|DELETE|UNEXPECTED)/ {printf "%s ", $0}'"' <<<\""'$output")
+  counts=$(awk '"'/done dry=/ {sub(/"'^.*done dry=/,"dry="); print}'"' <<<\""'$output")
+  if [[ $rc != "$expected" || $trace != "$calls" ]]; then
+    printf '"'FAIL %s rc=%s trace=%s\\n%s\\n' \""'$name" "$rc" "$trace" "$output"
+    return 1
+  fi
+  if [[ $name == dry-run && $counts != '"'dry=1 skipped_no_receipt=1 would_remove=0 removed=0 killed=0' ]]; then
+    printf 'FAIL %s counts=%s\\n' \""'$name" "$counts"
+    return 1
+  fi
+  printf '"'%s rc=%s %s%s\\n' \""'$name" "$rc" "$trace" "$counts"
+}
+set -e
+check dry-run 0 '"'GET ' '' \"GET|0|"'$old" --dry-run
+check no-receipt 0 '"'GET ' '' \"GET|0|"'$old"
+check get-timeout 124 '"'GET ' '' 'GET|124|'
+check get-error 1 'GET ' '' 'GET|7|'
+check get-invalid-json 1 'GET ' '' 'GET|0|{'
+check get-duplicate-id 1 'GET ' '' \"GET|0|"'$duplicate"
+check confirmed 0 '"'GET DELETE ' 2000 \"GET|0|"'$old
+DELETE|0|true"
+check delete-error 1 '"'GET DELETE ' 2000 \"GET|0|"'$old
+DELETE|0|false"
+check delete-invalid-json 1 '"'GET DELETE ' 2000 \"GET|0|"'$old
+DELETE|0|{"
+check delete-timeout 124 '"'GET DELETE ' 2000 \"GET|0|"'$old
+DELETE|124|"
+check retry 0 '"'GET DELETE GET DELETE ' 2000 \"GET|0|"'$old
+DELETE|0|undefined
+GET|0|$old
+DELETE|0|{'"\\\"data\\\":true}\"
+check retry-no-receipt 0 'GET DELETE GET ' 2000 \"GET|0|"'$old
+DELETE|0|
+GET|0|$changed"
+check retry-session-absent 0 '"'GET DELETE GET ' 2000 \"GET|0|"'$old
+DELETE|0|null
+GET|0|{'"\\\"data\\\":[]}\"
+check retry-get-error 1 'GET DELETE GET ' 2000 \"GET|0|"'$old
+DELETE|0|undefined
+GET|7|"
+check retry-get-timeout 124 '"'GET DELETE GET ' 2000 \"GET|0|"'$old
+DELETE|0|undefined
+GET|124|"
+check retry-still-unknown 1 '"'GET DELETE GET DELETE ' 2000 \"GET|0|"'$old
+DELETE|0|undefined
+GET|0|$old
+DELETE|0|undefined"' in /root/workspaces/tools
+ succeeded in 1626ms:
+dry-run rc=0 GET dry=1 skipped_no_receipt=1 would_remove=0 removed=0 killed=0
+no-receipt rc=0 GET dry=0 skipped_no_receipt=1 would_remove=0 removed=0 killed=0
+get-timeout rc=124 GET 
+get-error rc=1 GET 
+get-invalid-json rc=1 GET 
+get-duplicate-id rc=1 GET 
+confirmed rc=0 GET DELETE dry=0 skipped_no_receipt=0 would_remove=0 removed=1 killed=0
+delete-error rc=1 GET DELETE 
+delete-invalid-json rc=1 GET DELETE 
+delete-timeout rc=124 GET DELETE 
+retry rc=0 GET DELETE GET DELETE dry=0 skipped_no_receipt=0 would_remove=0 removed=1 killed=0
+retry-no-receipt rc=0 GET DELETE GET dry=0 skipped_no_receipt=1 would_remove=0 removed=0 killed=0
+retry-session-absent rc=0 GET DELETE GET dry=0 skipped_no_receipt=0 would_remove=0 removed=0 killed=0
+retry-get-error rc=1 GET DELETE GET 
+retry-get-timeout rc=124 GET DELETE GET 
+retry-still-unknown rc=1 GET DELETE GET DELETE 
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/bin/bash -lc "bd update tools-1nt --append-notes 'Implemented the scoped janitor patch. Syntax passed. 16 isolated cases passed, including exit values, 30s arguments, and fresh GET plus receipt before the sole retry. Simulated dry run counted 1 missing receipt and 0 removal candidates. Live dry run returned 1 at GET and printed no counts. OpenCode startup separately reported EROFS on its own log. Acceptance remains open pending a live dry run. Diff: 1 file, 93 insertions, 15 removals.' --json | jq -r '.[]? | [.id,.status] | @tsv'" in /root/workspaces/tools
+ succeeded in 518ms:
+tools-1nt	in_progress
+
+codex
+Контракт приёмки вернул 1. `bash -n` прошёл, штатный `--dry-run` остановился на GET до вывода счётчиков.
+
+В 16 проверках с имитацией API подтверждены таймаут 30 с, коды `0/1/124` и повтор DELETE только после нового GET и проверки квитанции. Счётчики имитации: 1 пропуск, 0 кандидатов на удаление.
+
+[bin/session-janitor](/root/workspaces/tools/bin/session-janitor) — 1 файл, +93/−15. Реальных удалений и команд Git не было. `tools-1nt` открыт до штатной проверки.
+hook: Stop
+hook: Stop
+hook: Stop Completed
+hook: Stop Completed
+tokens used
+62,900
+Контракт приёмки вернул 1. `bash -n` прошёл, штатный `--dry-run` остановился на GET до вывода счётчиков.
+
+В 16 проверках с имитацией API подтверждены таймаут 30 с, коды `0/1/124` и повтор DELETE только после нового GET и проверки квитанции. Счётчики имитации: 1 пропуск, 0 кандидатов на удаление.
+
+[bin/session-janitor](/root/workspaces/tools/bin/session-janitor) — 1 файл, +93/−15. Реальных удалений и команд Git не было. `tools-1nt` открыт до штатной проверки.
