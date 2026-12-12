@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -u
-export TODO_GATE_STATE_DIR="${TODO_GATE_STATE_DIR:-$(mktemp -d)}"
-state_dir_name=TODO_GATE_"STATE_DIR"
-trap 'rm -rf "${!state_dir_name}"' EXIT
-mkdir -p "${!state_dir_name}" 2>/dev/null || export "${state_dir_name}=$(mktemp -d)"
+TODO_GATE_STATE_DIR=$(mktemp -d) || exit 1
+export TODO_GATE_STATE_DIR
+trap 'rm -rf "$TODO_GATE_STATE_DIR"' EXIT
 gate=/root/workspaces/tools/bin/todo-gate
 passed=0
 total=18
@@ -34,7 +33,7 @@ rc=$?
 check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=3'* ]] && echo 0 || echo 1 )"
 
 session="todo-gate-first-$$"
-marker="${!state_dir_name}/$session.repeat"
+marker="$TODO_GATE_STATE_DIR/$session.repeat"
 rm -f "$marker"
 output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
 rc=$?
@@ -66,21 +65,23 @@ check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE: empty todo'* ]] && echo 0 |
 check_completed_shell() {
   node --input-type=module - "$@" <<'NODE'
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
-import { rmSync } from "node:fs"
 import { gateTool, NO_ACTIVE_TODO } from "/root/workspaces/tools/opencode-plugins/todo-gate/index.js"
 
 const [label, expected, ...commands] = process.argv.slice(2)
-const session = `todo-gate-completed-test-${randomUUID()}`
-try {
-  gateTool(session, "todowrite", { todos: [{ content: "Finish work", status: "completed" }] })
-  for (const command of commands) {
-    const run = () => gateTool(session, "shell", { command })
-    if (expected === "allowed") assert.doesNotThrow(run, label)
-    else assert.throws(run, { message: NO_ACTIVE_TODO }, label)
-  }
-} finally {
-  rmSync(`/tmp/opencode/todo/${session}.json`, { force: true })
+const scope = { provider: "opencode", session: "test-session", task: "test-task" }
+const read = () => ({
+  ...scope,
+  revision: 1,
+  claim_revision: 1,
+  retained_ids: ["T1"],
+  items: [{ id: "T1", content: "Finish work", status: "completed", evidence: "E1" }],
+  targets: { T1: "work" },
+  checks: { E1: { item: "T1", target: "work", check: "fixture", result: "exit 0", outcome: "pass" } },
+})
+for (const command of commands) {
+  const run = () => gateTool(scope, "shell", { command }, read)
+  if (expected === "allowed") assert.doesNotThrow(run, label)
+  else assert.throws(run, { message: NO_ACTIVE_TODO }, label)
 }
 NODE
   check "$?"
@@ -89,6 +90,168 @@ NODE
 check_completed_shell 'completed list allows read-only shell' allowed 'git status' 'wc -l input.txt'
 check_completed_shell 'completed list still blocks a writer' blocked 'sed -i s/old/new/ input.txt'
 
+claim_results=$(python3 - "$gate" <<'PY'
+import json
+import os
+import subprocess
+import sys
+from copy import deepcopy
+
+gate = sys.argv[1]
+binding = ("--provider", "P", "--session", "S", "--task", "A")
+build = {"id": "T1", "content": "Build export", "status": "completed", "evidence": "E1"}
+verify = {"id": "T2", "content": "Verify export", "status": "in_progress"}
+replacement = {"id": "T3", "content": "Recheck export", "status": "completed", "evidence": "E3"}
+cancelled = {"status": "cancelled", "reason": "Replaced check", "replacement_id": "T3"}
+build_check = {"item": "T1", "target": "build@v3", "check": "build",
+               "result": "exit 0", "outcome": "pass"}
+verify_check = dict(build_check, item="T2", target="verify@v3", check="verify")
+base = {
+    "provider": "P", "session": "S", "task": "A", "revision": 17, "claim_revision": 17,
+    "retained_ids": ["T1", "T2"], "items": [build, verify],
+    "targets": {"T1": "build@v3", "T2": "verify@v3"},
+    "checks": {"E1": build_check},
+}
+passed = failed = 0
+
+
+def fixture(changes=None, **fields):
+    record = deepcopy(base)
+    if changes is not None:
+        record["items"][1].update(changes)
+    record.update(fields)
+    return record
+
+
+def verify_with(check=verify_check):
+    return fixture({"status": "completed", "evidence": "E2"},
+                   checks={"E1": build_check, "E2": check})
+
+
+closed = verify_with()
+superseded = fixture(
+    items=[build, dict(verify, **cancelled), replacement],
+    targets=dict(base["targets"], T3="verify@v3"),
+    checks={"E1": build_check, "E3": dict(verify_check, item="T3")},
+)
+
+
+def check(label, record, expected, args=binding, **env):
+    global passed, failed
+    command = [gate, "--claim", *args]
+    kwargs = {"capture_output": True, "text": True, "env": dict(os.environ, **env)}
+    if record is None:
+        result = subprocess.run(["bash", "-c", 'exec "$@" 3<&-', "_", *command], **kwargs)
+    else:
+        payload = record if isinstance(record, bytes) else json.dumps(record).encode()
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb") as sink:
+            sink.write(payload)
+            sink.close()
+            result = subprocess.run(
+                ["bash", "-c", 'fd=$1; shift; exec "$@" 3<&"$fd"', "_", str(reader), *command],
+                pass_fds=(reader,), **kwargs,
+            )
+    actual = (result.returncode, result.stdout, result.stderr)
+    if actual == expected:
+        passed += 1
+    else:
+        failed += 1
+        print(f"{label}: expected {expected!r}, got {actual!r}", file=sys.stderr)
+
+
+def deny(label, record, reason, item_id="-", status="-", content=""):
+    diagnostic = f"TODO-GATE: DENY id={item_id} status={status} reason={reason} item={json.dumps(content)}"
+    check(label, record, (1, "", diagnostic + "\n"))
+
+
+def deny_verify(label, record, reason, status, content=verify["content"]):
+    deny(label, record, reason, "T2", status, content)
+
+
+success = (0, "TODO-GATE: PASS revision=17 open=0\n", "")
+unavailable = (2, "", "TODO-GATE: ERROR reason=source_unavailable\n")
+deny_verify("open item", base, "open", "in_progress")
+check("all evidenced", closed, success)
+check("equivalent replacement", superseded, success)
+
+for changes in ({}, {"evidence": None}, {"evidence": " \t"}):
+    deny_verify("missing evidence", fixture(dict(changes, status="completed")),
+                "missing_evidence", "completed")
+deny_verify("another item's evidence", fixture({"status": "completed", "evidence": "E1"}),
+            "invalid_evidence", "completed")
+for check_fields in ({"target": "verify@v2"}, {"result": ""}, {"check": " "}, {"outcome": "fail"}):
+    deny_verify("invalid check", verify_with(dict(verify_check, **check_fields)),
+                "invalid_evidence", "completed")
+deny_verify("unknown evidence", fixture({"status": "completed", "evidence": "unknown"}),
+            "invalid_evidence", "completed")
+
+for reason in (None, " \t"):
+    record = deepcopy(superseded)
+    record["items"][1]["reason"] = reason
+    deny_verify("missing cancellation reason", record, "missing_reason", "cancelled")
+for replacement_id in (None, "foreign-id", "T2", "T1"):
+    deny_verify("missing, foreign, self or unrelated replacement",
+                fixture(dict(cancelled, replacement_id=replacement_id)),
+                "invalid_replacement", "cancelled")
+record = deepcopy(superseded)
+record["items"][2].update(cancelled, replacement_id="T2")
+deny_verify("cyclic replacement", record, "invalid_replacement", "cancelled")
+record["items"][2] = dict(replacement, status="in_progress")
+deny_verify("open replacement", record, "replacement_open", "cancelled")
+record["items"][2] = dict(replacement, evidence="unrecorded")
+deny_verify("unverified replacement", record, "invalid_replacement", "cancelled")
+chain = deepcopy(superseded)
+chain["items"][1]["replacement_id"] = "T4"
+chain["items"].insert(2, dict(verify, id="T4", **cancelled))
+chain["targets"]["T4"] = "verify@v3"
+check("replacement chain", chain, success)
+
+deny("empty list", fixture(items=[]), "empty_list")
+deny("dropped item", fixture(items=[build]), "dropped_item", "T2")
+deny("duplicate ID", dict(closed, items=[build, closed["items"][1], build]),
+     "duplicate_id", "T1", "completed", "Build export")
+deny("malformed item", fixture(items=[build, None]), "invalid_item")
+deny("blank ID", fixture({"id": " \n"}), "invalid_id", status="in_progress", content="Verify export")
+deny_verify("blank content", fixture({"content": " \n"}), "invalid_item", "in_progress", " \n")
+
+for status, reason in (("failed", "failed"), ("in_progress", "open"),
+                       ("pending", "pending"), ("unrecognized", "invalid_status")):
+    record = fixture({"status": status, "evidence": "E2"})
+    record["checks"]["E2"] = dict(verify_check, outcome="fail")
+    deny_verify("state " + status, record, reason, status)
+content = 'Verify "quoted" \\ export\nnext line'
+deny_verify("JSON-escaped content", fixture({"content": content}), "open", "in_progress", content)
+deny_verify("first violation before omitted IDs", fixture(retained_ids=["T0", "T1", "T2"]),
+            "open", "in_progress")
+
+new_revision = deepcopy(closed)
+new_revision["revision"] = 18
+new_revision["retained_ids"].append("T3")
+new_revision["items"].append(dict(verify, id="T3", content="New work"))
+deny("stale claim", new_revision, "stale_revision")
+deny("fresh claim after append", dict(new_revision, claim_revision=18),
+     "open", "T3", "in_progress", "New work")
+for key in ("provider", "session", "task"):
+    deny("foreign " + key, dict(closed, **{key: "foreign"}), "scope_mismatch")
+check("own scope still valid", closed, success)
+
+for label, source in (
+    ("missing reader", None), ("empty source", b""), ("malformed JSON", b"{"),
+    ("malformed UTF-8", b"\xff"), ("ambiguous source", b'{"revision": 17, "revision": 18}'),
+    ("invalid JSON constant", json.dumps(dict(closed, extra=float("nan"))).encode()),
+    ("missing evidence store", dict(closed, checks=None)),
+):
+    check(label, source, unavailable, TODO_GATE_TODOS_JSON=json.dumps(closed["items"]))
+check("missing tuple", closed, unavailable, args=())
+check("warn-only forbidden", closed, unavailable, args=(*binding, "--warn-only"))
+
+print(passed, failed)
+PY
+) || exit 1
+read -r claim_passed claim_failed <<< "$claim_results"
+passed=$((passed + claim_passed))
+total=$((total + claim_passed + claim_failed))
 failed=$((total - passed))
 echo "todo-gate-test: $passed passed, $failed failed"
 [ "$passed" -eq "$total" ]

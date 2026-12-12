@@ -1,254 +1,143 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, readFileSync, unlinkSync } from "node:fs"
-import plugin, { __resetMemory, CORRECTION, EMPTY_LIST, EVENT_TYPES, LAW, MAX_CORRECTIONS, NEED_LIST, NO_ACTIVE_TODO, TECHNICAL_CORRECTION, gateTool, hasTechnicalLines, setup } from "./index.js"
-import { claimsDone } from "./detect.js"
+import plugin, { LAW, NEED_LIST, TECHNICAL_CORRECTION, setup } from "./index.js"
 
-function todoPart(todos) {
-  return { type: "tool", name: "todowrite", state: { status: "completed", input: { todos } } }
-}
+const scope = { provider: "opencode", session: "a/b", task: "task" }
+const active = { id: "T1", content: "Run check", status: "in_progress" }
+const completed = { ...active, status: "completed", evidence: "E1" }
+const key = (scope) => JSON.stringify([scope.provider, scope.session, scope.task])
 
-function messages(todos, text) {
-  return [{ info: { role: "assistant" }, parts: [todoPart(todos), { type: "text", text }] }]
-}
-
-function createContext({ events, messages: list }) {
-  let contextHook
+function fixture(records = new Map(), events = []) {
+  const hooks = new Map()
   const prompts = []
   const storage = new Map()
+  let text = ""
   let finishEvents
   const eventsDone = new Promise((resolve) => { finishEvents = resolve })
   const ctx = {
+    todoGate: { scopeOf: (event) => event.binding, read: (binding) => records.get(key(binding)) },
     session: {
-      async hook(name, callback) {
-        assert.equal(name, "context")
-        contextHook = callback
-      },
-      async context() { return list },
+      async hook(name, callback) { hooks.set(name, callback) },
+      async context() { return [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }] },
       async prompt(prompt) { prompts.push(prompt) },
     },
-    storage: {
-      get(key) { return storage.get(key) },
-      set(key, value) { storage.set(key, value) },
-    },
+    tool: { async hook(name, callback) { hooks.set(name, callback) } },
+    storage,
     event: {
-      async *subscribe({ types }) {
+      async *subscribe() {
         for (const event of events) yield event
         finishEvents()
       },
     },
   }
-  return { ctx, prompts, storage, eventsDone, getContextHook: () => contextHook }
+  return {
+    ctx, prompts, storage, eventsDone,
+    answer(value) { text = value },
+    context(binding) {
+      const event = { binding, system: [] }
+      hooks.get("context")(event)
+      return event.system[0].text
+    },
+    before(binding, tool, args, callID = "call") {
+      return hooks.get("execute.before")({ binding, tool, callID }, { args })
+    },
+    after(binding, tool, output, callID = "call") {
+      return hooks.get("execute.after")({ binding, tool, callID }, output)
+    },
+    commit(binding, revision, items) {
+      records.set(key(binding), {
+        ...binding, revision, claim_revision: revision, retained_ids: items.map((item) => item.id), items,
+        targets: { T1: "check" },
+        checks: { E1: { item: "T1", target: "check", check: "suite", result: "exit 0", outcome: "pass" } },
+      })
+    },
+  }
 }
 
-test("exports the V2 plugin and injects LAW in the context hook", async () => {
+test("the before hook propagates both aliases' closure denials and an unverified write never unlocks edits", async (t) => {
+  const f = fixture()
+  f.commit(scope, 0, [])
+  t.after(await setup(f.ctx))
   assert.equal(plugin.id, "todo-gate")
-  const fixture = createContext({ events: [], messages: [] })
-  const cleanup = await setup(fixture.ctx)
-  const event = { system: [] }
-  await fixture.getContextHook()(event)
-  assert.deepEqual(event.system, [{ type: "text", text: LAW }])
-  cleanup()
-})
-
-test("subscribes to current execution completion events", () => {
-  assert.ok(EVENT_TYPES.includes("session.execution.succeeded"))
-})
-
-test("claimsDone recognizes completion claims and rejects checkpoints", () => {
-  assert.equal(claimsDone("Готово: 3 дефекта исправлены"), true)
-  assert.equal(claimsDone("Контрольная точка: обновите приложение"), false)
-})
-
-test("hasTechnicalLines recognizes RUNNER metadata", () => {
-  assert.equal(hasTechnicalLines("RUNNER role=builder rc=0"), true)
-})
-
-test("hasTechnicalLines ignores ordinary replies", () => {
-  assert.equal(hasTechnicalLines("Обычный ответ"), false)
-})
-
-test("hasTechnicalLines ignores file paths", () => {
-  assert.equal(hasTechnicalLines("Проверка: /root/x.md"), false)
-})
-
-test("technical lines trigger the shared correction flow", async () => {
-  const fixture = createContext({
-    events: [{ sessionID: "technical-session" }],
-    messages: messages([{ content: "finish work", status: "pending" }], "RUNNER role=builder rc=0"),
-  })
-  const cleanup = await setup(fixture.ctx)
-  await fixture.eventsDone
-  cleanup()
-  assert.deepEqual(fixture.prompts, [{ sessionID: "technical-session", text: TECHNICAL_CORRECTION }])
-})
-
-test("AC3: gate fires when open todos meet a completion claim", async () => {
-  const fixture = createContext({
-    events: [{ sessionID: "abcd-session" }],
-    messages: messages([
-      { content: "write index.js", status: "in_progress" },
-      { content: "run tests", status: "pending" },
-      { content: "done thing", status: "completed" },
-    ], "Готово"),
-  })
-  const cleanup = await setup(fixture.ctx)
-  await fixture.eventsDone
-  cleanup()
-  assert.equal(fixture.prompts.length, 1)
-  assert.equal(fixture.prompts[0].sessionID, "abcd-session")
-  assert.ok(fixture.prompts[0].text.includes("write index.js"), fixture.prompts[0].text)
-  assert.ok(fixture.prompts[0].text.includes("run tests"), fixture.prompts[0].text)
-  assert.ok(!fixture.prompts[0].text.includes("done thing"), fixture.prompts[0].text)
-})
-
-test("AC4: gate stays silent when every todo is completed", async () => {
-  const fixture = createContext({
-    events: [{ sessionID: "abcd-session" }],
-    messages: messages([{ content: "write index.js", status: "completed" }], "Готово"),
-  })
-  const cleanup = await setup(fixture.ctx)
-  await fixture.eventsDone
-  cleanup()
-  assert.deepEqual(fixture.prompts, [])
-})
-
-test("gate stays silent when open todos exist but the reply claims nothing", async () => {
-  const fixture = createContext({
-    events: [{ sessionID: "abcd-session" }],
-    messages: messages([{ content: "write index.js", status: "pending" }], "Контрольная точка: владелец вводит пароль"),
-  })
-  const cleanup = await setup(fixture.ctx)
-  await fixture.eventsDone
-  cleanup()
-  assert.deepEqual(fixture.prompts, [])
-})
-
-test("the correction names the open items through the CORRECTION template", async () => {
-  const fixture = createContext({
-    events: [{ sessionID: "abcd-session" }],
-    messages: messages([{ content: "install plugin", status: "pending" }], "PASS"),
-  })
-  const cleanup = await setup(fixture.ctx)
-  await fixture.eventsDone
-  cleanup()
-  assert.equal(fixture.prompts[0].text, CORRECTION.replace("<list>", "install plugin"))
-})
-
-test("gate: empty todo list is rejected", () => {
-  assert.throws(() => gateTool("g-empty", "todowrite", { todos: [] }), (e) => e.message === EMPTY_LIST)
-  assert.throws(() => gateTool("g-empty", "todowrite", {}), (e) => e.message === EMPTY_LIST)
-})
-
-test("gate: file edit before any list is blocked", () => {
-  assert.throws(() => gateTool("g-block", "edit", { filePath: "x" }), (e) => e.message === NEED_LIST)
-  assert.throws(() => gateTool("g-block", "write", {}), (e) => e.message === NEED_LIST)
-})
-
-test("gate: shell denied without a list", () => {
-  assert.throws(
-    () => gateTool("g-shell-blocked", "shell", { command: "ls" }),
-    (error) => error.message.startsWith("GATE[session]:"),
-  )
-})
-
-test("gate: shell allowed with in_progress item", () => {
-  gateTool("g-shell-allowed", "todowrite", {
-    todos: [{ content: "run a check", status: "in_progress" }],
-  })
-  assert.doesNotThrow(() => gateTool("g-shell-allowed", "shell", { command: "ls" }))
-})
-
-test("gate: git delivery command is allowed without an active item", () => {
-  gateTool("g-git-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
-  assert.doesNotThrow(() => gateTool("g-git-no-active", "shell", { command: "git status" }))
-})
-
-test("gate: git command after cd is allowed without an active item", () => {
-  gateTool("g-git-cd-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
-  assert.doesNotThrow(() => gateTool("g-git-cd-no-active", "shell", { command: "cd /x; git status" }))
-})
-
-test("gate: tail-guard is allowed without an active item", () => {
-  gateTool("g-tail-guard-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
-  assert.doesNotThrow(() => gateTool("g-tail-guard-no-active", "shell", { command: "/root/workspaces/tools/bin/tail-guard -" }))
-})
-
-test("gate: non-delivery shell command still requires an active item", () => {
-  gateTool("g-rm-no-active", "todowrite", { todos: [{ content: "finish work", status: "pending" }] })
-  assert.throws(() => gateTool("g-rm-no-active", "shell", { command: "rm x" }), (error) => error.message === NO_ACTIVE_TODO)
-})
-
-test("gate: git delivery command still requires a non-empty list", () => {
-  assert.throws(() => gateTool("g-git-empty", "shell", { command: "git push" }), (error) => error.message === NEED_LIST)
-})
-
-test("gate: closing command still requires a non-empty list", () => {
-  assert.throws(() => gateTool("g-closing-empty", "shell", { command: "bin/tail-guard -" }), (error) => error.message === NEED_LIST)
-})
-
-test("gate: a non-empty list unlocks file edits for that session", () => {
-  assert.doesNotThrow(() => gateTool("g-ok", "todowrite", { todos: [{ content: "do x", status: "in_progress" }] }))
-  assert.doesNotThrow(() => gateTool("g-ok", "edit", { filePath: "x" }))
-})
-
-test("gate: sessions are isolated — one list does not unlock another session", () => {
-  gateTool("g-a", "todowrite", { todos: [{ content: "a", status: "pending" }] })
-  assert.throws(() => gateTool("g-b", "edit", {}), (e) => e.message === NEED_LIST)
-})
-
-test("gate: MCP tools require a list", () => {
-  assert.throws(() => gateTool("g-mcp-empty", "context7_query-docs", {}), (e) => e.message === NEED_LIST)
-})
-
-test("gate: MCP tools require an in_progress item", () => {
-  gateTool("g-mcp-pending", "todowrite", { todos: [{ content: "research docs", status: "pending" }] })
-  assert.throws(() => gateTool("g-mcp-pending", "context7_query-docs", {}), (e) => e.message === NO_ACTIVE_TODO)
-})
-
-test("gate: read requires a non-empty list", () => {
-  const sessionID = `g-read-${process.pid}`
-  assert.throws(() => gateTool(sessionID, "read", { filePath: "x" }), (e) => e.message === NEED_LIST)
-  assert.doesNotThrow(() => gateTool(sessionID, "todowrite", { todos: [{ content: "read x", status: "pending" }] }))
-  assert.doesNotThrow(() => gateTool(sessionID, "read", { filePath: "x" }))
-})
-
-test("todowrite persists its list in the session file", () => {
-  const sessionID = `persist-${process.pid}-file!`
-  const safeID = sessionID.replace(/[^A-Za-z0-9_-]/g, "_")
-  const file = `/tmp/opencode/todo/${safeID}.json`
-  try {
-    gateTool(sessionID, "todowrite", { todos: [{ content: "persist this item", status: "pending" }] })
-    assert.equal(existsSync(file), true)
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), [{ content: "persist this item", status: "pending" }])
-  } finally {
-    if (existsSync(file)) unlinkSync(file)
+  assert.ok(f.context(scope).startsWith(LAW))
+  f.before(scope, "todowrite", { todos: [active] })
+  assert.throws(() => f.before(scope, "edit", {}), { message: NEED_LIST })
+  assert.match(f.context(scope), /write_unconfirmed/)
+  f.commit(scope, 1, [active])
+  f.after(scope, "todowrite", { todos: [active] })
+  assert.doesNotThrow(() => f.before(scope, "edit", {}))
+  for (const tool of ["todowrite", "todo-write"]) {
+    assert.throws(() => f.before(scope, tool, { todos: [{ ...completed, evidence: undefined }] }), /missing_evidence/)
+    assert.match(f.context(scope), /missing_evidence/)
   }
 })
 
-test("restores a persisted list after memory is reset", () => {
-  const sessionID = `persist-${process.pid}-restore`
-  const file = `/tmp/opencode/todo/${sessionID}.json`
-  try {
-    gateTool(sessionID, "todowrite", { todos: [{ content: "resume this item", status: "in_progress" }] })
-    __resetMemory()
-    assert.doesNotThrow(() => gateTool(sessionID, "edit", { filePath: "x" }))
-  } finally {
-    if (existsSync(file)) unlinkSync(file)
-    __resetMemory()
-  }
+test("failed, stripped and mismatched tool executions cannot clear blockers", async (t) => {
+  const f = fixture()
+  f.commit(scope, 1, [active])
+  t.after(await setup(f.ctx))
+  f.before(scope, "todo-write", { todos: [completed] })
+  assert.throws(() => f.after(scope, "todo-write", {}, "different"), /write_unconfirmed/)
+  assert.throws(() => f.after(scope, "todo-write", { status: "failed" }), /write_failed/)
+  assert.match(f.context(scope), /write_failed/)
+  f.before(scope, "todo-write", { todos: [completed] })
+  assert.throws(() => f.after(scope, "todo-write", {}), /write_unconfirmed/)
+  assert.match(f.context(scope), /write_unconfirmed/)
+  f.before(scope, "todo-write", { todos: [completed] })
+  f.commit(scope, 2, [completed])
+  assert.throws(() => f.after(scope, "todo-write", { todos: [{ ...completed, evidence: undefined }] }), /write_unconfirmed/)
+  assert.match(f.context(scope), /write_unconfirmed/)
 })
 
-test("does not restore a list after memory reset when its file is gone", () => {
-  const sessionID = `persist-${process.pid}-missing`
-  const file = `/tmp/opencode/todo/${sessionID}.json`
-  try {
-    gateTool(sessionID, "todowrite", { todos: [{ content: "remove this item", status: "in_progress" }] })
-    __resetMemory()
-    if (existsSync(file)) unlinkSync(file)
-    assert.throws(() => gateTool(sessionID, "edit", { filePath: "x" }), (error) => error.message === NEED_LIST)
-  } finally {
-    if (existsSync(file)) unlinkSync(file)
-    __resetMemory()
+test("restart restores the matching committed revision and isolates sessions, providers and tasks", async (t) => {
+  const records = new Map()
+  const first = fixture(records)
+  first.commit(scope, 0, [])
+  const stop = await setup(first.ctx)
+  first.before(scope, "todowrite", { todos: [active] })
+  first.commit(scope, 1, [active])
+  first.after(scope, "todowrite", {})
+  first.before(scope, "todowrite", { todos: [completed] })
+  stop()
+
+  const restarted = fixture(records)
+  t.after(await setup(restarted.ctx))
+  assert.match(restarted.context(scope), /Run check \[open\]/)
+  assert.doesNotThrow(() => restarted.before(scope, "edit", {}))
+  for (const other of [
+    { ...scope, session: "a_b" }, { ...scope, provider: "other" }, { ...scope, task: "new" },
+  ]) {
+    restarted.commit(other, 0, [])
+    assert.throws(() => restarted.before(other, "edit", {}), { message: NEED_LIST })
+    assert.match(restarted.context(other), /empty_list/)
   }
+  assert.throws(() => restarted.before(undefined, "edit", {}), /source_unavailable/)
+})
+
+test("diagnostics are scoped and continue to block after a clarification or later revision", async (t) => {
+  const next = { ...scope, task: "next" }
+  const f = fixture(new Map(), [
+    { type: "session.message", binding: scope },
+    { type: "session.execution.succeeded", binding: next },
+    { type: "session.execution.succeeded", binding: scope },
+  ])
+  f.answer("Проверка:")
+  f.commit(scope, 3, [completed, { ...active, id: "T2", content: "New work" }])
+  f.commit(next, 2, [completed])
+  t.after(await setup(f.ctx))
+  await f.eventsDone
+  assert.deepEqual(f.prompts, [{
+    sessionID: scope.session, text: "Completion withheld. Resolve New work [open] or report progress without claiming completion.",
+  }])
+  assert.equal(f.storage.get("todo-gate/" + key(scope)), 1)
+  assert.equal(f.storage.has("todo-gate/" + key(next)), false)
+})
+
+test("technical lines trigger the existing correction even with verified closure", async (t) => {
+  const f = fixture(new Map(), [{ type: "session.idle", binding: scope }])
+  f.answer("RUNNER role=builder rc=0")
+  f.commit(scope, 2, [completed])
+  t.after(await setup(f.ctx))
+  await f.eventsDone
+  assert.deepEqual(f.prompts, [{ sessionID: scope.session, text: TECHNICAL_CORRECTION }])
 })

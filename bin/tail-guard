@@ -6,87 +6,63 @@ usage() {
 }
 
 if [[ ${1-} == --complete ]]; then
-  if [[ ( $# -ne 5 && $# -ne 7 ) || $2 != --session || -z $3 || $4 != --passport || -z $5 ]]; then usage >&2; exit 2; fi
-  if [[ $# -eq 7 && ( $6 != --processes || ! $7 =~ ^[0-9]+$ ) ]]; then usage >&2; exit 2; fi
-  cat >/dev/null || exit 2
+  if [[ ( $# -ne 5 && $# -ne 7 ) || $2 != --session || $4 != --passport ]]; then usage >&2; exit 2; fi
+  if [[ $# -eq 7 && $6 != --processes ]]; then usage >&2; exit 2; fi
+  sibling_dir=$(dirname "${BASH_SOURCE[0]}")
+  if [[ -z $3 ]]; then
+    printf 'TODO-GATE: ERROR reason=source_unavailable\n' >&2
+    exit 2
+  fi
+  if todo_result=$("$sibling_dir/todo-gate" --claim --provider "${TODO_PROVIDER-}" --session "$3" --task "${TODO_TASK_ID-}" </dev/null); then
+    if [[ ! $todo_result =~ ^TODO-GATE:\ PASS\ revision=[0-9]+\ open=0$ ]]; then
+      printf 'TODO-GATE: ERROR reason=source_unavailable\n' >&2
+      exit 2
+    fi
+  else
+    todo_status=$?
+    if [[ -n $todo_result ]]; then
+      printf 'TODO-GATE: ERROR reason=source_unavailable\n' >&2
+      exit 2
+    fi
+    exit "$todo_status"
+  fi
   passport=$5
-  if [[ ! -f $passport ]]; then printf 'WORK: OPEN: passport missing\n'; exit 1; fi
-  last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || { printf 'WORK: OPEN: passport unreadable\n'; exit 1; }
-  if [[ $last_line != PASSPORT:\ PASS* ]]; then printf 'WORK: OPEN: passport is not PASS\n'; exit 1; fi
-  todo_result=$(python3 - "$3" <<'PY'
-import json, os, sqlite3, sys
-session_id = sys.argv[1]
-override = os.environ.get("TODO_GATE_TODOS_JSON")
-
-def todo_items(todos):
-    if isinstance(todos, list):
-        for item in todos:
-            if isinstance(item, dict):
-                content = " ".join(str(item.get("content", "")).split())
-                yield content, item.get("status")
-
-try:
-    if override is not None:
-        value = json.load(sys.stdin) if override == "1" else json.loads(override)
-        snapshots = value if isinstance(value, list) and value and all(isinstance(item, list) for item in value) else [value]
-    else:
-        db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
-        rows = db.execute("SELECT data FROM session_part WHERE session_id=? AND type='tool' ORDER BY time_updated ASC, ordinal ASC", (session_id,))
-        snapshots = []
-        for (raw,) in rows:
-            part = json.loads(raw)
-            if part.get("name", "").lower() not in ("todowrite", "todo-write"):
-                continue
-            candidate = part.get("state", {}).get("input", {}).get("todos")
-            if isinstance(candidate, list):
-                snapshots.append(candidate)
-        db.close()
-    if not isinstance(snapshots, list) or not snapshots:
-        print("todo unavailable")
-    else:
-        current = list(todo_items(snapshots[-1]))
-        current_keys = {content.lower() for content, _ in current}
-        open_items = [content or "__anonymous__" for content, status in current if status in ("pending", "in_progress")]
-        if open_items:
-            preview = ", ".join(open_items[:3])
-            if len(open_items) > 3:
-                preview += ", ..."
-            print("todo list open: " + preview)
-        else:
-            print("closed")
-        if len(snapshots) > 1:
-            previous = {content.lower(): status for content, status in todo_items(snapshots[-2])}
-            if current_keys.intersection(previous):
-                dropped_count = sum(key not in current_keys and status != "completed" for key, status in previous.items())
-                if dropped_count:
-                    print(f"WORK: DROPPED: {dropped_count} items from earlier lists")
-except (OSError, sqlite3.Error, ValueError, TypeError):
-    print("todo unavailable")
-PY
-) || { printf 'WORK: OPEN: todo unavailable\n'; exit 1; }
-  todo_status=${todo_result%%$'\n'*}
-  if [[ $todo_result == *$'\n'* ]]; then
-    printf '%s\n' "${todo_result#*$'\n'}"
-  fi
-  if [[ $todo_status != closed ]]; then
-    printf 'WORK: OPEN: %s\n' "$todo_status"
-    exit 1
-  fi
-  tails_tool="$(dirname "${BASH_SOURCE[0]}")/tails"
+  if [[ ! -f $passport ]]; then printf 'WORK: OPEN: passport missing\n' >&2; exit 1; fi
+  last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || { printf 'WORK: OPEN: passport unreadable\n' >&2; exit 1; }
+  if [[ $last_line != 'PASSPORT: PASS' ]]; then printf 'WORK: OPEN: passport is not PASS\n' >&2; exit 1; fi
+  tails_tool="$sibling_dir/tails"
   if [[ ! -x $tails_tool ]]; then
-    printf 'WORK: OPEN: tails tool missing\n'
+    printf 'WORK: OPEN: tails tool missing\n' >&2
     exit 1
   fi
   tails_output=$("$tails_tool" check 2>&1)
   tails_rc=$?
   if [[ $tails_rc -ne 0 ]]; then
-    printf 'WORK: OPEN: tails open\n'
-    printf '%s\n' "$tails_output"
-    printf 'UNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"\n'
+    printf 'WORK: OPEN: tails open\n%s\n' "$tails_output" >&2
+    printf 'UNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"\n' >&2
     exit 1
   fi
-  if [[ ${7-0} == *[1-9]* ]]; then
-    printf 'WORK: PROCESSES %s\n' "$7"
+  if [[ ! $tails_output =~ ^TAILS:\ open=0\ total=[0-9]+$ ]]; then
+    printf 'WORK: OPEN: tails check failed\n%s\n' "$tails_output" >&2
+    exit 1
+  fi
+  process_count=${7-${LIVE_PROCESSES-}}
+  if [[ ! $process_count =~ ^[0-9]+$ ]]; then
+    printf 'WORK: OPEN: process count unavailable\n' >&2
+    exit 1
+  fi
+  if [[ $# -eq 7 && ${LIVE_PROCESSES+x} ]]; then
+    # Compare decimal values without integer conversion or overflow.
+    leading_zeroes='^0*([0-9]+)$'
+    [[ $process_count =~ $leading_zeroes ]]
+    normalized=${BASH_REMATCH[1]}
+    if [[ ! $LIVE_PROCESSES =~ $leading_zeroes || ${BASH_REMATCH[1]} != "$normalized" ]]; then
+      printf 'WORK: OPEN: conflicting process counts\n' >&2
+      exit 1
+    fi
+  fi
+  if [[ $process_count == *[1-9]* ]]; then
+    printf 'WORK: PROCESSES %s\n' "$process_count" >&2
     exit 1
   fi
   printf 'WORK: COMPLETE\n'
@@ -116,57 +92,9 @@ else
   }
 fi
 
-# Use the same todo lookup for acceptance and terminal-block checks.
-read_answer_todo() {
-  python3 -c '
-import json, os, sqlite3, sys
-
-session_id = os.environ.get("OPENCODE_SESSION_ID", "")
-override = os.environ.get("TODO_GATE_TODOS_JSON")
-if override is None and not session_id:
-    print("no session")
-    raise SystemExit
-try:
-    if override is not None:
-        todos = json.load(sys.stdin) if override == "1" else json.loads(override)
-    else:
-        todos = None
-        try:
-            with open("/tmp/opencode/todo/" + session_id + ".json", encoding="utf-8") as state_file:
-                candidate = json.load(state_file)
-            if isinstance(candidate, list):
-                todos = candidate
-        except (OSError, ValueError, TypeError):
-            pass
-        if todos is None:
-            db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
-            rows = db.execute(
-                "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
-                "ORDER BY time_updated DESC, ordinal DESC", (session_id,))
-            for (raw,) in rows:
-                part = json.loads(raw)
-                if part.get("name", "").lower() not in ("todowrite", "todo-write"):
-                    continue
-                candidate = part.get("state", {}).get("input", {}).get("todos")
-                if isinstance(candidate, list):
-                    todos = candidate
-                    break
-            db.close()
-    if todos is None:
-        todos = []
-    for item in todos:
-        if isinstance(item, dict) and item.get("status") in ("pending", "in_progress"):
-            print("todo open " + str(item.get("content") or item.get("text") or ""))
-            raise SystemExit
-    print("closed")
-except (OSError, sqlite3.Error, ValueError, TypeError):
-    print("todo unavailable")
-' <<< "$text"
-}
-
 # Run after all existing checks, preserving their status and messages.
 check_terminal_block() {
-  local previous_status=$? reason heading kind
+  local previous_status=$? reason heading
   reason=
   heading=$(python3 -c '
 import sys
@@ -189,10 +117,6 @@ else:
   case $heading in
     'next empty') reason='Дальше requires a numbered line' ;;
     'final empty') reason='Финализация requires a bullet line' ;;
-    final)
-      kind=$(read_answer_todo)
-      [[ $kind == 'todo open '* ]] && reason='Финализация with open todo'
-      ;;
   esac
   if [[ -n $reason ]]; then
     if [[ ${TAIL_PERMISSIVE-} == 1 ]]; then
@@ -204,11 +128,10 @@ else:
   fi
   return "$previous_status"
 }
-trap 'check_terminal_block; exit "$?"' EXIT
-
 # Detect repeated answer text before metadata and tail checks.
 answer_guard="$(dirname "${BASH_SOURCE[0]}")/answer-guard"
-if ! printf '%s' "$text" | "$answer_guard"; then exit 1; fi
+printf '%s' "$text" | "$answer_guard" || exit "$?"
+trap 'check_terminal_block; exit "$?"' EXIT
 
 # Reject runner and execution metadata in ordinary owner-facing answers.
 if (( ! allow_raw )); then
@@ -218,29 +141,6 @@ if (( ! allow_raw )); then
     printf 'ANSWER-GUARD: technical line\n'
     exit 1
   fi
-fi
-
-# Acceptance claims require the current session roadmap to have no open items.
-has_acceptance=0
-[[ $text == *'PASSPORT: PASS'* ]] && has_acceptance=1
-while IFS= read -r line; do
-  if [[ $line == Проверка:* ]]; then has_acceptance=1; break; fi
-  if [[ $line =~ ^(\*\*)?[[:space:]]*(Готово|Сделано|Выпущено|Завершено)(\*\*)?([[:space:]]*:|[[:space:]]+|:|$) ]]; then
-    # A negated readiness statement is not an acceptance claim.
-    if [[ ! $line =~ ^(\*\*)?[[:space:]]*Не[[:space:]]+Готово([[:space:]]*:|[[:space:]]+|:|$) ]]; then
-      has_acceptance=1
-      break
-    fi
-  fi
-done <<< "$text"
-if (( has_acceptance )); then
-  answer_todo=$(read_answer_todo)
-  case $answer_todo in
-    closed) ;;
-    'no session') printf 'ANSWER-GATE: no session\n'; exit 1 ;;
-    'todo open '*) printf 'ANSWER-GATE: %s\n' "$answer_todo"; exit 1 ;;
-    *) printf 'ANSWER-GATE: todo unavailable\n'; exit 1 ;;
-  esac
 fi
 
 # Reject raw dumps in ordinary answer text. This runs before other text checks.
@@ -323,23 +223,5 @@ if while IFS= read -r line; do
 done <<< "$text"; then
   exit 0
 fi
-
-while IFS= read -r line; do
-  if [[ $line =~ ^[[:blank:]]*Проверка:[[:blank:]]*(.+)$ ]]; then
-    reference=${BASH_REMATCH[1]}
-    reference=${reference%$'\r'}
-    [[ $reference == /* ]] || reference="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/$reference"
-    if [[ -f $reference ]]; then
-      last_nonempty=
-      while IFS= read -r passport_line || [[ -n $passport_line ]]; do
-        passport_line=${passport_line%$'\r'}
-        [[ $passport_line =~ [^[:space:]] ]] && last_nonempty=$passport_line
-      done < "$reference"
-      if [[ $last_nonempty == 'PASSPORT: PASS' ]]; then
-        exit 0
-      fi
-    fi
-  fi
-done <<< "$text"
 
 exit 0

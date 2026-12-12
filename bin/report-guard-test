@@ -16,6 +16,7 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 guard="$(dirname "$0")/report-guard"
+unset TODO_COMPLETION_INTENT
 total=0
 passed=0
 
@@ -35,9 +36,6 @@ check() {
     fi
 }
 
-closed=$'## Сводка\n\n## Блок 1. Что сделано\n- Первый факт — результат\n- Второй факт — результат\n\n## Блок 2. Что это значит для вас\nВсё готово.\n\n## Блок 3. Дальше\nШагов нет\n\nИтог: задача закрыта, вопросов к вам нет\nПроверка: /tmp/x.md'
-check 'closed report' 0 "$closed"
-
 open_report() {
     steps=$1
     body=$'## Сводка\n\n## Блок 1. Что сделано\n- Факт — результат\n\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n'
@@ -51,17 +49,9 @@ open_report() {
 check 'open report 1 step' 0 "$(open_report 1)"
 check 'open report 2 steps' 0 "$(open_report 2)"
 check 'open report 3 steps' 0 "$(open_report 3)"
-check 'closed with remaining step' 1 "$(printf '%s' "$closed" | sed 's/Шагов нет/1. Проиндексировать корень/')"
 check 'open with no steps' 1 "$(printf '%s' "$(open_report 1)" | sed 's/1\. Шаг 1/Шагов нет/')"
 check 'open with empty block 3' 1 $'## Сводка\n\n## Блок 1. Что сделано\n- Факт — результат\n\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n\nИтог: задача открыта'
-check 'line after final' 1 "$closed"$'\n2. Обновить пакет'
 check 'plain discussion' 0 'Живой текст без маркеров.'
-
-if [[ $passed -ne $total ]]; then exit 1; fi
-
-answer_test="$(dirname "$0")/answer-guard-test"
-total=$((total + 1))
-if "$answer_test" >"$tmp/out" 2>"$tmp/err"; then passed=$((passed + 1)); else printf 'FAIL answer-guard-test\n'; fi
 
 report_check() {
     name=$1
@@ -119,47 +109,8 @@ tail_check() {
 tail_check 'tail detects phrase list before phrase checks' "$repeat_lines"$'\nне сделано'
 tail_check 'tail detects repeats before runner exit' $'RUNNER test rc=0\n'"$repeat_lines"
 
-complete_check() {
-    name=$1
-    todos=$2
-    passport=$3
-    expected=$4
+if ! "$(dirname "$0")/answer-guard-test" --claims report-guard; then
     total=$((total + 1))
-    printf '[]\n' >"$tmp/tails.json"
-    printf 'готово' | TAILS_FILE="$tmp/tails.json" TODO_GATE_TODOS_JSON="$todos" "$tail_guard" --complete --session test-session --passport "$passport" >"$tmp/out" 2>"$tmp/err"
-    rc=$?
-    if [[ $rc -eq $expected && ! -s $tmp/err ]]; then
-        if [[ $expected -eq 0 && $(cat "$tmp/out") == 'WORK: COMPLETE' ]]; then passed=$((passed + 1));
-        elif [[ $expected -eq 1 && $(cat "$tmp/out") == WORK:\ OPEN:* ]]; then passed=$((passed + 1));
-        else printf 'FAIL %s: unexpected output\n' "$name"; fi
-    else
-        printf 'FAIL %s: expected rc=%s, got rc=%s; %s\n' "$name" "$expected" "$rc" "$(cat "$tmp/err")"
-    fi
-}
-complete_tails_check() {
-    name=$1
-    records=$2
-    expected=$3
-    total=$((total + 1))
-    printf '%s\n' "$records" >"$tmp/tails.json"
-    printf 'готово' | TAILS_FILE="$tmp/tails.json" TODO_GATE_TODOS_JSON='[]' "$tail_guard" --complete --session test-session --passport "$tmp/passport-pass" >"$tmp/out" 2>"$tmp/err"
-    rc=$?
-    if [[ $rc -eq $expected && ! -s $tmp/err ]]; then
-        if [[ $expected -eq 1 && $(cat "$tmp/out") == $'WORK: OPEN: tails open\nTAILS: open=1 total=1\nOPEN tail-1 проверить хвост\nUNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"' ]]; then passed=$((passed + 1));
-        elif [[ $expected -eq 0 && $(cat "$tmp/out") == 'WORK: COMPLETE' ]]; then passed=$((passed + 1));
-        else printf 'FAIL %s: unexpected output\n' "$name"; fi
-    else
-        printf 'FAIL %s: expected rc=%s, got rc=%s; %s\n' "$name" "$expected" "$rc" "$(cat "$tmp/err")"
-    fi
-}
-printf 'PASSPORT: PASS\n' >"$tmp/passport-pass"
-printf 'PASSPORT: FAIL\n' >"$tmp/passport-fail"
-complete_check 'complete closed list and PASS' '[{"status":"completed"}]' "$tmp/passport-pass" 0
-complete_check 'complete open item' '[{"status":"pending"}]' "$tmp/passport-pass" 1
-complete_check 'complete missing passport' '[]' "$tmp/missing-passport" 1
-complete_check 'complete FAIL passport' '[]' "$tmp/passport-fail" 1
-complete_tails_check 'complete open tail' '[{"id":"tail-1","text":"проверить хвост","status":"open"}]' 1
-complete_tails_check 'complete closed tail' '[{"id":"tail-1","text":"проверить хвост","status":"closed","evidence":"проверено"}]' 0
-
-if [[ $passed -ne $total ]]; then exit 1; fi
-printf 'PASS %s/%s\n' "$passed" "$total"
+fi
+printf 'report-guard-test (format and raw): %s passed, %s failed\n' "$passed" "$((total - passed))"
+(( passed == total ))
