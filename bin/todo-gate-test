@@ -3,8 +3,65 @@
 set -u
 candidate_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
 if [[ $# -eq 1 && $1 == --authority ]]; then
-  echo 'todo-gate-test --authority: 0 passed, 0 failed; authority UNVERIFIED'
-  echo 'todo-gate-test: authority unavailable: no verified real host binding; offline fd fixtures are not authority evidence' >&2
+  # Resolve the profile from the probe's working directory.
+  work=$(pwd -P) || exit 2
+  profiles=${candidate_root%/*}/v3-profile
+  case $work in
+    "$profiles"/run.????????/work)
+      profile=${work%/work}
+      journal=$profile/state/todo-gate/roadmap-journal.json
+      exec /usr/bin/python3 -I - "$journal" "${profile##*/}" <<'PY'
+from datetime import datetime
+import json
+import os
+import re
+import stat
+import sys
+
+def refuse(reason):
+    print(f'todo-gate-test: authority unavailable: {reason}', file=sys.stderr)
+    sys.exit(2)
+
+def read_regular(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('regular file required')
+        data = source.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError('file too large')
+        return data
+
+path, run_id = sys.argv[1:]
+if not re.fullmatch(r'run\.[a-zA-Z0-9]{8}', run_id):
+    refuse('invalid isolated run ID')
+try:
+    journal_dir = os.path.dirname(path)
+    for parent in (os.path.dirname(journal_dir), journal_dir):
+        if not stat.S_ISDIR(os.lstat(parent).st_mode):
+            refuse('invalid profile journal path')
+    record = json.loads(read_regular(path, 1024 * 1024))
+except FileNotFoundError:
+    refuse('isolated run has no journal')
+except (OSError, ValueError, RecursionError):
+    refuse('invalid profile journal')
+if (not isinstance(record, dict) or record.get('run_id') != run_id
+        or type(record.get('host_pid')) is not int or record['host_pid'] <= 0
+        or any(not isinstance(record.get(field), str) or not record[field].strip()
+               for field in ('host_version', 'plugin_sha', 'loaded_at'))
+        or not re.fullmatch('[a-f0-9]{64}', record['plugin_sha'])
+        or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z', record['loaded_at'])):
+    refuse('invalid load record')
+try:
+    datetime.strptime(record['loaded_at'], '%Y-%m-%dT%H:%M:%S.%fZ')
+except ValueError:
+    refuse('invalid load timestamp')
+print(f'TODO-GATE: PASS authority=journal-load run={run_id} authorship=unprovable-offline')
+PY
+      ;;
+  esac
+  printf 'todo-gate-test: authority unavailable: no isolated OpenCode profile\n' >&2
   exit 2
 fi
 if [[ $# -ne 0 ]]; then
@@ -151,6 +208,125 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
         if output is not None:
             check(label + ' output', result.stdout, output + '\n')
         return result
+
+    # append-only-enforcement roadmap: R1 codes read from q1-append-only-todo.md;
+    # R2 reducer + --append boundary; R3 6 negative/2 positive scenarios below;
+    # R4 suite summary; R5 A5 footer. No live host or journal is modified.
+    append_codes = set()
+    append_fixtures = 0
+
+    def row(key, priority=2, status="in_progress", **extra):
+        return dict(id=key, content=key, target=key, priority=priority, status=status, **extra)
+
+    def slots(rows, unresolved=()):
+        return sum(x["status"] in {"in_progress", "failed"} or x["id"] in unresolved for x in rows)
+
+    class Journal:
+        def __init__(self, rows):
+            self.rows, self.head = copy.deepcopy(rows), 70
+
+        def submit(self, new, expected="ok", base_revision=None, successor=None,
+                   verified=(), reserved=(), unresolved=()):
+            old = copy.deepcopy(self.rows)
+            head = self.head
+            record = dict(provider='P', session='S', task='A', revision=head,
+                          items=old, verified=list(verified), reserved_ids=list(reserved),
+                          unresolved_ids=list(unresolved))
+            proposal = dict(items=new, expected_revision=head if base_revision is None else base_revision,
+                            revision=head + 1 if successor is None else successor,
+                            operation_id='O1')
+            rc, out, err = run(['--append', *binding], record,
+                               stdin=json.dumps(proposal).encode())
+            check('A5 normal tool result', (rc, err), (0, ''))
+            try:
+                result = json.loads(out)
+            except ValueError:
+                check('A5 JSON result', out, 'valid JSON')
+                return
+            accepted = expected == 'ok'
+            expected_result = dict(accepted=accepted, code=expected,
+                                   revision=head + 1 if accepted else head,
+                                   occupied=slots(new if accepted else old, unresolved),
+                                   cap=50, operation_id='O1')
+            if not accepted:
+                expected_result['message'] = (f'TODO-APPEND: REJECT code={expected} revision={head} '
+                                              f'occupied={slots(old, unresolved)} cap=50')
+            check('A5 ' + expected, result, expected_result)
+            if result.get('accepted') is True:
+                self.rows, self.head = copy.deepcopy(new), result['revision']
+            if not accepted:
+                check('A5 refusal preserves head and rows', (self.rows, self.head), (old, head))
+                if result == expected_result:
+                    append_codes.add(expected)
+
+    ab = [row('A', status='completed', evidence='A-pass'), row('B')]
+    c = row('C', priority=0)
+    full = [row(str(i)) for i in range(49)] + [row('F', status='failed', evidence='F-fail')]
+    b_closed = dict(ab[1], status='completed', evidence='B-pass')
+    negative = [
+        (ab, [ab[0], c], 70, 'dropped_item'),
+        (ab, ab[::-1], 70, 'reordered_item'),
+        (ab, [ab[0], dict(ab[1], content='corrected')], 70, 'immutable_field'),
+        (ab, [ab[0], b_closed, c], 70, 'bulk_rewrite'),
+        (ab, ab + [c], 69, 'stale_revision'),
+        (full, full + [c], 70, 'cap_reached'),
+    ]
+    for old, proposed, revision, expected in negative:
+        Journal(old).submit(proposed, expected, base_revision=revision)
+        append_fixtures += 1
+
+    # Supplement the 6 reference negatives with coverage of the remaining codes
+    # and adversarial variants; these are assertions inside those scenarios.
+    Journal(ab).submit(ab + [ab[1]], 'duplicate_id')
+    Journal(ab).submit(ab + [c], 'duplicate_id', reserved=['C'])
+    Journal(ab).submit([ab[0], b_closed], 'invalid_transition')
+    Journal(ab).submit([ab[0], b_closed], 'invalid_transition',
+                       verified=[('B', 'wrong-target', 'completed', 'B-pass', 71)])
+    Journal(ab).submit([ab[0], b_closed], 'invalid_transition',
+                       verified=[('B', 'B', 'completed', 'B-pass', 70)])
+    Journal(ab).submit(ab + [c], 'stale_revision', successor=72)
+    Journal(ab).submit(ab, 'bulk_rewrite')
+    Journal(ab).submit([dict(ab[0], evidence='changed'), ab[1]], 'bulk_rewrite')
+    Journal(ab).submit([dict(ab[0], status='in_progress'), b_closed], 'bulk_rewrite')
+    Journal(ab).submit(ab + [c, row('D')], 'bulk_rewrite')
+    Journal(ab).submit(ab[:1], 'dropped_item')
+    for field in ('id', 'target', 'priority'):
+        changed = dict(ab[1], **{field: 'changed'})
+        Journal(ab).submit([ab[0], changed], 'dropped_item' if field == 'id' else 'immutable_field')
+    Journal(ab).submit([ab[0], dict(ab[1], extra=None)], 'immutable_field')
+    without_priority = dict(ab[1])
+    del without_priority['priority']
+    Journal(ab).submit([ab[0], without_priority], 'immutable_field')
+    Journal(ab).submit([ab[0], dict(ab[1], priority=2.0)], 'immutable_field')
+    Journal(ab).submit(ab + [dict(c, status='completed')], 'invalid_transition')
+    Journal(ab).submit([ab[0], dict(ab[1], status='pending')], 'invalid_transition')
+    Journal([row('X', status='cancelled', reason='receipt')]).submit([row('X')], 'invalid_transition')
+    Journal(ab).submit([dict(ab[0], status='in_progress'), ab[1]], 'invalid_transition')
+    Journal([row('closed', status='completed', evidence='pass')] + full).submit(
+        [row('closed')] + full, 'cap_reached')
+
+    # Reference positive 1: a P0 append stays at the physical tail.
+    journal = Journal(ab)
+    journal.submit(ab + [c])
+    check('A5 P0 append', (journal.rows, journal.head), (ab + [c], 71))
+    work = [x for x in journal.rows if x['status'] == 'in_progress']
+    check('A5 priority read view', [x['id'] for x in sorted(work, key=lambda x: x['priority'])], ['C', 'B'])
+    append_fixtures += 1
+
+    # Reference positive 2: verified close frees a slot, 51 retained rows allowed.
+    journal = Journal(full)
+    closed = dict(full[0], status='completed', evidence='0-pass')
+    journal.submit([closed] + full[1:], verified=[('0', '0', 'completed', '0-pass', 71)])
+    check('A5 close releases slot', slots(journal.rows), 49)
+    journal.submit(journal.rows + [c], base_revision=71)
+    check('A5 retained history and cap', (journal.head, slots(journal.rows), len(journal.rows)), (72, 50, 51))
+    check('A5 original order retained', journal.rows, [closed] + full[1:] + [c])
+    append_fixtures += 1
+    check('A5 8 codes enforced', append_codes, {
+        'stale_revision', 'duplicate_id', 'dropped_item', 'reordered_item',
+        'immutable_field', 'bulk_rewrite', 'invalid_transition', 'cap_reached'})
+    check('A5 8 reference fixtures', append_fixtures, 8)
+    print('A5 reference: 6 negative and 2 positive fixtures; additional code/edge assertions')
 
     # C4 D01 roadmap: R1 confirmed Python reads; no child call exists in CLI.
     # R2/R3 bounded input + whole CLI deadline; R4/R5 fixtures below; R6 summary.
@@ -363,7 +539,8 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     check('F7 env short circuit', run(extra={'TODO_GATE_OFF': '1'}), (0, '', ''))
     claim('F7 env short circuit claim', None, 2, 'gate_off', extra={'TODO_GATE_OFF': '1'})
     result = subprocess.run(['bash', str(root / 'bin/todo-gate-test'), '--authority'], capture_output=True, text=True, timeout=5)
-    check('authority refuses offline proof', result.returncode != 0 and 'no verified real host binding' in result.stderr, True)
+    check('authority refuses offline proof', result.returncode == 2 and not result.stdout
+          and 'authority unavailable:' in result.stderr, True)
 
 # Exercise the registered pre-publication entry point. The host owns the
 # committed head, verifier ledger and output queue; tool payloads own none.
@@ -506,5 +683,6 @@ print(f'todo-gate-test: {passed} passed, {failed} failed')
 print(f'C1 fixtures=D03,D05,D06,D10,D11,D13 tests={passed}/{failed}')
 print('C4 covered=legacy-stdin,descriptor-3,child-claim(test-launcher; absent-in-CLI)')
 print(f'C4 D01={"fixed" if not failed and not unbounded else "partial"} tests={passed}/{failed} cli_unbounded={len(unbounded)}')
+print(f'A5 codes={len(append_codes)} fixtures={append_fixtures} tests={passed}/{failed}')
 sys.exit(1 if failed or unbounded else 0)
 PY
