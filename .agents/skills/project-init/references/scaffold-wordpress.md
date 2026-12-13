@@ -17,6 +17,8 @@ Use `wp-content/plugins/<slug>/` for a project plugin.
 - `assets/` holds styles, scripts, and images.
 - `README.md` documents the plugin's purpose and development workflow.
 - `composer.json` lists development tooling only.
+- `phpunit.xml.dist` configures PHPUnit tests. Create it only when the owner agrees to include tests in the scope.
+- `tests/bootstrap.php` bootstraps the tests. Create it only when the owner agrees to include tests in the scope.
 
 ## Child theme skeleton
 
@@ -78,3 +80,4 @@ Use the existing definitions in `checks.tsv`.
 | WP3 | Obtain the active plugin list, or record `absent` if WP-CLI is unavailable. |
 | WP4 | Verify that project `AGENTS.md` declares the theme directory relative to the project root. |
 | WP5 | Check that `wp-config.php` exists and is readable without printing its contents. |
+| Optional | Run `test -f phpunit.xml.dist && test -f tests/bootstrap.php`. Skip this check if the owner did not agree to include tests in the scope. |
