@@ -21,9 +21,10 @@ role = args[2] if len(args) == 3 else ""
 lines = card.splitlines()
 
 
-def section(name):
+def section(name, *, exact=False):
+    heading_suffix = r"[ \t]*" if exact else r"\b[^\n]*"
     match = re.search(
-        rf"^## {name}\b[^\n]*\n(.*?)(?=^## |\Z)",
+        rf"^## {name}{heading_suffix}\n(.*?)(?=^## |\Z)",
         card, re.MULTILINE | re.DOTALL,
     )
     return match.group(1) if match else ""
@@ -68,6 +69,11 @@ for line in lines:
 
 if not re.search(r"^## Fail condition[ \t]*$", card, re.MULTILINE) and not re.search(r"^BLOCKED:\s*\S", card, re.MULTILINE):
     fail("NO-STOP-PATH")
+
+mcp_tools = "/root/workspaces/tools/state/mcpfs-full/tools/"
+mcp_exempt = any(re.match(r"^MCP-EXEMPT:[ \t]+\S", line) for line in lines)
+if mcp_tools not in section("MCP filesystem", exact=True) and not mcp_exempt:
+    fail("MCP-SECTION-MISSING")
 
 print("PREFLIGHT: PASS")
 PY
