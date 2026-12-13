@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+GATE = Path(__file__).resolve().with_name("architect-gate")
+GATE_PATH = "bin/architect-gate"
+PLUGIN = "opencode-plugins/test plugin.js"
+CONFIG_ROOT = Path("/root/.config/opencode")
+CONFIG_PATHS = (".config/opencode/AGENTS.md", ".codex/AGENTS.md", ".agents/AGENTS.md")
+NO_PROTECTED_PATH = "ARCHITECT-GATE: no protected path"
+RUN_WITH_TEST_HOME = """
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+home = Path(sys.argv.pop(1))
+gate = sys.argv.pop(1)
+with patch.object(Path, "home", return_value=home):
+    runpy.run_path(gate, run_name="__main__")
+"""
+
+
+def write_verdict(path, *files, safe=True):
+    verdict = "SAFE" if safe else "UNSAFE"
+    entries = "".join(
+        f"- {name} {hashlib.sha256(content).hexdigest()}\n" for name, content in files
+    )
+    path.write_text(f"VERDICT: {verdict}\nfiles:\n{entries}", encoding="utf-8")
+
+
+def check(repo, args, expected, diagnostic="", *, home=None, env=None, stdout=None):
+    command = [str(GATE)]
+    if home is not None:
+        command = [sys.executable, "-c", RUN_WITH_TEST_HOME, str(home), str(GATE)]
+    result = subprocess.run(
+        [*command, "--repo", str(repo), *args], capture_output=True, text=True, env=env
+    )
+    has_diagnostic = not diagnostic or diagnostic in result.stderr.splitlines()
+    if (result.returncode != expected or not has_diagnostic
+            or (stdout is not None and result.stdout != stdout + "\n")):
+        raise AssertionError(
+            f"expected exit {expected}, got {result.returncode}\n"
+            f"expected diagnostic: {diagnostic!r}\n{result.stderr}"
+            f"stdout: {result.stdout!r}"
+        )
+
+
+def stage(repo, name, content):
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    subprocess.run(["git", "-C", str(repo), "add", "--", name], check=True)
+    return path
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="architect-gate-test-") as directory:
+        root = Path(directory)
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        plugin = repo / PLUGIN
+        plugin.parent.mkdir()
+        original = b"reviewed content\n"
+        plugin.write_bytes(original)
+        verdict = repo / "docs/codex-audit/test/review.architect.md"
+        verdict.parent.mkdir(parents=True)
+        write_verdict(verdict, (PLUGIN, original))
+        older = verdict.with_name("older.architect.md")
+        write_verdict(older, (PLUGIN, original), safe=False)
+        os.utime(older, (0, 0))
+        empty = root / "empty.architect.md"
+        write_verdict(empty)
+        absent = str(root / "absent")
+        unsafe = root / "unsafe.architect.md"
+        write_verdict(unsafe, (PLUGIN, original), safe=False)
+        missing = f"ARCHITECT-GATE: missing {PLUGIN}"
+        home = root / "home"
+        config = home / ".config/opencode/opencode.jsonc"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(original)
+        config_verdict = root / "config.architect.md"
+        write_verdict(config_verdict, (str(config), original))
+
+        config_index = root / "config-index"
+        subprocess.run(["git", "init", "-q", str(config_index)], check=True)
+        stage(config_index, "AGENTS.md", original)
+        # Point Git at the real worktree path while keeping the index in the fixture.
+        config_env = dict(os.environ, GIT_DIR=str(config_index / ".git"),
+                          GIT_WORK_TREE=str(CONFIG_ROOT))
+        config_agents = CONFIG_ROOT / "AGENTS.md"
+
+        def changed_content():
+            plugin.write_bytes(b"edited after review\n")
+            try:
+                check(repo, [PLUGIN], 1, missing)
+            finally:
+                plugin.write_bytes(original)
+
+        def absolute_config():
+            check(repo, ["--verdict", str(config_verdict), str(config)], 0, home=home)
+            check(repo, ["--verdict", str(empty), str(config)], 1,
+                  f"ARCHITECT-GATE: missing {config}", home=home)
+
+        def unprotected_index():
+            stage(repo, "README.md", original)
+            check(repo, ["--staged"], 0, stdout=NO_PROTECTED_PATH)
+
+        def staged_docs():
+            stage(repo, "docs/a.md", original)
+            check(repo, ["--staged"], 0, stdout=NO_PROTECTED_PATH)
+
+        def staged_gate_missing_entry():
+            gate = stage(repo, GATE_PATH, original)
+            check(repo, ["--staged", "--verdict", str(empty)], 1,
+                  f"ARCHITECT-GATE: missing {gate}")
+
+        def staged_gate():
+            gate = stage(repo, GATE_PATH, original)
+            test = stage(repo, "bin/architect-gate-test", original)
+            for path in (gate, test):
+                check(repo, ["--staged", "--verdict", absent], 1, f"ARCHITECT-GATE: missing {path}")
+            staged_verdict = root / "staged.architect.md"
+            write_verdict(staged_verdict, (gate, original), (test, original))
+            gate.write_bytes(b"working tree differs from index\n")
+            check(repo, ["--staged", "--verdict", str(staged_verdict)], 0)
+
+        def staged_config():
+            config_repo = root / "config-repo"
+            subprocess.run(["git", "init", "-q", str(config_repo)], check=True)
+            for name in CONFIG_PATHS:
+                stage(config_repo, name, original)
+            check(config_repo, ["--staged"], 0, stdout=NO_PROTECTED_PATH)
+            stage(config_repo, "README.md", original)
+            # Use real Git with a temporary index and /root as its worktree.
+            env = dict(os.environ, GIT_DIR=str(config_repo / ".git"), GIT_WORK_TREE="/root")
+            for name in CONFIG_PATHS:
+                check(Path("/root"), ["--staged", "--verdict", absent], 1,
+                      f"ARCHITECT-GATE: missing /root/{name}", env=env)
+            staged_verdict = root / "staged-config.architect.md"
+            write_verdict(staged_verdict, *((Path("/root") / name, original) for name in CONFIG_PATHS))
+            check(Path("/root"), ["--staged", "--verdict", str(staged_verdict)], 0, env=env)
+
+        def config_root_without_verdict():
+            check(CONFIG_ROOT, ["--staged", "--verdict", absent], 1,
+                  f"ARCHITECT-GATE: missing {config_agents}", env=config_env)
+
+        def config_root_matching_digest():
+            staged_verdict = root / "config-root.architect.md"
+            write_verdict(staged_verdict, ("AGENTS.md", original))
+            check(CONFIG_ROOT, ["--staged", "--verdict", str(staged_verdict)], 1,
+                  f"ARCHITECT-GATE: missing {config_agents}", env=config_env)
+            write_verdict(staged_verdict, (config_agents, original))
+            check(CONFIG_ROOT, ["--staged", "--verdict", str(staged_verdict)], 0, env=config_env)
+
+        cases = [
+            ("matching hash", lambda: check(repo, [PLUGIN], 0)),
+            ("hash mismatch", changed_content),
+            ("missing entry", lambda: check(repo, ["--verdict", str(empty), PLUGIN], 1, missing)),
+            ("missing verdict file",
+             lambda: check(repo, ["--verdict", absent, PLUGIN], 1, missing)),
+            ("usage error", lambda: check(repo, ["--verdict"], 2)),
+            ("clean index", lambda: check(repo, ["--staged", "--verdict", absent], 0)),
+            ("absolute config path", absolute_config),
+            ("unsafe verdict", lambda: check(repo, ["--verdict", str(unsafe), PLUGIN], 1, missing)),
+            ("unprotected index", unprotected_index),
+            ("staged tools docs", staged_docs),
+            ("staged architect script missing entry", staged_gate_missing_entry),
+            ("staged architect scripts", staged_gate),
+            ("staged config", staged_config),
+            ("config root without verdict", config_root_without_verdict),
+            ("config root matching digest", config_root_matching_digest),
+            ("explicit path without verdict",
+             lambda: check(repo, ["--verdict", absent, GATE_PATH], 1,
+                           f"ARCHITECT-GATE: missing {GATE_PATH}")),
+        ]
+        failed = 0
+        for name, run in cases:
+            try:
+                run()
+            except AssertionError as error:
+                failed += 1
+                print(f"{name}: {error}", file=sys.stderr)
+        print(f"architect-gate-test: {len(cases) - failed} passed, {failed} failed")
+        return int(failed != 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

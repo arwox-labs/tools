@@ -7,18 +7,21 @@ async function main() {
   const { default: plugin } = await import("../opencode-plugins/shell-visible/index.js");
 
   assert.equal(plugin.id, "shell-visible");
-  let handler;
-  plugin.setup({
+  const toolsDirectory = "/root/workspaces/tools";
+  const hooks = new Map();
+  await plugin.setup({
+    directory: toolsDirectory,
     tool: {
       hook(event, callback) {
-        assert.equal(event, "execute.before");
-        handler = callback;
+        hooks.set(event, callback);
       },
     },
   });
-  assert.equal(typeof handler, "function");
+  assert.deepEqual([...hooks.keys()], ["execute.before", "execute.after"]);
+  const handler = hooks.get("execute.before");
 
-  const shell = (command, background) => handler({ tool: "bash", args: { command, background } });
+  const shell = (command, background, sessionID, cwd) =>
+    handler({ tool: "bash", sessionID, cwd, args: { command, background } });
   const repositoryRedirect = "echo hi > /root/workspaces/tools/out.txt";
   const repositoryCopy = "cp /tmp/a /root/workspaces/projects/b.md";
   const deny = (code, run, reason) => {
@@ -29,6 +32,41 @@ async function main() {
       (!reason || error.message.includes(reason))
     );
   };
+  const denyLauncher = (command) => deny(
+    "launcher", () => shell(command), "start long-lived processes outside the agent: they are operator-owned services",
+  );
+  const repositoryFile = "/root/workspaces/projects/docs/x.md";
+  const write = (sessionID, filePath = repositoryFile) => handler(
+    { tool: "write", sessionID },
+    { args: { filePath } },
+  );
+  const parents = new Map([
+    ["build-session", null],
+    ["root-session", null],
+    ["worker-session", "build-session"],
+    ["verifier-session", "build-session"],
+    ["child-session", "root-session"],
+  ]);
+  const lookups = [];
+  const database = mock.method(process.getBuiltinModule("node:sqlite"), "DatabaseSync",
+    function (path, options) {
+      assert.equal(path, "/root/.local/share/opencode/opencode.db");
+      assert.deepEqual(options, { readOnly: true });
+      return {
+        prepare(sql) {
+          assert.equal(sql, "SELECT parent_id FROM session_v2 WHERE id = ?");
+          return {
+            get(sessionID) {
+              lookups.push(sessionID);
+              if (sessionID === "db-error") throw new Error("test database failure");
+              if (parents.has(sessionID)) return { parent_id: parents.get(sessionID) };
+            },
+          };
+        },
+        close() {},
+      };
+    },
+  );
 
   const originalSwitch = process.env.SHELL_VISIBLE_OFF;
   delete process.env.SHELL_VISIBLE_OFF;
@@ -67,15 +105,19 @@ async function main() {
         "cp source /root/workspaces/projects/file",
         "mv source /root/workspaces/projects/file",
         "install source /root/workspaces/tools/file",
+        repositoryRedirect,
+        "echo hi 2>>'/root/workspaces/tools/error log'",
+        repositoryCopy,
+        repositoryCopy + " 2>/dev/null; echo done",
       ]) {
-        deny("lead_write", () => shell(command));
+        deny("lead_write", () => shell(command, false, "build-session"));
       }
     }],
     ["background Codex", () => assert.doesNotThrow(() => shell("codex exec task", true))],
     ["scratch writes", () => assert.doesNotThrow(() => {
-      shell("cp /tmp/source /root/workspaces/tools/.agent-work/task/file");
-      shell("echo text > /root/workspaces/projects/.agent-work/task/file");
-      shell("echo text &>/tmp/build.log");
+      shell("cp /tmp/source /root/workspaces/tools/.agent-work/task/file", false, "build-session");
+      shell("echo text > /root/workspaces/projects/.agent-work/task/file", false, "build-session");
+      shell("echo text &>/tmp/build.log", false, "build-session");
     })],
     ["read-only atom commands", () => assert.doesNotThrow(() => {
       shell("node /root/workspaces/tools/bin/shell-visible-test");
@@ -86,53 +128,262 @@ async function main() {
     ["other tools", () => assert.doesNotThrow(() => handler(
       { tool: "other", name: "bash", args: { command: "nohup codex exec task &" } },
     ))],
+    ["build repository write and edit", () => {
+      const message = "VISIBLE[DENY] lead_tool_write: delegate repo writes to codex-role builder";
+      assert.throws(() => write("build-session"), { code: "lead_tool_write", message });
+      assert.throws(() => handler(
+        { tool: "edit", sessionID: "build-session", args: { filePath: "/tmp/example" } },
+        { args: { path: "/root/workspaces/tools/docs/x.md" } },
+      ), { code: "lead_tool_write", message });
+      assert.deepEqual(lookups, ["build-session"]);
+    }],
+    ["build scratch write", () => assert.doesNotThrow(() =>
+      write("build-session", "/root/workspaces/projects/.agent-work/docs/x.md")
+    )],
+    ["relative repository target", () => {
+      deny("lead_write", () => shell("echo text > ../projects/x", false, "build-session"));
+      deny("lead_write", () => shell("cp /tmp/source projects/x", false, "build-session", "/root/workspaces"));
+      deny("lead_tool_write", () => write("build-session", "../projects/x"));
+      deny("lead_tool_write", () => handler({
+        tool: "edit", sessionID: "build-session", cwd: "/root/workspaces",
+        args: { path: "projects/x" },
+      }));
+    }],
+    ["relative scratch target", () => {
+      assert.doesNotThrow(() => shell("cp /tmp/source ./.agent-work/task/file", false, "build-session"));
+      assert.doesNotThrow(() => write("build-session", "../projects/.agent-work/task/file"));
+    }],
+    ["absolute write destination with a dot segment", () => {
+      for (const filePath of ["/root/workspaces/projects/./docs/a.md", "workspaces/projects/./docs/a.md"]) {
+        deny("lead_tool_write", () => handler({ tool: "write", sessionID: "build-session", cwd: "/root" }, {
+          args: { filePath },
+        }));
+      }
+    }],
+    ["normalized edit destination and scratch prefix", () => {
+      const edit = (path) => handler({ tool: "edit", sessionID: "build-session", cwd: "/root", args: { path } });
+      for (const path of [
+        "/root/workspaces/projects/sub/../docs/a.md",
+        "/root//workspaces/projects/docs/a.md",
+        "/root/workspaces/projects/.agent-work/../docs/a.md",
+        "/root/workspaces/projects/sub/.agent-work/docs/a.md",
+        "/root/workspaces/projects/.agent-work-other/docs/a.md",
+      ]) {
+        deny("lead_tool_write", () => edit(path));
+      }
+      assert.doesNotThrow(() => edit("/root//workspaces/projects/sub/../.agent-work/docs/a.md"));
+    }],
+    ["normalized shell write destinations", () => {
+      deny("lead_write", () => shell("echo x > /root/workspaces/projects/./x", false, "build-session", "/root"));
+      for (const destination of ["/root//workspaces/projects/.agent-work/../x", "workspaces/projects/.agent-work/../x"]) {
+        for (const command of ["echo x >>", "echo x | tee", "cp /tmp/source", "mv /tmp/source", "sed -i s/a/b/"]) {
+          deny("lead_write", () => shell(`${command} ${destination}`, false, "build-session", "/root"));
+        }
+      }
+      deny("lead_write", () => shell(
+        "echo x >&/root/workspaces/projects/'.agent-work'/../x", false, "build-session",
+      ));
+    }],
+    ["build redirect to an unknown variable", () => {
+      const message = "VISIBLE[DENY] write_unknown: destination is not statically known; write through .agent-work or a delegated atom";
+      assert.throws(() => shell('echo x > "$OUT"', false, "build-session"), { code: "write_unknown", message });
+      for (const command of [
+        'echo x >> "$OUT"',
+        'echo x 2>"$OUT"',
+        'echo x &>"$OUT"',
+        'echo x > ' + "\\\n" + ' "$OUT"',
+        'echo x | tee /tmp/log "$OUT"',
+        'mv /tmp/source \`printf /tmp/result\`',
+        'cp /tmp/source $(printf "$(printf /tmp/result)")',
+        'cp /tmp/source "$(printf "/tmp/result with spaces")"',
+        'sed -i s/a/b/ "$OUT"',
+        'sed -ne"s/a/b/" -i "$OUT"',
+      ]) {
+        deny("write_unknown", () => shell(command, false, "build-session"));
+      }
+    }],
+    ["build redirect to a glob", () => {
+      for (const target of ["out*.md", "/tmp/out?.md", "/tmp/out[12].md"]) {
+        deny("write_unknown", () => shell(`echo x > ${target}`, false, "build-session"));
+      }
+    }],
+    ["build redirect to a scratch file", () => {
+      assert.doesNotThrow(() => shell("echo x > /root/workspaces/projects/.agent-work/a", false, "build-session"));
+    }],
+    ["worker repository write", () => {
+      assert.doesNotThrow(() => write("worker-session"));
+      assert.equal(lookups.at(-1), "worker-session");
+    }],
+    ["child can write a repository file", () => {
+      assert.doesNotThrow(() => write("child-session", repositoryFile));
+      assert.doesNotThrow(() => write("child-session", repositoryFile));
+      assert.doesNotThrow(() => shell(repositoryRedirect, false, "child-session"));
+      assert.equal(lookups.filter((id) => id === "child-session").length, 1);
+    }],
+    ["visibility rules apply to a child session", () => {
+      deny("detach", () => shell("nohup task", false, "child-session"));
+      deny("launcher", () => shell("tmux new-session", false, "child-session"));
+      deny("codex_foreground", () => shell("codex exec task", false, "child-session"));
+      deny("background_chain", () => shell("sleep 1 &", false, "child-session"));
+    }],
+    ["root cannot write the same repository file", () => {
+      deny("lead_tool_write", () => write("root-session", repositoryFile));
+    }],
+    ["unknown session repository write", () => {
+      assert.doesNotThrow(() => write("unknown-session"));
+      assert.equal(lookups.at(-1), "unknown-session");
+    }],
+    ["unknown or missing session shell write", () => {
+      const lookupCount = lookups.length;
+      const stdout = mock.method(process.stdout, "write", () => true);
+      try {
+        assert.doesNotThrow(() => shell(repositoryRedirect, false, "unknown-session"));
+        assert.doesNotThrow(() => shell(repositoryRedirect));
+        assert.doesNotThrow(() => write(undefined));
+        assert.equal(stdout.mock.callCount(), 0);
+        assert.equal(lookups.length, lookupCount);
+      } finally {
+        stdout.mock.restore();
+      }
+    }],
+    ["verifier redirect to an unknown variable", () => {
+      for (const sessionID of ["verifier-session", "unknown-session", undefined]) {
+        assert.doesNotThrow(() => shell('> "$OUT"', false, sessionID));
+      }
+    }],
     ["stderr to /dev/null", () => assert.doesNotThrow(() => {
       shell("grep -c x /root/workspaces/tools/state/none 2>/dev/null");
-      shell("cat /root/workspaces/tools/a 2>&1");
+      shell("cat /root/workspaces/tools/a 2>&1", false, "build-session");
       shell("cat < /root/workspaces/tools/a 2>/dev/null");
     })],
     ["copy from repository", () => assert.doesNotThrow(() => {
-      shell("cp /root/workspaces/tools/a /tmp/b");
-      shell("mv /root/workspaces/tools/a /tmp/b 2>/dev/null");
-      shell("install /root/workspaces/tools/a /tmp/b");
+      shell("cp /root/workspaces/tools/a /tmp/b", false, "build-session");
+      shell("mv /root/workspaces/tools/a /tmp/b 2>/dev/null", false, "build-session");
+      shell("install /root/workspaces/tools/a /tmp/b", false, "build-session");
     })],
     ["stdout to /dev/null", () => assert.doesNotThrow(() => {
       shell("echo hi > /dev/null");
       shell("echo hi /root/workspaces/tools/a > /dev/null");
       shell("echo hi # > /root/workspaces/tools/out.txt");
     })],
-    ["redirect to repository", () => {
-      deny("lead_write", () => shell(repositoryRedirect));
-      deny("lead_write", () => shell("echo hi 2>>'/root/workspaces/tools/error log'"));
+    ["pm2 start", () => denyLauncher("pm2 start ecosystem.config.js")],
+    ["pm2 restart", () => denyLauncher("pm2 restart kint-b24-sync")],
+    ["tmux", () => denyLauncher("tmux new -s s")],
+    ["screen", () => denyLauncher("screen -dmS s")],
+    ["at", () => denyLauncher("at now +1 minute")],
+    ["systemctl restart", () => denyLauncher("systemctl restart nginx")],
+    ["detached Docker Compose", () => denyLauncher("docker compose up -d")],
+    ["pm2 list", () => assert.doesNotThrow(() => shell("pm2 list"))],
+    ["tmux list-sessions", () => assert.doesNotThrow(() => shell("tmux list-sessions"))],
+    ["tmux list with named socket", () => assert.doesNotThrow(() => {
+      shell("tmux -L new list-sessions");
+      shell("tmux ls");
+      shell("tmux -f new -L other ls");
+    })],
+    ["tmux launcher subcommands", () => {
+      for (const subcommand of ["new", "new-session", "new-window", "attach", "start"]) {
+        denyLauncher(`tmux ${subcommand}`);
+        denyLauncher(`tmux -L new ${subcommand}`);
+      }
     }],
-    ["copy to repository", () => {
-      deny("lead_write", () => shell(repositoryCopy));
-      deny("lead_write", () => shell(repositoryCopy + " 2>/dev/null; echo done"));
+    ["tmux named socket new-session denied", () => denyLauncher("tmux -L sock new-session")],
+    ["tmux named socket list-sessions allowed", () => assert.doesNotThrow(() => shell("tmux -L sock list-sessions"))],
+    ["screen -ls", () => assert.doesNotThrow(() => shell("screen -ls"))],
+    ["command -v tmux", () => assert.doesNotThrow(() => shell("command -v tmux"))],
+    ["rg nohup", () => assert.doesNotThrow(() => {
+      shell("rg nohup README.md");
+      shell("grep nohup x");
+    })],
+    ["rg codex exec", () => assert.doesNotThrow(() => shell("rg 'codex exec' README.md"))],
+    ["echo tmux", () => assert.doesNotThrow(() => {
+      shell("echo tmux");
+      shell("echo ' nohup '");
+    })],
+    ["pm2 start a.js", () => denyLauncher("pm2 start a.js")],
+    ["systemctl start nginx", () => denyLauncher("systemctl start nginx")],
+    ["scheduler list", () => {
+      for (const program of ["at", "batch", "crontab"]) {
+        assert.doesNotThrow(() => shell(`${program} -l`));
+      }
     }],
+    ["config redirect and lead tool writes", () => {
+      deny("lead_write", () => shell("echo x > /root/.config/opencode/plugins/a.js", false, "build-session"));
+      for (const path of ["/root/.config/opencode", "/root/.codex", "/root/.agents"]) {
+        deny("lead_tool_write", () => write("build-session", path + "/file"));
+        assert.doesNotThrow(() => write("worker-session", path + "/file"));
+      }
+    }],
+    ["config sed write", () => {
+      deny("lead_write", () => shell("sed -i s/a/b/ /root/.codex/config.toml", false, "build-session"));
+      deny("lead_write", () => shell("echo x | tee '/root/.agents/file'", false, "build-session"));
+      assert.doesNotThrow(() => shell("echo x | tee -a /tmp/shell-visible", false, "build-session"));
+    }],
+    ["config copy and move destinations", () => {
+      deny("lead_write", () => shell("cp /tmp/a /root/.config/opencode/x", false, "build-session"));
+      deny("lead_write", () => shell("mv /tmp/a /root/.agents/x", false, "build-session"));
+      assert.doesNotThrow(() => shell("cp /tmp/a /root/.config/opencode/x", false, "worker-session"));
+      assert.doesNotThrow(() => shell("cp /root/.config/opencode/x /tmp/a", false, "build-session"));
+      assert.doesNotThrow(() => shell("cp /tmp/a /root/.config/opencode-other/x", false, "build-session"));
+    }],
+    ["background ampersand with or without a space", () => {
+      deny("background_chain", () => shell("sleep 1 &"));
+      deny("background_chain", () => shell("sleep 1&echo done", true, "worker-session"));
+      deny("background_chain", () => shell("sleep 1\t&", false, "build-session"));
+    }],
+    ["ampersands in conjunctions, literals and redirections", () => assert.doesNotThrow(() => {
+      shell("echo a && echo b");
+      shell(String.raw`echo 'a&b' "c&d" e\&f # &`);
+      shell("echo a 2>&1 &>>/tmp/result");
+      shell("case x in x) echo a ;& y) echo b ;; esac");
+    })],
     ["kill switch", () => {
-      const commands = ["nohup task", "codex exec task", "task &", repositoryRedirect, repositoryCopy];
+      const commands = [
+        "nohup task", "codex exec task", "task &", repositoryRedirect, repositoryCopy,
+        "pm2 start ecosystem.config.js",
+      ];
       process.env.SHELL_VISIBLE_OFF = "1";
       try {
-        for (const command of commands) assert.doesNotThrow(() => shell(command));
+        for (const command of commands) assert.doesNotThrow(() => shell(command, false, "build-session"));
+        assert.doesNotThrow(() => write("build-session"));
       } finally {
         delete process.env.SHELL_VISIBLE_OFF;
       }
       fileSwitch = true;
       try {
-        for (const command of commands) assert.doesNotThrow(() => shell(command));
+        for (const command of commands) assert.doesNotThrow(() => shell(command, false, "build-session"));
+        assert.doesNotThrow(() => write("build-session"));
       } finally {
         fileSwitch = false;
       }
       deny("detach", () => shell(commands[0]));
+      denyLauncher(commands.at(-1));
     }],
-    ["fail-open", () => {
-      assert.doesNotThrow(() => plugin.setup({}));
-      assert.doesNotThrow(() => plugin.setup({
+    ["fail-open", async () => {
+      await assert.doesNotReject(() => plugin.setup({}));
+      await assert.doesNotReject(() => plugin.setup({
         tool: { hook() { throw new Error("test registration failure"); } },
       }));
+      const attemptedHooks = [];
+      let rejectedHandler;
+      await assert.doesNotReject(() => plugin.setup({
+        tool: {
+          async hook(event, callback) {
+            attemptedHooks.push(event);
+            rejectedHandler = callback;
+            throw new Error("test async registration failure");
+          },
+        },
+      }));
+      assert.deepEqual(attemptedHooks, ["execute.before"]);
+      assert.doesNotThrow(() => rejectedHandler({ tool: "bash", args: { command: "nohup task" } }));
       assert.doesNotThrow(() => handler({ tool: "bash" }, {
         get args() { throw new Error("test argument failure"); },
       }));
+      assert.doesNotThrow(() => handler({ tool: "edit", sessionID: "build-session" }, {
+        get args() { throw new Error("test edit argument failure"); },
+      }));
+      assert.doesNotThrow(() => write("db-error"));
+      assert.equal(lookups.at(-1), "db-error");
       failSwitchCheck = true;
       try {
         assert.doesNotThrow(() => shell("nohup task"));
@@ -140,13 +391,38 @@ async function main() {
         failSwitchCheck = false;
       }
     }],
+    ["rejected after registration leaves shell write inert", async () => {
+      const registered = new Map();
+      const input = { tool: "bash", sessionID: "build-session", args: { command: repositoryRedirect } };
+      let registrationDenial;
+      await assert.doesNotReject(() => plugin.setup({
+        tool: {
+          async hook(event, callback) {
+            registered.set(event, callback);
+            if (event === "execute.after") {
+              try {
+                registered.get("execute.before")(input);
+              } catch (error) {
+                registrationDenial = error;
+              }
+              throw new Error("test after registration failure");
+            }
+          },
+        },
+      }));
+      assert.deepEqual([...registered.keys()], ["execute.before", "execute.after"]);
+      assert.equal(registrationDenial, undefined);
+      assert.doesNotThrow(() => registered.get("execute.before")(input));
+      assert.doesNotThrow(() => registered.get("execute.after")(input));
+      deny("lead_write", () => handler(input));
+    }],
   ];
 
   let failed = 0;
   try {
     for (const [name, run] of cases) {
       try {
-        run();
+        await run();
       } catch (error) {
         failed += 1;
         console.error(`${name}: ${error.message}`);
@@ -154,6 +430,7 @@ async function main() {
     }
   } finally {
     exists.mock.restore();
+    database.mock.restore();
     if (originalSwitch === undefined) delete process.env.SHELL_VISIBLE_OFF;
     else process.env.SHELL_VISIBLE_OFF = originalSwitch;
   }

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+BIN_PREFIXES = ("architect-", "codex-", "shell-", "todo-", "wave-")
+STAGED_PREFIXES = ("opencode-plugins/", *("bin/" + prefix for prefix in BIN_PREFIXES))
+PROTECTED_ROOTS = ("/root/.config/opencode/", "/root/.codex/", "/root/.agents/")
+CONFIG_PREFIXES = (".config/opencode/", ".codex/", ".agents/")
+SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def protected_path(path, repo, config):
+    absolute = Path(os.path.abspath(repo / path))
+    if repo not in absolute.parents:
+        if Path(path).is_absolute() and config in absolute.parents:
+            return str(absolute)
+        return None
+    relative = absolute.relative_to(repo)
+    parts = relative.parts
+    name = relative.as_posix()
+    if repo == Path("/root") or name.startswith(CONFIG_PREFIXES):
+        return name
+    if Path(path).is_absolute() and config in absolute.parents:
+        return str(absolute)
+    if len(parts) > 1 and parts[0] == "opencode-plugins":
+        return name
+    if len(parts) == 2 and parts[0] == "bin" and parts[1].startswith(BIN_PREFIXES):
+        return name
+    return None
+
+
+def git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True
+    ).stdout
+
+
+def verdict_entries(repo, config, verdict, *, explicit, staged_paths):
+    if verdict is None:
+        verdict = max(
+            repo.glob("docs/codex-audit/*/*.architect.md"),
+            key=lambda path: (path.stat().st_mtime_ns, path),
+            default=None,
+        )
+    if verdict is None:
+        return {}
+    try:
+        lines = verdict.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+
+    verdict_lines = [line for line in lines if line.lstrip().startswith("VERDICT:")]
+    if verdict_lines != ["VERDICT: SAFE"]:
+        return {}
+    if lines.count("files:") != 1:
+        return {}
+
+    entries = {}
+    for line in lines[lines.index("files:") + 1:]:
+        if not line.startswith("- "):
+            break
+        fields = line[2:].rsplit(maxsplit=1)
+        if len(fields) != 2 or not SHA256.fullmatch(fields[1]):
+            return {}
+        path, digest = fields
+        names = []
+        if explicit:
+            name = protected_path(path, repo, config)
+            if name is not None:
+                names.append((name, False))
+        if path in staged_paths:
+            names.append((path, True))
+        for key in names:
+            if key in entries:
+                return {}
+            entries[key] = digest.lower()
+    return entries
+
+
+def file_hash(path):
+    if not path.is_file():
+        raise OSError(f"not a regular file: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Require an architect verdict for protected OpenCode changes, including bin/architect-*.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Verdict format:\n  VERDICT: SAFE\n  files:\n  - <path> <sha256>\nUse absolute paths for staged files.",
+    )
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="repository root")
+    parser.add_argument(
+        "--verdict", type=Path, metavar="FILE",
+        help="verdict file (default: newest docs/codex-audit/*/*.architect.md in the repository)",
+    )
+    parser.add_argument("--staged", action="store_true", help="check protected Git index entries")
+    parser.add_argument("paths", metavar="path", nargs="*", help="working-tree paths to check")
+    args = parser.parse_intermixed_args()
+
+    try:
+        repo = args.repo.resolve(strict=True)
+        if not repo.is_dir():
+            raise OSError(f"not a directory: {repo}")
+        config = Path.home() / ".config/opencode"
+        staged_paths = {}
+        if args.staged:
+            top_level = git(repo, "rev-parse", "--show-toplevel")
+            repo = Path(os.fsdecode(top_level.removesuffix(b"\n")))
+            staged = git(repo, "diff", "--cached", "--name-only", "--no-relative", "--no-renames", "-z")
+            for path in staged.split(b"\0")[:-1]:
+                relative = os.fsdecode(path)
+                absolute = str(repo / relative)
+                if absolute.startswith(PROTECTED_ROOTS) or relative.startswith(STAGED_PREFIXES):
+                    staged_paths[absolute] = relative
+        explicit_paths = dict.fromkeys(
+            name for path in args.paths if (name := protected_path(path, repo, config)) is not None
+        )
+        if not staged_paths and not explicit_paths:
+            print("ARCHITECT-GATE: no protected path")
+            return 0
+
+        entries = verdict_entries(
+            repo, config, args.verdict, explicit=bool(explicit_paths), staged_paths=staged_paths
+        )
+        missing = False
+        for paths, staged in ((explicit_paths, False), (staged_paths, True)):
+            for name, relative in paths.items():
+                expected = entries.get((name, staged))
+                if expected is not None:
+                    digest = (
+                        hashlib.sha256(git(repo, "show", f":{relative}")).hexdigest()
+                        if staged else file_hash(repo / name)
+                    )
+                    if digest == expected:
+                        continue
+                print(f"ARCHITECT-GATE: missing {name}", file=sys.stderr)
+                missing = True
+        return int(missing)
+    except subprocess.CalledProcessError as error:
+        print(f"ARCHITECT-GATE: {os.fsdecode(error.stderr).strip()}", file=sys.stderr)
+    except (OSError, UnicodeError, RuntimeError) as error:
+        print(f"ARCHITECT-GATE: {error}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
