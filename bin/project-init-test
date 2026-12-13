@@ -18,7 +18,10 @@ check_state() {
 passport() {
   mkdir -p "$1/docs/passport" || return 1
   cp "$template" "$1/docs/passport/init.md" || return 1
-  [[ $(grep -c '^## ' "$1/docs/passport/init.md") -eq 11 ]]
+  [[ $(grep -c '^## ' "$1/docs/passport/init.md") -eq 11 ]] || return 1
+  if [[ ! -e "$1/AGENTS.md" && ! -L "$1/AGENTS.md" ]]; then
+    printf '# Test project\n' > "$1/AGENTS.md"
+  fi
 }
 
 first="$tmp/first_entry_without_git"
