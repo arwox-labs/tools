@@ -18,11 +18,11 @@ const recovery = '1. Use todowrite with an item whose status is "in_progress". '
 function checkWrite(sessionID, proposed) {
   return new Promise((resolve) => {
     const child = execFile(gatePath, ["--check-writes", "--session", sessionID],
-      { timeout: 2000, killSignal: "SIGKILL" }, (error, _stdout, stderr) => {
+      { env: process.env, timeout: 2000, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
         if (!error) return resolve(null)
-        const detail = error.killed && error.signal === "SIGKILL"
+        const detail = stderr.trim() || stdout.trim() || (error.killed && error.signal === "SIGKILL"
           ? "TODO-GATE: DENY reason=gate_timeout"
-          : stderr.trim() || "TODO-GATE: ERROR reason=gate_unavailable"
+          : "TODO-GATE: ERROR reason=gate_unavailable")
         const code = /^TODO-GATE: (?:DENY|ERROR) reason=(\w+)/m.exec(detail)?.[1] ?? "gate_unavailable"
         resolve({ code, detail })
       })

@@ -33,7 +33,7 @@ const database = join(temp, "opencode.db")
 const db = new DatabaseSync(database)
 db.exec(`
   CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT);
-  CREATE TABLE session_part (session_id, type, time_created, time_updated, ordinal, data);
+  CREATE TABLE session_part (session_id, type, time_created INTEGER, time_updated INTEGER, ordinal, data);
 `)
 
 const opens = []
@@ -64,8 +64,8 @@ const after = (sessionID, output, id) =>
 const shell = (beforeExecute) =>
   beforeExecute({ tool: "shell", sessionID: "ses_x" }, { args: { command: "ls" } })
 
-const inactive = [{ status: "pending" }, { status: "completed" }]
-const active = [{ status: "in_progress" }]
+const inactive = [{ content: "Next item", status: "pending" }, { content: "Finished item", status: "completed" }]
+const active = [{ content: "Current item", status: "in_progress" }]
 const workTools = ["shell", "bash", "execute", "write", "edit", "subagent", "task"]
 const readOnlyDB = ["/root/.local/share/opencode/opencode.db", { readOnly: true }]
 const readParentID = () => null
@@ -80,6 +80,10 @@ const noActive = {
 const droppedItem = {
   code: "dropped_item",
   message: /\nTODO-GATE: DENY reason=dropped_item\b/,
+}
+const sourceUnavailable = {
+  code: "source_unavailable",
+  message: /^TODO-REQUIRED\[DENY\]: source_unavailable: TODO-GATE: DENY reason=source_unavailable$/,
 }
 
 function seed(sessionID, time, status, todos, name = "todowrite", type = "tool") {
@@ -138,7 +142,7 @@ await check("other tools are always allowed", async () => {
   const openCount = opens.length
   for (const tool of ["read", "todowrite", "webfetch"]) {
     assert.equal(decide({ tool }), null)
-    await before(tool, "unseen")
+    await before(tool, "unseen", [])
   }
   assert.equal(opens.length, openCount)
 })
@@ -156,15 +160,20 @@ await check("a list without an active item is denied", async () => {
 
 await check("an active item allows work", async () => {
   assert.equal(decide({ tool: "shell", todos: active }), null)
-  seed("active", 1, "completed", active)
+  const item = { content: "Verify the roadmap", status: "in_progress" }
+  const finished = [{ ...item, status: "completed" }]
+  seed("active", 1, "completed", [item])
   await before("shell", "active")
   after("active", {})
   await before("shell", "active")
+  await before("todowrite", "active", finished)
+  seed("active", 2, "completed", finished)
+  after("active", { status: "completed", todos: finished })
   await before("todowrite", "active", [])
   after("active", { status: "completed", todos: [] })
   await assert.rejects(before("shell", "active"), noActive)
-  await before("todowrite", "active", active)
-  after("active", { status: "completed", todos: active })
+  await before("todowrite", "active", [item])
+  after("active", { status: "completed", todos: [item] })
   await before("shell", "active")
   await assert.rejects(before("shell", "missing"), noList)
 })
@@ -223,7 +232,7 @@ await check("pending, failed and mismatched writes cannot allow work", async () 
   after(sessionID, { status: "completed", todos: active })
   await before("shell", sessionID)
   seed(sessionID, 1, "completed", inactive)
-  await before("todowrite", sessionID, active)
+  await before("todowrite", sessionID, [...inactive, ...active])
   after(sessionID, { status: "error", todos: active })
   await assert.rejects(before("shell", sessionID), noActive)
 })
@@ -461,6 +470,7 @@ await check("a plugin SQLite error allows work until a write is confirmed", asyn
   db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
   try {
     await before("shell", "db-error")
+    await assert.rejects(before("todowrite", "db-error", []), sourceUnavailable)
   } finally {
     db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part")
   }
@@ -471,9 +481,18 @@ await check("a plugin SQLite error allows work until a write is confirmed", asyn
   await assert.rejects(before("shell", "db-error"), noActive)
 })
 
+await check("todowrite is denied when the roadmap database is missing", async () => {
+  process.env.TODO_GATE_DB = join(temp, "missing.db")
+  try {
+    await assert.rejects(before("todowrite", "unseen", []), sourceUnavailable)
+  } finally {
+    process.env.TODO_GATE_DB = database
+  }
+})
+
 db.close()
 loader.deregister()
 rmSync(temp, { recursive: true, force: true })
 if (originalSwitch !== undefined) process.env.TODO_REQUIRED_OFF = originalSwitch
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
-process.exitCode = failed === 0 && passed === 35 ? 0 : 1
+process.exitCode = failed === 0 && passed === 36 ? 0 : 1

@@ -143,7 +143,7 @@ def open_database(path):
 
 
 def database_roadmap(session):
-    with closing(open_database(DATABASE)) as db:
+    with closing(open_database(os.environ.get("TODO_GATE_DB", DATABASE))) as db:
         row = db.execute(
             """SELECT time_updated, json_extract(data, '$.state.input.todos')
                FROM session_part
@@ -389,6 +389,10 @@ def check_writes():
         proposal = decode_record(bounded_input(sys.stdin.fileno()))
         if not isinstance(proposal, list) or any(not isinstance(item, dict) for item in proposal):
             raise ClaimSourceError("invalid proposal")
+    except (OSError, ValueError, TypeError, RecursionError):
+        return error("source_unavailable")
+
+    try:
         _, items = database_roadmap(session)
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
@@ -396,7 +400,7 @@ def check_writes():
             return deny("dropped_item")
         return 0
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
-        return error("source_unavailable")
+        return deny("source_unavailable")
 
 
 # Candidate mutation boundary. fd 3 is the committed host projection, stdin is
