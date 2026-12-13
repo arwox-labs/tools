@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -18,13 +19,44 @@ commands = parser.add_subparsers(dest="command", required=True)
 for name in ("check", "reserve", "record"):
     command = commands.add_parser(name)
     command.add_argument("--op", required=True)
+    if name != "check":
+        command.add_argument("--task")
+        command.add_argument("--fingerprint")
+    if name == "reserve":
+        command.add_argument("--budget", type=int)
     if name == "record":
         command.add_argument("--id", help="Complete the reservation with this ID.")
         command.add_argument("--result", choices=("fail", "ok"), required=True)
-        command.add_argument("--note", required=True)
+        command.add_argument("--note")
+        command.add_argument("--tokens", type=int)
 commands.add_parser("list")
 args = parser.parse_args()
 directory = Path(os.environ.get("ATOM_ATTEMPTS_DIR", "/root/workspaces/tools/state/atom-attempts"))
+task = getattr(args, "task", None)
+if args.command in ("reserve", "record"):
+    if task is None:
+        if any(getattr(args, name, None) is not None for name in ("fingerprint", "budget", "tokens")):
+            parser.error("--fingerprint, --budget and --tokens require --task")
+        if args.command == "record" and args.note is None:
+            parser.error("record requires --note without --task")
+    else:
+        if not task or not re.fullmatch(r"[a-fA-F0-9]{64}", args.fingerprint or ""):
+            parser.error("--task requires a nonempty task and a SHA-256 --fingerprint")
+        args.fingerprint = args.fingerprint.lower()
+        if args.command == "record":
+            if args.id is not None:
+                parser.error("--id is only available for operation reservations")
+            if args.tokens is not None and args.tokens < 0:
+                parser.error("--tokens must be non-negative")
+        else:
+            budget = args.budget
+            if budget is None:
+                try:
+                    budget = int(os.environ.get("CODEX_TASK_BUDGET", "3"))
+                except ValueError:
+                    parser.error("CODEX_TASK_BUDGET must be a non-negative integer")
+            if budget < 0:
+                parser.error("task budget must be non-negative")
 
 
 def read_record(path, operation=None):
@@ -58,6 +90,56 @@ def lock_operation(lock):
                 raise TimeoutError("operation lock timed out after 5s")
 
 
+def write_journal(path, data):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as target:
+            temporary = target.name
+            json.dump(data, target, ensure_ascii=False)
+            target.write("\n")
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.remove(temporary)
+
+
+def update_task(path):
+    data = read_record(path, task) if path.exists() else {"operation": task, "records": []}
+    records = data["records"]
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    entry = {"time": now, "op": args.op, "fingerprint": args.fingerprint}
+    if args.command == "reserve":
+        if any(record["result"] == "fail" and record["fingerprint"] == args.fingerprint for record in records):
+            print("RESERVE: refused duplicate")
+            return 3
+        # A reservation spends a slot even if the executor never reports back.
+        used = sum(record["time"][:10] == now[:10] and "reservation" not in record for record in records)
+        if used >= budget:
+            print("RESERVE: refused budget")
+            return 3
+        entry.update(result="reserved", id=uuid.uuid4().hex)
+    else:
+        completed = {record["reservation"] for record in records if "reservation" in record}
+        reservation = next((record for record in reversed(records)
+                            if record["result"] == "reserved" and record["id"] not in completed
+                            and record["op"] == args.op and record["fingerprint"] == args.fingerprint), None)
+        if reservation is not None:
+            entry["reservation"] = reservation["id"]
+        entry["result"] = args.result
+        if args.tokens is not None:
+            entry["tokens"] = args.tokens
+        if args.note is not None:
+            entry["note"] = args.note
+    records.append(entry)
+    write_journal(path, data)
+    if args.command == "reserve":
+        print(f"RESERVE: ok remaining={budget - used - 1}")
+    return 0
+
+
 try:
     if args.command == "list":
         for path in sorted(directory.glob("*.json")):
@@ -68,11 +150,17 @@ try:
     else:
         if not args.op or "\n" in args.op or "\r" in args.op:
             parser.error("--op must be nonempty and contain no line breaks")
-        key = hashlib.sha1(args.op.encode("utf-8")).hexdigest()[:12]
+        if task is None:
+            key = hashlib.sha1(args.op.encode("utf-8")).hexdigest()[:12]
+        else:
+            directory /= "tasks"
+            key = hashlib.sha256(task.encode("utf-8")).hexdigest()
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{key}.json"
         with (directory / f"{key}.lock").open("a") as lock:
             lock_operation(lock)
+            if task is not None:
+                sys.exit(update_task(path))
             data = read_record(path, args.op) if path.exists() else {"operation": args.op, "records": []}
             records = data["records"]
             count = failures(data)
@@ -102,19 +190,7 @@ try:
                     print("ATTEMPTS: BLOCKED")
                     sys.exit(3)
                 records.append({"time": now, "result": args.result, "note": args.note})
-            temporary = None
-            try:
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False) as target:
-                    temporary = target.name
-                    json.dump(data, target, ensure_ascii=False)
-                    target.write("\n")
-                    target.flush()
-                    os.fsync(target.fileno())
-                os.replace(temporary, path)
-                temporary = None
-            finally:
-                if temporary is not None:
-                    os.remove(temporary)
+            write_journal(path, data)
             if args.command == "reserve":
                 print("ATTEMPTS: BLOCKED" if exit_code else reservation_id)
             sys.exit(exit_code)

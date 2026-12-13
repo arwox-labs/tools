@@ -6,6 +6,7 @@ tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-
 trap 'rm -rf -- "$tmp"' EXIT
 unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID
 export ATOM_ATTEMPTS_DIR="$tmp/attempts"
+export CODEX_LAUNCH_RIGHT_OFF=1
 passed=0
 total=0
 check() {
@@ -49,10 +50,6 @@ printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
 if [[ -n ${CODEX_TEST_MODEL_LOG:-} ]]; then
     [[ $1 == exec && $2 == -m ]] || exit 2
     printf '%s\n' "$3" >>"$CODEX_TEST_MODEL_LOG"
-    if [[ $3 == gpt-6.3-astra ]]; then
-        printf '%s\n' "${CODEX_TEST_ESCALATED_VERDICT:-PASS}"
-        exit 0
-    fi
 fi
 if [[ -n ${CODEX_TEST_EXIT:-} ]]; then
     exit "$CODEX_TEST_EXIT"
@@ -239,43 +236,43 @@ write_card() {
     printf '\n%s\n' "$2" >>"$tmp/$1.md"
 }
 
-run_escalation() {
+run_failed_launch() {
     local card=$1
     shift
     env CODEX_TEST_VERDICT=FAIL CODEX_ARGS_LOG="$tmp/$card.args" CODEX_TEST_MODEL_LOG="$tmp/$card.models" \
         PATH="$tmp/bin:$PATH" "$@" "$runner" plan "$tmp/$card.md" --project "$tmp/project" --out "$tmp/out"
 }
 
-write_card escalate 'Test escalation after contract failures.'
-output=$(run_escalation escalate 2>&1); rc=$?
-check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* && "$output" != *'ESCALATE '* ]] && echo 1 || echo 0 )" \
-    'one contract failure leaves the base model eligible'
-output=$(run_escalation escalate CODEX_TEST_EXIT=29 2>&1); rc=$?
-check "$( [[ $rc -eq 29 && "$output" != *'ESCALATE '* ]] && echo 1 || echo 0 )" \
-    'a CLI failure neither triggers nor counts toward escalation'
-output=$(run_escalation escalate 2>&1); rc=$?
-check "$( [[ $rc -eq 0 && "$output" == *'ESCALATE atom=escalate class=fail failed62=2 to=gpt-6.3-astra escalations63=1 cap=1'* &&
-             "$output" == *'RUNNER role=plan model=gpt-6.3-astra'*' rc=0 '* &&
-             $(<"$tmp/escalate.models") == $'gpt-6.2-astra\ngpt-6.2-astra\ngpt-6.2-astra\ngpt-6.3-astra' ]] && echo 1 || echo 0 )" \
-    'the second contract failure runs the same atom once on 6.3'
-output=$(run_escalation escalate 2>&1); rc=$?
-check "$( [[ $rc -ne 0 && "$output" == *'escalation already reserved'* &&
-             $(wc -l <"$tmp/escalate.models") -eq 4 ]] && echo 1 || echo 0 )" \
-    'a reserved atom cannot run again on 6.2 or 6.3'
+write_card repeated 'Test repeated contract failures.'
+output=$(run_failed_launch repeated 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* &&
+    $(<"$tmp/repeated.models") == gpt-6.2-astra ]] && echo 1 || echo 0 )" \
+    'a contract failure returns the failed verdict with the launch right off'
+output=$(run_failed_launch repeated CODEX_TEST_EXIT=29 2>&1); rc=$?
+check "$( [[ $rc -eq 29 && "$output" == *'rc=29'* ]] && echo 1 || echo 0 )" \
+    'a retry preserves the CLI failure code with the launch right off'
+output=$(run_failed_launch repeated 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* &&
+    $(<"$tmp/repeated.models") == $'gpt-6.2-astra\ngpt-6.2-astra\ngpt-6.2-astra' ]] && echo 1 || echo 0 )" \
+    'the same atom launches on the same model after both failures'
+output=$(run_failed_launch repeated 2>&1); rc=$?
+check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* &&
+    $(wc -l <"$tmp/repeated.models") -eq 4 && ! -e "$ATOM_ATTEMPTS_DIR" ]] && echo 1 || echo 0 )" \
+    'the launch right off skips reservation and recording across repeated failures'
 
 daily_jobs=()
 for card in daily-a daily-b daily-c; do
-    write_card "$card" 'Compete for a daily escalation slot.'
-    run_escalation "$card" >/dev/null 2>&1
-    run_escalation "$card" CODEX_TEST_ESCALATED_VERDICT=FAIL >"$tmp/$card.log" 2>&1 &
+    write_card "$card" 'Test concurrent retries.'
+    run_failed_launch "$card" >/dev/null 2>&1
+    run_failed_launch "$card" >"$tmp/$card.log" 2>&1 &
     daily_jobs+=("$!")
 done
 for job in "${daily_jobs[@]}"; do
     wait "$job"
 done
-daily_total=$(grep -hxc 'gpt-6.3-astra' "$tmp"/daily-*.models | awk '{sum += $1} END {print sum+0}')
-check "$( [[ $daily_total -eq 2 ]] && grep -q 'daily escalation cap reached' "$tmp"/daily-*.log && echo 1 || echo 0 )" \
-    'the daily limit holds across concurrent atoms and failed escalations'
+check "$( [[ $(grep -hxc 'gpt-6.2-astra' "$tmp"/daily-*.models) == $'2\n2\n2' &&
+    $(grep -hc 'verdict=fail' "$tmp"/daily-*.log) == $'1\n1\n1' ]] && echo 1 || echo 0 )" \
+    'all concurrent retries launch with the launch right off'
 
 run_builder() (
     local card=$1
@@ -357,6 +354,24 @@ check "$( [[ $parallel -eq 1 && $first_rc -eq 0 && $second_rc -eq 0 &&
              ! -e "$lock_dir/first.lock" && ! -e "$lock_dir/first.files" &&
              ! -e "$lock_dir/second.lock" && ! -e "$lock_dir/second.files" ]] && echo 1 || echo 0 )" \
     'disjoint scopes run concurrently and release both locks'
+
+first_output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=FAIL \
+    CODEX_ARGS_LOG="$tmp/launch-first.args" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); first_rc=$?
+output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=FAIL \
+    CODEX_ARGS_LOG="$tmp/launch-retry.args" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $first_rc -eq 1 && "$first_output" == *'verdict=fail'* && -s "$tmp/launch-first.args" && $rc -eq 3 &&
+    "$output" == *'delegate to the OpenCode worker'* && ! -e "$tmp/launch-retry.args" ]] && echo 1 || echo 0 )" \
+    'launch right refuses the second identical failed fingerprint before invoking Codex'
+
+cp "$tmp/with-roadmap.md" "$tmp/fresh-atom.md"
+output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=PASS \
+    CODEX_ARGS_LOG="$tmp/launch-fresh.args" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/fresh-atom.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && -s "$tmp/launch-fresh.args" &&
+    "$output" == *'RUNNER role=plan'*'rc=0'* ]] && echo 1 || echo 0 )" \
+    'a fresh atom path with identical contents has its own launch right'
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]
