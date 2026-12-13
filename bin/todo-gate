@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import errno
 import json
 import os
 import re
@@ -7,14 +8,20 @@ import signal
 import sqlite3
 import stat
 import sys
+from contextlib import closing
+from urllib.parse import quote
 
 
-# C4 D01: 4 s total deadline covers input reads and claim validation.
+# C4 D01: 4 s total deadline covers input reads and validation.
 WAIT_SECONDS = 4
 INPUT_LIMIT = 1024 * 1024
 
 
 SENTINEL = "/root/workspaces/tools/state/gate.off"
+DATABASE = "/root/.local/share/opencode/opencode.db"
+STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
+MANDATORY_MODES = ("--claim", "--check-writes")
+ERROR_MODES = (*MANDATORY_MODES, "--append")
 
 
 def error(reason):
@@ -29,7 +36,7 @@ def warn(reason):
 
 def timeout_exit(_signum, _frame):
     # SystemExit deliberately bypasses source-error handlers (including OSError).
-    sys.exit(error("timeout") if any(flag in sys.argv[1:] for flag in ("--claim", "--append")) else warn("timeout"))
+    sys.exit(error("timeout") if any(flag in sys.argv[1:] for flag in ERROR_MODES) else warn("timeout"))
 
 
 signal.signal(signal.SIGALRM, timeout_exit)
@@ -62,12 +69,13 @@ def switch_on():
 
 
 # This precedes argument scope parsing, stdin, fd 3, and SQLite.
-try:
-    disabled = switch_on()
-except OSError:
-    sys.exit(error("source_unavailable") if any(flag in sys.argv[1:] for flag in ("--claim", "--append")) else warn("source_unavailable"))
-if disabled:
-    sys.exit(error("gate_off") if any(flag in sys.argv[1:] for flag in ("--claim", "--append")) else 0)
+if not any(flag in sys.argv[1:] for flag in MANDATORY_MODES):
+    try:
+        disabled = switch_on()
+    except OSError:
+        sys.exit(error("source_unavailable") if "--append" in sys.argv[1:] else warn("source_unavailable"))
+    if disabled:
+        sys.exit(error("gate_off") if "--append" in sys.argv[1:] else 0)
 
 
 class ClaimSourceError(ValueError):
@@ -96,17 +104,21 @@ def invalid_constant(_value):
     raise ClaimSourceError("invalid JSON constant")
 
 
-def load_claim():
-    parser = ClaimArguments(add_help=False, allow_abbrev=False)
-    parser.add_argument("--claim", action="store_true")
-    for option in ("provider", "session", "task"):
-        parser.add_argument(f"--{option}", required=True)
-    args = vars(parser.parse_args())
-    scope = {key: args[key] for key in ("provider", "session", "task")}
-    if not all(map(nonblank, scope.values())):
-        raise ClaimSourceError("missing caller scope")
+def decode_record(raw):
+    return json.loads(raw, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
 
-    record = json.loads(bounded_input(3), object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+
+def descriptor_claim():
+    try:
+        return bounded_input(3)
+    except OSError as exc:
+        if exc.errno != errno.EBADF:
+            raise
+        return ""
+
+
+def load_claim(raw, scope):
+    record = decode_record(raw)
     if not isinstance(record, dict):
         raise ClaimSourceError("invalid record")
     if not all(nonblank(record.get(key)) for key in scope):
@@ -123,11 +135,56 @@ def load_claim():
         raise ClaimSourceError("invalid retained IDs")
     if record["items"] and (record["revision"] == 0 or not retained):
         raise ClaimSourceError("invalid nonempty record")
-    return scope, record
+    return record
+
+
+def open_database(path):
+    return sqlite3.connect("file:" + quote(path, safe="/") + "?mode=ro", uri=True, timeout=2)
+
+
+def database_roadmap(session):
+    with closing(open_database(os.environ.get("TODO_GATE_DB", DATABASE))) as db:
+        row = db.execute(
+            """SELECT time_updated, json_extract(data, '$.state.input.todos')
+               FROM session_part
+               WHERE session_id = ? AND type = 'tool'
+                 AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
+                 AND json_type(data, '$.state.input.todos') IS NOT NULL
+               ORDER BY time_updated DESC, ordinal DESC
+               LIMIT 1""", (session,)).fetchone()
+    if row is None:
+        return 0, []
+    revision, raw = row
+    if type(revision) is not int or revision < 0 or not isinstance(raw, str):
+        raise ClaimSourceError("invalid roadmap row")
+    items = decode_record(raw)
+    if not isinstance(items, list) or any(
+        not isinstance(item, dict) or not nonblank(item.get("content")) or item.get("status") not in STATUSES
+        for item in items
+    ):
+        raise ClaimSourceError("invalid roadmap items")
+    return revision, items
+
+
+def database_claim_record(scope, revision, items):
+    retained = {item["id"] for item in items if nonblank(item.get("id"))}
+    rows = []
+    for index, item in enumerate(items, start=1):
+        item_id = item.get("id")
+        if not nonblank(item_id):
+            item_id = f"todo-{index}"
+            while item_id in retained:
+                item_id += "-"
+            retained.add(item_id)
+        rows.append(dict(item, id=item_id))
+    return dict(scope, revision=revision, claim_revision=revision, items=rows,
+                retained_ids=[row["id"] for row in rows], targets={}, checks={})
 
 
 def deny(reason, item=None):
-    item = {} if item is None else item
+    if item is None:
+        print(f"TODO-GATE: DENY reason={reason}", file=sys.stderr)
+        return 1
     item_id = item.get("id")
     status = item.get("status")
     content = item.get("content")
@@ -193,14 +250,14 @@ def validate_claim(scope, record):
         return error("stale_revision")
     items = record["items"]
     if not items:
-        return error("empty_list")
+        return deny("no_roadmap")
 
     # Validate the entire shape before choosing a verdict for any open item.
     by_id = {}
     for item in items:
         if (not isinstance(item, dict) or not nonblank(item.get("id"))
                 or not nonblank(item.get("content")) or item["id"] in by_id
-                or item.get("status") not in ("completed", "cancelled", "failed", "in_progress", "pending")):
+                or item.get("status") not in STATUSES):
             return error("source_unavailable")
         if item["status"] == "completed" and any(key in item for key in ("reason", "replacement_id")):
             return error("source_unavailable")
@@ -240,15 +297,110 @@ def validate_claim(scope, record):
 
 def claim():
     try:
-        scope, record = load_claim()
-    except (OSError, ValueError, RecursionError):
-        print("TODO-GATE: ERROR reason=source_unavailable", file=sys.stderr)
-        return 2
-    try:
-        return validate_claim(scope, record)
-    except (ValueError, TypeError, RecursionError):
+        parser = ClaimArguments(add_help=False, allow_abbrev=False)
+        parser.add_argument("--claim", action="store_true")
+        parser.add_argument("--session", required=True)
+        parser.add_argument("--provider", default="opencode")
+        parser.add_argument("--task", default="")
+        scope = vars(parser.parse_args())
+        del scope["claim"]
+        if not nonblank(scope["session"]):
+            raise ClaimSourceError("missing session")
+        raw = descriptor_claim()
+        if raw:
+            if not all(map(nonblank, scope.values())):
+                raise ClaimSourceError("missing caller scope")
+            return validate_claim(scope, load_claim(raw, scope))
+
+        revision, items = database_roadmap(scope["session"])
+        if not items:
+            return deny("no_roadmap")
+        record = database_claim_record(scope, revision, items)
+        for item in record["items"]:
+            reason = open_reason(item)
+            if reason:
+                return deny(reason, item)
+        print(f'TODO-GATE: PASS revision={record["revision"]} open=0')
+        return 0
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         return error("source_unavailable")
 
+
+def open_reason(item):
+    status = item["status"]
+    if status == "pending":
+        return "pending"
+    if status == "in_progress":
+        return "open"
+    if status == "cancelled":
+        if not nonblank(item.get("reason")):
+            return "missing_reason"
+        if not any(nonblank(item.get(key)) for key in ("replacement_id", "replacementId")):
+            return "invalid_replacement"
+    return None
+
+
+def write_identity(item):
+    item_id = item.get("id")
+    content = item.get("content")
+    return (item_id if nonblank(item_id) else None,
+            " ".join(content.lower().split()) if isinstance(content, str) else "")
+
+
+def same_write_item(old, new):
+    old_id, old_text = old
+    new_id, new_text = new
+    return ((old_id is not None and old_id == new_id)
+            or bool(old_text and old_text == new_text)
+            or (min(len(old_text), len(new_text)) >= 12
+                and (old_text in new_text or new_text in old_text)))
+
+
+def retains_open_items(items, proposal):
+    proposed = [write_identity(item) for item in proposal]
+    open_items = [write_identity(item) for item in items if open_reason(item)]
+    if len(open_items) > len(proposed):
+        return False
+    matches = {}
+
+    def assign(item, seen):
+        # A proposed row can retain only one open item. Reassign an earlier
+        # match when the current item has fewer matching rows available.
+        for index, candidate in enumerate(proposed):
+            if index in seen or not same_write_item(item, candidate):
+                continue
+            seen.add(index)
+            if index not in matches or assign(matches[index], seen):
+                matches[index] = item
+                return True
+        return False
+
+    return all(assign(item, set()) for item in open_items)
+
+
+def check_writes():
+    try:
+        parser = ClaimArguments(add_help=False, allow_abbrev=False)
+        parser.add_argument("--check-writes", action="store_true")
+        parser.add_argument("--session", required=True)
+        session = parser.parse_args().session
+        if not nonblank(session):
+            raise ClaimSourceError("missing session")
+        proposal = decode_record(bounded_input(sys.stdin.fileno()))
+        if not isinstance(proposal, list) or any(not isinstance(item, dict) for item in proposal):
+            raise ClaimSourceError("invalid proposal")
+    except (OSError, ValueError, TypeError, RecursionError):
+        return error("source_unavailable")
+
+    try:
+        _, items = database_roadmap(session)
+        if not items:
+            print("TODO-GATE: PASS reason=no_roadmap")
+        elif not retains_open_items(items, proposal):
+            return deny("dropped_item")
+        return 0
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+        return deny("source_unavailable")
 
 
 # Candidate mutation boundary. fd 3 is the committed host projection, stdin is
@@ -379,14 +531,16 @@ def append_cli():
         return error("source_unavailable")
 
 
-if "--append" in sys.argv[1:]:
-    sys.exit(append_cli())
+if "--check-writes" in sys.argv[1:]:
+    sys.exit(check_writes())
 
 
 if "--claim" in sys.argv[1:]:
     sys.exit(claim())
 
 
+if "--append" in sys.argv[1:]:
+    sys.exit(append_cli())
 
 def legacy():
     session = os.environ.get("TODO_SESSION_ID", os.environ.get("OPENCODE_SESSION_ID", ""))
@@ -411,9 +565,8 @@ def legacy():
                 todos = todos.get("items")
         else:
             # Candidate test override keeps legacy fixtures away from the live database.
-            database = os.environ.get("TODO_GATE_DB", "/root/.local/share/opencode/opencode.db")
-            from urllib.parse import quote
-            db = sqlite3.connect("file:" + quote(database, safe="/") + "?mode=ro", uri=True, timeout=2)
+            database = os.environ.get("TODO_GATE_DB", DATABASE)
+            db = open_database(database)
             try:
                 rows = db.execute(
                     "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
