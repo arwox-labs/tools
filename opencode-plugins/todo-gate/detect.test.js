@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { claimsDone, openItems, openTodos } from "./detect.js"
+import { claimsDone, inspectTodos, openItems, openTodos } from "./detect.js"
 
 const active = { id: "T1", content: "Same text", status: "in_progress" }
 const completed = { ...active, status: "completed", evidence: "E1" }
@@ -27,6 +27,23 @@ test("history follows stable IDs across content changes, retains omissions and d
   assert.deepEqual(result.map(({ id, code }) => [id, code]), [["T2", "dropped_item"]])
   assert.deepEqual(openItems([snapshot(active, other), snapshot(completed, other)], record)
     .map(({ id, code }) => [id, code]), [["T2", "open"]])
+})
+
+test("an incoming item without an ID reuses the prior ID for the same content", () => {
+  const { id, ...incoming } = completed
+  const options = { previous: [active], retained: [id], record }
+  assert.deepEqual(inspectTodos([incoming], options), [])
+  assert.deepEqual(inspectTodos([{ ...incoming, content: "Renamed" }], options)
+    .map(({ id, code }) => [id, code]), [[undefined, "invalid_item"], ["T1", "dropped_item"]])
+})
+
+test("ID adoption reserves explicit IDs and uses each prior ID at most once", () => {
+  const incoming = { content: active.content, status: active.status }
+  const options = { previous: [active, other] }
+  assert.deepEqual(inspectTodos([incoming, active], options), [])
+  assert.deepEqual(inspectTodos([incoming, incoming], options), [])
+  assert.deepEqual(inspectTodos([incoming, incoming, incoming], options)
+    .map(({ code }) => code), ["invalid_item"])
 })
 
 test("only verified closures clear blockers", () => {
