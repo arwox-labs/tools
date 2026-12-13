@@ -20,7 +20,7 @@ const loader = registerHooks({
 })
 
 const { fixture } = await import(fixtureURL)
-const { default: plugin, decide } = await import(pluginURL.href)
+const { default: plugin, decide, createHooks } = await import(pluginURL.href)
 const db = new DatabaseSync(":memory:")
 db.exec(`
   CREATE TABLE session_part (session_id, type, time_created, ordinal, data);
@@ -39,9 +39,11 @@ delete process.env.TODO_REQUIRED_OFF
 
 const callbacks = new Map()
 await plugin.setup({ tool: { hook: (name, callback) => callbacks.set(name, callback) } })
-const before = (tool, sessionID) => callbacks.get("execute.before")({ tool, sessionID })
-const after = (sessionID, status, todos) =>
-  callbacks.get("execute.after")({ tool: "todowrite", sessionID, status, input: { todos } })
+const before = (tool, sessionID) => callbacks.get("execute.before")({ tool, sessionID }, {})
+const after = (sessionID, output) =>
+  callbacks.get("execute.after")({ tool: "todowrite", sessionID }, output)
+const shell = (beforeExecute) =>
+  beforeExecute({ tool: "shell", sessionID: "ses_x" }, { args: { command: "ls" } })
 
 const inactive = [{ status: "pending" }, { status: "completed" }]
 const active = [{ status: "in_progress" }]
@@ -105,11 +107,11 @@ await check("an active item allows work", async () => {
   assert.equal(decide({ tool: "shell", todos: active }), null)
   seed("active", 1, "completed", active)
   await before("shell", "active")
-  after("active", "error", [])
+  after("active", {})
   await before("shell", "active")
-  after("active", "completed", [])
+  after("active", { todos: [] })
   await assert.rejects(before("shell", "active"), noActive)
-  after("active", "completed", active)
+  after("active", { todos: active })
   await before("shell", "active")
   await assert.rejects(before("shell", "missing"), noList)
 })
@@ -136,12 +138,34 @@ await check("a SQLite error allows work", async () => {
   const openCount = opens.length
   await before("shell", "db-error")
   assert.equal(opens.length, openCount + 1)
-  after("db-error", "completed", [])
+  after("db-error", { todos: [] })
   await assert.rejects(before("shell", "db-error"), noActive)
+})
+
+await check("shell hook denies work when the reader has no list", async () => {
+  const { beforeExecute } = createHooks({ readTodos: () => undefined })
+  await assert.rejects(shell(beforeExecute), noList)
+})
+
+await check("shell hook denies work when all items are completed", async () => {
+  const { beforeExecute } = createHooks({ readTodos: () => [{ status: "completed" }] })
+  await assert.rejects(shell(beforeExecute), noActive)
+})
+
+await check("shell hook allows work when an item is in progress", async () => {
+  const { beforeExecute } = createHooks({ readTodos: () => active })
+  await assert.doesNotReject(() => shell(beforeExecute))
+})
+
+await check("todowrite hook caches its output arguments before execution", async () => {
+  const { beforeExecute } = createHooks({ readTodos: () => undefined })
+  await assert.rejects(shell(beforeExecute), noList)
+  await beforeExecute({ tool: "todowrite", sessionID: "ses_x" }, { args: { todos: active } })
+  await assert.doesNotReject(() => shell(beforeExecute))
 })
 
 db.close()
 loader.deregister()
 if (originalSwitch !== undefined) process.env.TODO_REQUIRED_OFF = originalSwitch
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
-process.exitCode = failed === 0 && passed === 12 ? 0 : 1
+process.exitCode = failed === 0 && passed === 16 ? 0 : 1

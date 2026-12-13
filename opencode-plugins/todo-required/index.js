@@ -37,20 +37,26 @@ function readTodos(DatabaseSync, sessionID) {
   }
 }
 
-async function setup(ctx) {
+export function createHooks({ readTodos }) {
   const cache = new Map()
 
-  async function beforeExecute(event) {
+  async function beforeExecute(input, output) {
     let denial
     try {
-      const { tool, sessionID } = event
-      if (!workTools.has(tool) || !sessionID) return
+      const tool = input?.tool ?? input?.name
+      const sessionID = input?.sessionID
+      const args = output?.args ?? input?.args ?? input?.input
+      if (!sessionID) return
+      if (tool === "todowrite" && Array.isArray(args?.todos)) {
+        cache.set(sessionID, structuredClone(args.todos))
+      }
+      if (!workTools.has(tool)) return
       if (process.env.TODO_REQUIRED_OFF === "1" || statSync(switchFile, { throwIfNoEntry: false })) return
 
       if (!cache.has(sessionID)) {
-        const { DatabaseSync } = await import("node:sqlite")
-        // A successful todowrite may have filled the cache while the import was pending.
-        if (!cache.has(sessionID)) cache.set(sessionID, readTodos(DatabaseSync, sessionID))
+        const todos = await readTodos(sessionID)
+        // A todowrite may have filled the cache while the read was pending.
+        if (!cache.has(sessionID)) cache.set(sessionID, todos)
       }
       denial = decide({ tool, todos: cache.get(sessionID) })
     } catch {
@@ -63,19 +69,30 @@ async function setup(ctx) {
     }
   }
 
-  function afterExecute(event) {
+  function afterExecute(input, output) {
     try {
-      const { tool, sessionID, status, input } = event
-      if (tool === "todowrite" && sessionID && status === "completed" && Array.isArray(input?.todos)) {
-        cache.set(sessionID, structuredClone(input.todos))
+      const tool = input?.tool ?? input?.name
+      const sessionID = input?.sessionID
+      if (tool === "todowrite" && sessionID && Array.isArray(output?.todos)) {
+        cache.set(sessionID, structuredClone(output.todos))
       }
     } catch {
       return
     }
   }
 
+  return { beforeExecute, afterExecute }
+}
+
+async function setup(ctx) {
   try {
     if (typeof ctx?.tool?.hook !== "function") return
+    const { beforeExecute, afterExecute } = createHooks({
+      async readTodos(sessionID) {
+        const { DatabaseSync } = await import("node:sqlite")
+        return readTodos(DatabaseSync, sessionID)
+      },
+    })
     await ctx.tool.hook("execute.before", beforeExecute)
     await ctx.tool.hook("execute.after", afterExecute)
   } catch {
