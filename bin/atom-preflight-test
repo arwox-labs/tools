@@ -30,14 +30,18 @@ cat > "$scratch/valid.md" <<'EOF'
 curl -s -o /dev/null -w '%{http_code}' https://example.test/
 edit example.txt
 curl https://example.test/ -> 200
+## MCP filesystem
+Use /root/workspaces/tools/state/mcpfs-full/tools/ for MCP calls.
 ## Fail condition
 Stop if a check fails.
 EOF
 cat > "$scratch/fail-condition.md" <<'EOF'
+MCP-EXEMPT: file-only
 ## Fail condition
 Stop if a check fails.
 EOF
 cat > "$scratch/blocked.md" <<'EOF'
+MCP-EXEMPT: file-only
 BLOCKED: Required input is unavailable.
 EOF
 cat > "$scratch/no-stop.md" <<'EOF'
@@ -45,6 +49,25 @@ cat > "$scratch/no-stop.md" <<'EOF'
 
 ## Goal
 x
+EOF
+cat > "$scratch/mcp-section.md" <<'EOF'
+## MCP filesystem
+Use /root/workspaces/tools/state/mcpfs-full/tools/catalog for the lookup.
+## Fail condition
+Stop if the lookup fails.
+EOF
+cat > "$scratch/mcp-missing.md" <<'EOF'
+## Contract
+Run /root/workspaces/tools/state/mcpfs-full/tools/catalog for the lookup.
+## Fail condition
+Stop if the lookup fails.
+EOF
+cat > "$scratch/mcp-exempt.md" <<'EOF'
+MCP-EXEMPT: file-only
+## Files
+- example.txt (edit)
+## Fail condition
+Stop if the file is missing.
 EOF
 
 check() {
@@ -68,5 +91,8 @@ check 0 'PREFLIGHT: PASS' "$scratch/valid.md" --role builder
 check 0 'PREFLIGHT: PASS' "$scratch/fail-condition.md" --role builder
 check 0 'PREFLIGHT: PASS' "$scratch/blocked.md" --role builder
 check 1 'PREFLIGHT: FAIL: NO-STOP-PATH' "$scratch/no-stop.md" --role builder
+check 0 'PREFLIGHT: PASS' "$scratch/mcp-section.md" --role builder
+check 1 'PREFLIGHT: FAIL: MCP-SECTION-MISSING' "$scratch/mcp-missing.md" --role builder
+check 0 'PREFLIGHT: PASS' "$scratch/mcp-exempt.md" --role builder
 printf 'atom-preflight-test: %s passed, %s failed\n' "$passed" "$failed"
 [[ "$failed" == 0 ]]
