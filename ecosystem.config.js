@@ -1339,6 +1339,7 @@ module.exports = {
       exec_mode: 'fork_mode',
       instances: 1,
       autorestart: true,
+      env: { ...kintDemoEnv, PHP_CLI_SERVER_WORKERS: '2' },
       error_file: '/root/.pm2/logs/kint-b24-dev-error.log',
       out_file: '/root/.pm2/logs/kint-b24-dev-out.log'
     },
