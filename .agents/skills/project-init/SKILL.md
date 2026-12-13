@@ -1,0 +1,179 @@
+---
+name: project-init
+description: Use when a project lacks `.agent/init.json` on entry or its contract version has changed; command forms: no arguments (FULL), `--dry-run` (read-only analysis), and `--logs [card.json]` (submit a proposal).
+metadata:
+  version: "5.0"
+---
+
+# Project Initialization v2
+
+## Interface
+
+The `project-init` command has exactly 3 forms:
+
+- No arguments: `FULL`.
+- The sole argument `--dry-run`: read-only project analysis.
+- `--logs [card.json]`: submit 1 proposal card.
+
+The `project-init-run` runner has exactly 2 modes: `FULL` (no arguments) and `--dry-run`. The `--logs [card.json]` form belongs to the command, not the runner.
+
+Any other argument, repeated `--dry-run`, combination of `--logs` and `--dry-run`, or second path is an error. Validate the entire argument list before questions, analysis with side effects, or writes; on error, immediately state the allowed interface.
+
+Do not change project contents except for permitted metadata writes. The 1 exception: in `FULL`, after the interview, an agreed scaffold is permitted for a classified empty project under “FULL: empty project.” Create `.agent/init.json` only in `FULL`: for `STATE=missing` and code `10`, create the flag during initial initialization; for `STATE=needs`, create/update the flag; for `STATE=resync` and code `11`, synchronize the flag. Do not write the flag in `--dry-run`. For `/root/workspaces/tools/bin/init-flag write`, specify the contract and stack; `files` is automatically populated with existing `AGENTS.md`, `docs/architecture.md`, and `docs/passport/init.md`, preserving files already listed. Create/update `docs/passport/init.md` only if `/root/workspaces/tools/bin/project-init-check --status-json .` returns `NEEDS` or `init-flag check .` returns `needs`. Event-recording mode additionally records initialization in `docs/TIMELINE.md`; this is a separate metadata update command, not an extra `project-init-run` argument.
+
+## Artifact boundary and identifier
+
+The authoritative list of checks is `references/checks.tsv`; `/root/workspaces/tools/bin/project-init-checks` prints the count.
+The project is only the current directory (`.`). From the project root, run `/root/workspaces/tools/bin/project-init-run` with no arguments or with the sole argument `--dry-run`. The runner accepts only `--dry-run`; `--root` and `--state-root` exist exclusively for tests and are available only with `PROJECT_INIT_ALLOW_OVERRIDE=1`. Never set this variable for a user run. Read `PROJECT-INIT mode=.. verdict=.. class=.. artifacts=..`, `REUSED from=..` (if present), and the final `PASSPORT:` line; use the printed `artifacts` path. The runner creates and reuses artifacts. Never manually write `report.md` or `proposal.json`.
+
+## Global versus local
+
+- Global, never changed by this skill: `~/.config/opencode/**` rules, `~/.config/opencode/AGENTS.md`, `REPORT-FORMAT.md`, delegation and commit law, the answer gate.
+- Local, set here: `.agent/init.json` limits, the project `AGENTS.md` contract edition, declared skills and plugins, stack profile, listed files.
+  Role templates go to the project's `docs/agents/`; `.agents/skills/` stays read-only for builders.
+- A global norm that collides with a local one is reported as a finding, never edited in place.
+- The split is recorded in `docs/decisions/context-spend.md` and in the constitution section `Контекст и локальные правила проекта` (version 1.7.0).
+- Re-running on a project that already satisfies a rule changes nothing for that rule and records it as satisfied.
+
+## Result and output channels
+
+Evaluate 4 facts independently: checker verdict (`READY`, `NEEDS`, `INVALID`, `CONFLICT`, `OFF`), runner exit code, stdout, and stderr. Read the verdict from `PROJECT-INIT ... verdict=...`; the process code is the command exit status; `PASSPORT` is only the stdout line when the runner reaches that print. stderr does not replace the verdict, stdout, or exit code.
+
+If directory creation fails (`mkdir -p "$id_dir"` or `mkdir "$candidate"`), the runner exits with code `5`; `mkdir` diagnostics go to stderr and no `PASSPORT` line is printed to stdout.
+
+## Ready solutions first
+
+- Follow this ladder in order: (1) adopt a ready solution as is; (2) combine several ready solutions; (3) write a custom solution only after 1 and 2 are shown insufficient, recording the reason.
+- This applies to skills, plugins, settings, integrations, generators, and templates. A ready skill beats a custom skill; a ready plugin beats a custom plugin.
+- Before adopting, record evidence: download or star count, last update date, open-issue activity, and number of maintainers. Prefer a solution with 5 or more active maintainers; anything below that needs a written reason.
+- Look first in the project `AGENTS.md`, `/root/workspaces/REGISTRY.md`, installed skills under `/root/.agents/skills`, the official marketplace of the stack, and the vendor documentation.
+- The passport must record a `## Взято готовое` block with name, source URL, version, and popularity metric, or a written refusal naming what was searched.
+- See contour rule 22.
+
+## Result contents and reuse
+
+`PASSPORT: ...` is printed to stdout. The external `report.md` contains the heading `Project initialization report` and fields `Generated`, `Root`, `Verdict`, `Class`, and, when there is a diagnosis, `Diagnosis`. `proposal.json` contains `schema_version`, `rules_version`, `root`, `inputs`, `class`, `findings`, `open_questions`, and `reused_from`; `open_questions` starts as an empty list. The runner creates and validates these artifacts and finds/reuses prior analyses. Reuse requires a valid proposal with matching root, class, and inputs, a nonempty `report.md`, and `content_budget_exceeded=false`; `inputs` includes `tree_truncated`, so a truncated fingerprint is reused only when that value is identical (`bin/project-init-run:144,158-201,225-240` and `bin/_project_init.py`). For an existing project in `FULL`, create `architecture.md`, `gaps.md`, and an empty `files/`; the runner does not write materials into `files/` or produce a destination map.
+
+Code `2` can mean a command-interface error or `INVALID` in `FULL`; distinguish them using “Result and output channels.” Checker-code/verdict mapping is shown in `/root/workspaces/tools/bin/project-init-run:41-45`. `--dry-run` places analysis outside the project. The only permitted `.gitignore` change is inserting the managed block from `/root/workspaces/tools/templates/gitignore.baseline` as described in “FULL: existing project,” and all other `.gitignore` changes are forbidden.
+
+## Proposals: --logs is the only channel
+
+Any improvement, defect, error, or suggestion an agent wants to raise must be filed as a `--logs` card with evidence and a falsifiable check. Do not print it as advice in the terminal or chat. Report only the resulting `code`, `id`, and `outcome`.
+
+Hard limits enforced by the tool: at most 3 records per run, at most 3 evidence items per card, and at most 8192 bytes per card. When there are more findings, order them by impact and file the top findings across runs.
+
+Run `/root/workspaces/tools/bin/project-init-log "card JSON path"` according to [card schema and refusal codes](references/log-card.md); do not edit the card; creating a Beads task for your own work item is required by the global rule and is done separately with bd create, not through this card. Report the JSON fields `code`, `key`, `outcome`, and `id` (if present), following the refusal handling in [card schema and refusal codes](references/log-card.md).
+
+`--logs` without a card path is a request for proposal intake; it continues in the same turn by building one card from observed evidence and saving it outside the project. `--logs` with a path uses that card unchanged.
+
+When building a card:
+Collect the finding from the current project's run: the observed command,
+exit status and relevant output, or a verified file and line range. Use the
+run's report.md and findings in proposal.json as evidence when available.
+The failed invocation itself can supply evidence if no artifacts were produced.
+
+Build 1 new card from that evidence using
+/root/.agents/skills/project-init/references/log-card.md. Save it outside
+the project in the run's writable scratch space and set CARD to its absolute
+path.
+
+Set CARD to the supplied path when using an existing card. From the affected project root, run:
+  /root/workspaces/tools/bin/project-init-log "$CARD"
+
+Read the intake receipt or follow the refusal handling in references/log-card.md.
+A runner usage error does not submit a proposal. Never invent an extra
+mode, including `--logs auto`, or infer a card from the latest run.
+
+## Communication language
+
+Agent-facing text in this artifact set is English. Communicate with the owner in Russian; documents for the owner remain in Russian unless requested otherwise.
+
+## State checks
+
+- Check the shared `.gitignore` baseline with `/root/workspaces/tools/bin/gitignore\-baseline-check` (`PASS`, `MISSING`, `MALFORMED`, `DRIFT`; exit codes `0`, `3`, `3`, `4`, and `5` when the file is absent).
+- Check for nested repositories with `/root/workspaces/tools/bin/nested-repo-check` (`RESULT: nested=<N> unignored=<K> allowlisted=<M>`).
+
+Before choosing a branch, call:
+
+`/root/workspaces/tools/bin/project-init-check --status-json .`
+
+Parse the JSON and exit code. Apply these rules:
+
+- `OFF`: stop immediately without questions or writes.
+- `INVALID` or `CONFLICT`: in `FULL`, stop with the diagnosis from JSON; do not fix or write anything in the project. In dry-run, record the state and diagnosis in the external report.
+- `READY` and `NEEDS`: continue classifying contents. `NEEDS` alone does not mean the project is empty.
+- Unknown checker status, invalid JSON, or checker failure: `FULL` stops with a diagnosis and writes nothing; `DRY-RUN` may write only an external diagnostic report, then reports failure.
+
+For `AGENTS.md`, the checker uses `.agent/init.json` key `agents_max_lines`; if missing or invalid, the default limit is 120 lines. If required contract rules are missing from the indexed `AGENTS.md`, the checker reports readiness reason `index_missing_rules`; treat it as a conflict requiring diagnosis and do not fix it automatically.
+
+Also check `.agent/init.off` and preserve existing `init-flag` semantics without correcting the flag on your own. If `init.off` exists, end the run without questions or changes. Run `/root/workspaces/tools/bin/init-flag check .` and consider both its code and `STATE`/`REASON`: `ready` means the contract is current; `needs` requires checking the passport and needs; `missing` (code `10`) in `FULL` leads to creating the first flag after stack confirmation; `resync` (code `11`) permits synchronization only in `FULL`; `invalid` preserves the flag and reason; a contract-version change allows proposing missing blocks while preserving the ready configuration; conflict code `12` preserves files and requires diagnosis. No code `0` alone proves readiness.
+
+## Classification
+
+The cascade runs only over the gaps recorded in the previous run's `gaps.md`.
+Scan only the project root and contents; do not follow external directories or links. Exclude `.git/` and your confirmed artifacts (which are outside the project in any case). The root is empty if no objects remain after excluding `.git/`. A `README`, any user file, unknown object, user content in `.agent-work/`, or any other content means this is an existing project. Preserve the list of checked inputs and their fingerprints.
+
+Before recording a stack, read `references/stacks-and-practices.md` for stack guidance and how to obtain a ready solution with a citation. The stack templates are `agents-php.md`, `agents-python.md`, `agents-go.md`, and `agents-js.md`. When writing the project `AGENTS.md`, add only project facts and never restate a global rule.
+Методология контура — `projects/docs/methodology/20261211-method-catalog.md`; перед планированием проекта выбери метод из неё и назови его в паспорте.
+
+If the project root contains `wp-config.php` or `wp-content/themes/`, read `references/stack-wordpress.md` before recording the stack and run its checks.
+
+For a WordPress project read `references/scaffold-wordpress.md` before proposing a skeleton.
+
+`--dry-run` asks 0 questions and does not write a flag. In `FULL`, when `STATE=missing` and code `10`, create the flag on the first run only after confirming the stack with `/root/workspaces/tools/bin/init-flag write . --contract 1 --stack <confirmed>`, then repeat `/root/workspaces/tools/bin/init-flag check .`. For `STATE=resync` and code `11`, synchronize the flag only in `FULL`, also after stack confirmation, and repeat the check. A contract-version mismatch means the flag needs synchronization, not that the project is in error.
+
+## Shared FULL intake
+
+After status and scope checks, apply this section to the first task in both FULL branches.
+
+- **Materials intake** — Use the task message for video, photo, and link submissions. Reference each original by its attachment name, URL, or path to an owner-supplied file already in scope. Add a timestamp or other locator where relevant.
+- **Source review** — Review each accessible source in place before asking questions. Record a task-relevant observation and its locator for each source. If a source is unreadable or inaccessible, record why and which decision depends on it.
+- **Owner questions** — Use the built-in `question` panel for unresolved owner decisions affecting scope, business behavior, or acceptance. Ask about 1 decision per question.
+- **AS-IS / TO-BE** — Before design, describe how the process works today, the required change, and the observable criterion that will confirm the result.
+- **Implementation handoff** — Record all mandatory answers before handing off to implementation. Until then, name the open decisions and the design or implementation work each blocks in the task-channel summary. Preserve the existing init write and scaffold limits.
+
+Use the following priority 6.3 checks on normalized JSON intake evidence. Require `true` and exit 0 for each applicable claim. Treat missing records, incomplete schema, and errors as failed evidence. A failed or missing check blocks only the corresponding readiness or intake completion claim, never a tool call.
+
+- **Project readiness and scoped paths (I1)** — Use the observed verdict and init flag. Claim readiness only with READY and ready, a passport path and scoped paths for materials and results, with no outside paths or global rule copies. Apply the existing OFF, conflict, and NEEDS handling. On re-entry, reuse the existing analysis and local facts. Machine check: `jq -e '.verdict == "READY" and .flag == "ready" and .outside == [] and .globalCopies == 0 and (.passport | length) > 0 and (.paths | length) > 0'`.
+- **Requirement evidence map (I2)** — For each ID in the initial task, record the local source, runnable verification command, expected result, and destination within the authorized write scope. Keep the map in the external analysis for an existing project, or in the agreed passport sections for an empty project. Machine check: `jq -e '(.ids | length) > 0 and (.ids | sort) == ([.map[] | select(all((.source,.cmd,.expected,.path); type == "string" and length > 0)) | .id] | sort)'`.
+- **Document recipients, languages, and versions (I3)** — Record each agreed document and version with its type, recipient, and language from the local contract and owner order. Mark sent versions using observed receipts. Supply `docs` and `agreed` as arrays of comparable document-version records, with the agreed records based on the order and independently verified receipts. Machine check: `jq -e '(.docs | length) > 0 and (.docs | sort) == (.agreed | sort) and all(.docs[]; .recipient != null and .lang != null and .type != null and .sent == (.receipt != null))'`.
+
+## FULL: existing project
+
+Apply [Shared FULL intake](#shared-full-intake) before choosing a design for the existing project.
+
+For an existing project, changes to contents are limited to the following baseline step and the 2 metadata writes permitted above when their conditions are met.
+
+- Insert the managed block from `/root/workspaces/tools/templates/gitignore.baseline` into the project `.gitignore` when it is absent.
+
+The runner creates an external `draft-<ts>/` containing `architecture.md`, `gaps.md`, `report.md`, `proposal.json`, and an empty `files/`. The runner currently produces no additional finished materials or destination map. Do not apply or copy proposals into the project. If the state is `READY`, still prepare the analysis; that status does not authorize additional writes.
+
+## FULL: empty project
+
+Apply [Shared FULL intake](#shared-full-intake) before proposing a scaffold. Apply the interview limits below to all owner questions in this branch.
+
+After classification and status checks, conduct the interview using the built-in `question` tool. Ask only about decisions that change the contents or substance of the permitted scaffold. Count every separately displayed question, including questions in a batch call and follow-ups; maximum 15 per run. If the tool is unavailable, the user cancels the interview, the limit is reached with a required choice unresolved, or the project changes during the interview, stop before creating the scaffold and provide a diagnosis. Recheck state and contents immediately before each write; do not replace existing files.
+
+Only structural directories, documentation, project configuration, and declarative skill/plugin declarations included in the agreed plan are allowed. Application/executable code, dependencies, application lock files, scripts, executable hooks, and automatic action launch are forbidden. Create nothing beyond the agreed categories.
+
+Preserve the passport requirement: create `docs/passport/init.md` with exactly 11 sections using `/root/workspaces/tools/templates/project-init-passport.md`; fill it with facts from checked sources and do not invent commands. If a fact is missing, mark it unknown/an open question. In the “Logging” section, use the applicable standard `docs/agent-rules/global/logging-and-observability.md` and preserve the 5 required checks: file creation, path in stdout, level filtering, no secrets, and operation preserved when logging write fails. “Delivery architecture” specifies server-side agent work, Windows 10 with a terminal for the owner, and delivery through the repository and the short links `share` and `agent-download`. Do not overwrite the passport if its contract already matches (although a classified empty root does not contain such a file).
+
+Хвосты проекта ведутся там же, где паспорт: `docs/passport/`; проект не копирует глобальное правило 43, а только указывает этот путь. Закрытие хвоста требует доказательства и записи `tools/bin/tails`.
+
+The atom passport is written by the verifier: `codex-role verifier <atom> --write-passport <absolute path>`. The path must be absolute; this write is performed by the `verifier` role.
+
+Preserve passport validation: `test -s docs/passport/init.md`, `grep -c '^## ' docs/passport/init.md` (expected `11`), then run `/root/workspaces/tools/bin/init-flag check .` and `/root/workspaces/tools/bin/project-init-check --status-json .` again. Readiness is confirmed only by `project-init-check` returning `READY`; do not declare it for `NEEDS` or an error. If required information is missing, record that in the report and propose a state/need; do not automatically create `.agent/needs.json` unless its inclusion is explicitly agreed in the plan.
+
+Preserve skill-add gating: for selected skills, find candidates with `/root/workspaces/tools/bin/skill-add search <task or stack>`, check each with `/root/workspaces/tools/bin/skill-add gate <directory>`, and propose/install only a `PASS` result with no findings. Do not install a skill without agreement to include it; do not place executable hooks. For secret discovery, use only `/root/workspaces/tools/bin/cred-find <service>`; do not open, copy, or print secrets; state only variable names and paths.
+
+## Reports and restrictions
+
+Do not access projects outside the current directory. Do not create Beads tasks for project-init itself and do not perform Git operations. Work items you take from the owner still require their own Beads task under the global rule. Search for a ready-made package/template/generator before proposing a custom solution. Limit project writes to the listed safe scaffold for an empty project and the baseline and metadata writes permitted for an existing project.
+
+## Extensions
+
+Choose the working method through the `methodology` skill by reference, never by copying its text.
+`/root/workspaces/tools/bin/_project_init.py` is the single source of `LIMITS`, `VERDICTS`, `PRIORITY`, `rc_for()`, and `ARTIFACT_KINDS`.
+For each extension, list the files actually needed, without a preset count. A new verdict requires changes to the module, checker, runner mapping (`bin/project-init-run:41`), and portfolio priority in `PRIORITY`; otherwise the runner cannot map checker code/verdict and, on lines 45–46, downgrades the result to `ERROR`. `LIMITS` are already read by `project-init-check` and `project-init-run`. Commands and boundary checks are in `/root/workspaces/tools/docs/PROJECT-INIT-EXTENDING.md`.
+Do not add a threshold without a `tool:file:line` source reference that justifies it.
+Defer a new stack until a consumer exists. Defer contract v2 migration until version 2 is declared in the contract markdown.

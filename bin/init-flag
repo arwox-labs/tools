@@ -15,6 +15,15 @@ from _project_init import rc_for
 CONTRACT_FILE = Path('/root/workspaces/projects/docs/plans/2026-12-06-init-contract.md')
 
 
+def contract_version():
+    try:
+        text = CONTRACT_FILE.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return None
+    match = re.search(r'Контракт инициализации проекта \(S\d+,\s*\d{4}-\d{2}-\d{2}\).*?сейчас\s+(\d+)', text, re.S)
+    return match.group(1) if match else None
+
+
 def contract_sha():
     if not CONTRACT_FILE.is_file():
         return None
@@ -44,12 +53,30 @@ def atomic_json(path, value):
 
 def check(directory):
     try:
+        path = Path(directory) / '.agent' / 'init.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        data = None
+    if isinstance(data, dict) and data.get('contract') is not None:
+        version = contract_version()
+        if version is not None and str(data['contract']) != version:
+            print('STATE=resync')
+            return 11
+
+    try:
         result = subprocess.run(
             ['/root/workspaces/tools/bin/project-init-check', '--status-json', directory],
             capture_output=True,
         )
-        verdict = json.loads(result.stdout)['verdict']
+        status = json.loads(result.stdout)
+        verdict = status['verdict']
+        reasons = status['reasons']
+        if not isinstance(reasons, list) or any(not isinstance(reason, str) for reason in reasons):
+            raise ValueError('invalid checker reasons')
         if result.returncode == rc_for(verdict) and result.returncode != rc_for('ERROR'):
+            if 'missing_init_json' in reasons:
+                print('STATE=missing')
+                return 10
             print('STATE=' + verdict.lower())
             return 0
     except (OSError, ValueError, KeyError, TypeError):
@@ -175,7 +202,9 @@ def self_test():
         def has_state(directory, state, code=0):
             result = run('check', directory)
             return result.returncode == code and result.stdout == f'STATE={state}\n'
-        if not has_state(d, 'needs'):
+        if not has_state(d, 'missing', 10):
+            return 1
+        if run('write', d, '--contract', '9', '--stack', 'python').returncode != 0 or not has_state(d, 'resync', 11):
             return 1
         if run('write', d, '--contract', '1', '--stack', 'python').returncode != 0:
             return 1
