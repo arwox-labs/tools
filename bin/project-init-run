@@ -140,8 +140,9 @@ if [[ -L $candidate ]] || ! path_within "$resolved_candidate" "$state_root" || [
   exit 5
 fi
 artifacts=$candidate
+state_checks=$(print_gitignore_report)
 
-python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" "$runner_dir/_project_init.py" "$status_json" <<'PY'
+python3 - "$root" "$id" "$candidate" "$prefix" "$verdict" "$class" "$diagnosis" "$dry_run" "$runner_dir/_project_init.py" "$status_json" "$state_checks" <<'PY'
 import datetime, hashlib, json, os, pathlib, stat, subprocess, sys
 __file__ = sys.argv[9]
 sys.path.insert(0, os.path.dirname(__file__))
@@ -292,19 +293,22 @@ if dry == "0" and diagnosis == "-":
             elif reason == "missing_init_json" or "init" in reason: path=".agent/init.json"
             else: path="."
             gap_lines.append(f"- {reason.partition(':')[0]}: {path}")
+        for check in sys.argv[11].splitlines():
+            if check.partition(": ")[2] != "PASS":
+                gap_lines.append(f"{len(gap_lines) + 1}. {check}")
         safe_write("gaps.md","# Gaps\n\n"+("\n".join(gap_lines) if gap_lines else "No gaps recorded")+"\n")
         (outp/"files").mkdir()
 PY
 write_rc=$?
 if ((write_rc != 0)); then
   printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=%s\n' "$mode" "$verdict" "$class" "$artifacts"
-  print_gitignore_report
+  printf '%s\n' "$state_checks"
   printf 'REUSED from=-\nPASSPORT: FAIL: artifact-write-error\n'
   exit 5
 fi
 reused=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["reused_from"] or "none")' "$candidate/proposal.json") || reused=none
 printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=%s\n' "$mode" "$verdict" "$class" "$artifacts"
-print_gitignore_report
+printf '%s\n' "$state_checks"
 printf 'REUSED from=%s\n' "$reused"
 if [[ $diagnosis != - ]]; then
   printf 'PASSPORT: FAIL: %s\n' "${diagnosis,,}"

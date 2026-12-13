@@ -64,6 +64,11 @@ for finding in reason_findings:
 assert "- missing_or_empty_passport: docs/passport/init.md" in gap_lines
 PY
 then gaps_ok=false; fi
+if ((rc == 0)) && grep -Eq '^[0-9]+\. GITIGNORE: MISSING' "$artifact/gaps.md"; then
+  pass gaps_missing_gitignore
+else
+  fail gaps_missing_gitignore 'numbered GITIGNORE: MISSING line missing from gaps.md'
+fi
 if ((rc != 0)) || ! python3 - "$artifact" <<'PY'
 import json,pathlib,sys
 artifact=pathlib.Path(sys.argv[1])
