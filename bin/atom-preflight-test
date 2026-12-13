@@ -18,12 +18,21 @@ cat > "$scratch/expect.md" <<'EOF'
 ## Contract
 curl https://example.test/ -> 302
 EOF
-python3 - "$scratch/big.md" <<'PY'
+python3 - "$scratch/at-limit.md" "$scratch/big.md" <<'PY'
 import sys
 from pathlib import Path
-Path(sys.argv[1]).write_text("x" * 5000, encoding="utf-8")
+
+card = (
+    b"id: 3.7\n"
+    b"MCP-EXEMPT: file-only\n"
+    b"## Files\n- example.txt (edit)\n"
+    b"## Fail condition\nStop if a check fails.\n"
+)
+for path, size in zip(sys.argv[1:], (2500, 2600)):
+    Path(path).write_bytes(card + b"x" * (size - len(card)))
 PY
 cat > "$scratch/valid.md" <<'EOF'
+id: 3.8.1
 ## Files
 - example.txt (edit)
 ## Contract
@@ -63,6 +72,7 @@ Run /root/workspaces/tools/state/mcpfs-full/tools/catalog for the lookup.
 Stop if the lookup fails.
 EOF
 cat > "$scratch/mcp-exempt.md" <<'EOF'
+id: 3.8.2
 MCP-EXEMPT: file-only
 ## Files
 - example.txt (edit)
@@ -86,7 +96,8 @@ check() {
 check 1 'PREFLIGHT: FAIL: ROLE-WRITE-MISMATCH' "$scratch/role.md" --role critic
 check 1 'PREFLIGHT: FAIL: CORE-FILE-OP' "$scratch/core.md"
 check 1 'PREFLIGHT: FAIL: EXPECT-NO-BASELINE' "$scratch/expect.md"
-check 1 'PREFLIGHT: FAIL: ATOM-TOO-BIG' "$scratch/big.md"
+check 0 'PREFLIGHT: PASS' "$scratch/at-limit.md" --role builder
+check 1 'PREFLIGHT: FAIL: SIZE' "$scratch/big.md"
 check 0 'PREFLIGHT: PASS' "$scratch/valid.md" --role builder
 check 0 'PREFLIGHT: PASS' "$scratch/fail-condition.md" --role builder
 check 0 'PREFLIGHT: PASS' "$scratch/blocked.md" --role builder

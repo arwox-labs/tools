@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def fail(code):
+    print(f"ATOM-SIZE: FAIL: {code}")
+    sys.exit(1)
+
+
+def section(card, name):
+    match = re.search(
+        rf"^## {name}[ \t]*\n(.*?)(?=^## |\Z)",
+        card, re.MULTILINE | re.DOTALL,
+    )
+    return match[1] if match else ""
+
+
+def changed_lines(repo, paths):
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
+    git = ["git", "--literal-pathspecs", "-C", repo, "-c", "core.fsmonitor=false"]
+
+    def run(*args):
+        return subprocess.run(
+            [*git, *args], env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, check=False,
+        )
+
+    root = run("rev-parse", "--show-toplevel")
+    if root.returncode:
+        return None
+    root_path = Path(os.fsdecode(root.stdout.rstrip(b"\n")))
+    repo_path = Path(repo).resolve()
+    pathspecs = []
+    for path in paths:
+        absolute_path = Path(os.path.abspath(repo_path / path))
+        if absolute_path.is_relative_to(root_path):
+            pathspecs.append(os.path.relpath(absolute_path, repo_path))
+    if not pathspecs:
+        return None
+
+    untracked = run("ls-files", "--others", "--exclude-standard", "-z", "--", *pathspecs)
+    if untracked.returncode:
+        return None
+
+    # Git diff can run clean filters even with external diff drivers disabled.
+    filters = run("config", "--null", "--name-only", "--get-regexp",
+                  r"^filter\..*\.(clean|process|required)$")
+    if filters.returncode not in (0, 1):
+        fail("INPUT")
+    for key in sorted(set(filters.stdout.split(b"\0")) - {b""}):
+        value = "false" if key.endswith(b".required") else ""
+        git.extend(["-c", f"{os.fsdecode(key)}={value}"])
+
+    diff = run("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
+               "--numstat", "HEAD", "--", *pathspecs)
+    if diff.returncode:
+        return None
+    total = 0
+    for row in diff.stdout.split(b"\n"):
+        added, _, rest = row.partition(b"\t")
+        removed = rest.partition(b"\t")[0]
+        if added.isdigit() and removed.isdigit():
+            total += int(added) + int(removed)
+    for path in set(untracked.stdout.split(b"\0")) - {b""}:
+        file_path = repo_path / os.fsdecode(path)
+        if file_path.is_file():
+            with file_path.open("rb") as source:
+                for chunk in iter(lambda: source.read(65536), b""):
+                    total += chunk.count(b"\n")
+    return total
+
+
+args = iter(sys.argv[1:])
+card_path = None
+repo = None
+require_lines = False
+for arg in args:
+    if arg == "--repo" and repo is None:
+        repo = next(args, "")
+        if not repo or repo.startswith("-"):
+            fail("INPUT")
+    elif arg == "--require-lines" and not require_lines:
+        require_lines = True
+    elif not arg.startswith("-") and card_path is None:
+        card_path = arg
+    else:
+        fail("INPUT")
+if card_path is None:
+    fail("INPUT")
+try:
+    raw = Path(card_path).read_bytes()
+except OSError:
+    fail("INPUT")
+if len(raw) > 2500:
+    fail("BYTES")
+try:
+    card = raw.decode("utf-8").replace("\r\n", "\n")
+except UnicodeError:
+    fail("INPUT")
+
+paths = re.findall(r"^- (.*) \((?:create|edit)\)", section(card, "Files"), re.MULTILINE)
+if len(paths) > 3:
+    fail("FILES")
+
+check_lines = section(card, "Checks").splitlines()
+checks = sum(bool(re.match(r"^[ \t]*[0-9]+[.)][ \t]+", line)) for line in check_lines)
+if checks > 3:
+    fail("CHECKS")
+commands = sum(bool(re.search(r"`[^`\s][^`]*`", line)) for line in check_lines)
+if commands > 6:
+    fail("CMDS")
+
+ids = [line for line in card.splitlines() if line.startswith("id:")]
+if len(ids) != 1 or not re.fullmatch(r"id: [0-9]+(?:\.[0-9]+){1,3}", ids[0]):
+    fail("ID")
+atom_id = ids[0][len("id: "):]
+
+lines = None
+if repo is not None and paths:
+    try:
+        lines = changed_lines(repo, [path.removeprefix("`").removesuffix("`") for path in paths])
+    except OSError:
+        lines = None
+if lines is None:
+    if require_lines:
+        fail("LINES-UNCHECKED")
+elif lines > 80:
+    fail("LINES")
+
+line_count = "unchecked" if lines is None else lines
+print(f"ATOM-SIZE: PASS bytes={len(raw)} files={len(paths)} checks={checks} cmds={commands} "
+      f"lines={line_count} id={atom_id}")
+PY

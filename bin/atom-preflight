@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 exec python3 - "$@" <<'PY'
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,9 +38,6 @@ readonly = {
 if role in readonly and re.search(r"\((?:create|edit)\)", section("Files")):
     fail("ROLE-WRITE-MISMATCH")
 
-if len(card) > 3500 or sum(bool(re.search(r"\bcurl\b|\bwp\s+", line)) for line in lines) > 6:
-    fail("ATOM-TOO-BIG")
-
 # A measurement qualifies only before the first change in Contract.
 contract = section("Contract")
 change = re.search(
@@ -74,6 +72,16 @@ mcp_tools = "/root/workspaces/tools/state/mcpfs-full/tools/"
 mcp_exempt = any(re.match(r"^MCP-EXEMPT:[ \t]+\S", line) for line in lines)
 if mcp_tools not in section("MCP filesystem", exact=True) and not mcp_exempt:
     fail("MCP-SECTION-MISSING")
+
+if re.search(r"\((?:create|edit)\)", section("Files")):
+    result = subprocess.run(
+        ["/root/workspaces/tools/bin/atom-size", args[0]],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if result.returncode:
+        fail("SIZE")
 
 print("PREFLIGHT: PASS")
 PY

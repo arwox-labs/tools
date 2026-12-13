@@ -166,7 +166,8 @@ case "$out" in
     /tmp/*) echo "codex-role: отказ по правилу владельца — артефакты не в /tmp, а в tools/docs" >&2; exit 2 ;;
 esac
 
-command -v codex >/dev/null || { echo "codex-role: codex не найден в PATH" >&2; exit 127; }
+codex_exec_bin=${CODEX_ROLE_EXEC_BIN:-codex}
+command -v "$codex_exec_bin" >/dev/null || { echo "codex-role: codex не найден в PATH" >&2; exit 127; }
 mkdir -p "$out" || exit 2
 [[ -d "$project" ]] || { echo "codex-role: нет каталога проекта '$project'" >&2; exit 2; }
 
@@ -277,49 +278,120 @@ prompt+=$'\n\nPut PASS on its own line in the final report only if all acceptanc
 
 release_codex_role_scope() {
     flock -x 9 || return 2
-    rm -f -- "$lock_file" "$lock_files"
+    if [[ "$(cat "$lock_file" 2>/dev/null || true)" == "$$" ]]; then
+        rm -f -- "$lock_file" "$lock_files"
+    fi
+}
+
+wait_for_codex_role_lock() {
+    local lock_pid=$1 delay=$2 remaining=$((lock_deadline - SECONDS))
+    if (( remaining <= 0 )); then
+        printf 'lock busy (pid %s)\n' "$lock_pid" >&2
+        return 3
+    fi
+    flock -u 9 || return 2
+    printf 'lock wait (pid %s)\n' "$lock_pid" >&2
+    if [[ "$delay" == 3 ]] && (( remaining < 3 )); then delay=$remaining; fi
+    sleep "$delay"
 }
 
 acquire_codex_role_scope() {
-    local other_lock other_pid overlap lock_pid remaining
+    local other_lock other_pid overlap lock_pid delay legacy_lock
+    legacy_lock=$project/.agent-work/codex-role.lock
     while :; do
         # Serialize the overlap check and registration across all scopes.
         flock -x 9 || return 2
+        delay=3
         lock_pid=$(cat "$lock_file" 2>/dev/null || true)
         if [[ ! "$lock_pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$lock_pid" 2>/dev/null; then
-            break
+            lock_pid=
         fi
-        remaining=$((lock_deadline - SECONDS))
-        if (( remaining <= 0 )); then
-            printf 'lock busy (pid %s)\n' "$lock_pid" >&2
-            return 3
+        if [[ -z "$lock_pid" ]]; then
+            other_pid=$(cat "$legacy_lock" 2>/dev/null || true)
+            if [[ "$other_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$other_pid" 2>/dev/null; then
+                lock_pid=$other_pid
+                delay=0.2
+            fi
         fi
-        flock -u 9 || return 2
-        printf 'lock wait (pid %s)\n' "$lock_pid" >&2
-        if (( remaining > 3 )); then remaining=3; fi
-        sleep "$remaining"
+        if [[ -z "$lock_pid" ]]; then
+            for other_lock in "$lock_dir"/*.lock; do
+                [[ -f "$other_lock" && "$other_lock" != "$lock_file" ]] || continue
+                other_pid=$(cat "$other_lock") || return 2
+                [[ "$other_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$other_pid" 2>/dev/null || continue
+                overlap=$(LC_ALL=C comm -12 -- "${other_lock%.lock}.files" - <<<"$scope_files") || return 2
+                [[ -n "$overlap" ]] || continue
+                if [[ "$wait_on_overlap" == 0 ]]; then
+                    printf 'lock overlap with %s: %s\n' "$(basename -- "$other_lock" .lock)" "${overlap%%$'\n'*}" >&2
+                    return 3
+                fi
+                lock_pid=$other_pid
+                break
+            done
+        fi
+        [[ -n "$lock_pid" ]] || break
+        wait_for_codex_role_lock "$lock_pid" "$delay" || return $?
     done
 
-    for other_lock in "$lock_dir"/*.lock; do
-        [[ -f "$other_lock" && "$other_lock" != "$lock_file" ]] || continue
-        other_pid=$(cat "$other_lock") || return 2
-        [[ "$other_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$other_pid" 2>/dev/null || continue
-        overlap=$(LC_ALL=C comm -12 -- "${other_lock%.lock}.files" - <<<"$scope_files") || return 2
-        if [[ -n "$overlap" ]]; then
-            printf 'lock overlap with %s: %s\n' "$(basename -- "$other_lock" .lock)" "${overlap%%$'\n'*}" >&2
-            return 3
-        fi
-    done
-
+    printf '%s\n' "$$" >"$lock_file" || return 2
     trap 'release_codex_role_scope 9<"$lock_dir"' EXIT
-    printf '%s\n' "$scope_files" >"$lock_files" && printf '%s\n' "$$" >"$lock_file" || return 2
+    printf '%s\n' "$scope_files" >"$lock_files" || return 2
 }
 
+acquire_codex_role_project() {
+    local scope_lock lock_pid delay
+    while :; do
+        flock -x 9 || return 2
+        delay=3
+        lock_pid=$(cat "$lock_file" 2>/dev/null || true)
+        if [[ ! "$lock_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$lock_pid" 2>/dev/null; then
+            lock_pid=
+            if [[ -e "$lock_file" ]]; then
+                rm -f -- "$lock_file" || return 2
+            fi
+            for scope_lock in "$lock_dir"/*.lock; do
+                [[ -f "$scope_lock" ]] || continue
+                lock_pid=$(cat "$scope_lock") || return 2
+                if [[ "$lock_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$lock_pid" 2>/dev/null; then
+                    delay=0.2
+                    break
+                fi
+                rm -f -- "$scope_lock" "${scope_lock%.lock}.files" || return 2
+                lock_pid=
+            done
+        fi
+        if [[ -n "$lock_pid" ]]; then
+            wait_for_codex_role_lock "$lock_pid" "$delay" || return $?
+        elif ( set -o noclobber; printf '%s\n' "$$" >"$lock_file" ) 2>/dev/null; then
+            return 0
+        fi
+    done
+}
+
+scope_files=
+wait_on_overlap=0
 if [[ -v CODEX_LOCK_SCOPE ]]; then
     if [[ ! "$CODEX_LOCK_SCOPE" =~ ^[abcdefghijklmnopqrstuvwxyz0123456789_-]{1,40}$ ]]; then
         echo 'codex-role: CODEX_LOCK_SCOPE must match ^[a-z0-9_-]{1,40}$' >&2
         exit 2
     fi
+fi
+if [[ "$sandbox" == workspace-write && -z "$write_passport" ]]; then
+    scope_files=$(awk '
+        /^## / { in_files = /^## Files[[:space:]]*$/; next }
+        in_files && /^[[:space:]]*[-*][[:space:]]+.+[[:space:]]+\((create|edit)\)[[:space:]]*$/ {
+            sub(/^[[:space:]]*[-*][[:space:]]+/, "")
+            sub(/[[:space:]]+\((create|edit)\)[[:space:]]*$/, "")
+            if ($0 ~ /^`.*`$/) $0 = substr($0, 2, length($0) - 2)
+            print
+        }
+    ' <<<"$card" | while IFS= read -r path; do
+        [[ "$path" != /* ]] && path=$project/$path
+        realpath -m --relative-base="$project" -- "$path" || exit 2
+    done | LC_ALL=C sort -u) || exit 2
+fi
+if [[ -n "$scope_files" ]]; then
+    wait_on_overlap=1
+elif [[ -v CODEX_LOCK_SCOPE || ( "$sandbox" == workspace-write && -z "$write_passport" ) ]]; then
     scope_files=$(awk '
         /^## / { in_files = /^## (Allowed files|Файлы)[[:space:]]*$/; next }
         in_files {
@@ -331,51 +403,41 @@ if [[ -v CODEX_LOCK_SCOPE ]]; then
             }
         }
     ' <<<"$card" | LC_ALL=C sort -u) || exit 2
-    if [[ -z "$scope_files" ]]; then
-        echo 'lock exclusive: card declares no files' >&2
-        exit 3
+    if [[ ! -v CODEX_LOCK_SCOPE && -n "$scope_files" ]]; then
+        wait_on_overlap=1
+    fi
+fi
+if [[ -n "$scope_files" ]]; then
+    if [[ -v CODEX_LOCK_SCOPE ]]; then
+        scope=$CODEX_LOCK_SCOPE
+    else
+        scope=$(printf '%s\n' "$scope_files" | sha256sum | cut -c1-40) || exit 2
     fi
     lock_dir=$project/.agent-work/codex-role.locks
     mkdir -p "$lock_dir" || exit 2
-    lock_file=$lock_dir/$CODEX_LOCK_SCOPE.lock
-    lock_files=$lock_dir/$CODEX_LOCK_SCOPE.files
+    lock_file=$lock_dir/$scope.lock
+    lock_files=$lock_dir/$scope.files
     lock_wait=${CODEX_LOCK_WAIT:-180}
     [[ "$lock_wait" =~ ^[0-9]+$ ]] || { echo 'codex-role: CODEX_LOCK_WAIT must be a non-negative integer' >&2; exit 2; }
     lock_deadline=$((SECONDS + 10#$lock_wait))
     acquire_codex_role_scope 9<"$lock_dir" || exit $?
 elif [[ "$sandbox" == "workspace-write" ]]; then
-    mkdir -p "$project/.agent-work" || exit 2
+    lock_dir=$project/.agent-work/codex-role.locks
+    mkdir -p "$lock_dir" || exit 2
     lock_file=$project/.agent-work/codex-role.lock
     lock_wait=${CODEX_LOCK_WAIT:-180}
     [[ "$lock_wait" =~ ^[0-9]+$ ]] || { echo 'codex-role: CODEX_LOCK_WAIT must be a non-negative integer' >&2; exit 2; }
     lock_deadline=$((SECONDS + 10#$lock_wait))
-    while :; do
-        if [[ -e "$lock_file" ]]; then
-            lock_pid=$(cat "$lock_file" 2>/dev/null || true)
-            if [[ "$lock_pid" =~ ^[0-9]+$ ]] && kill -0 "$lock_pid" 2>/dev/null; then
-                remaining=$((lock_deadline - SECONDS))
-                if (( remaining <= 0 )); then
-                    printf 'lock busy (pid %s)\n' "$lock_pid" >&2
-                    exit 3
-                fi
-                printf 'lock wait (pid %s)\n' "$lock_pid" >&2
-                if (( remaining > 3 )); then remaining=3; fi
-                sleep "$remaining"
-                continue
-            fi
-            rm -f "$lock_file" || exit 2
-            continue
-        fi
-        if ( set -o noclobber; printf '%s\n' "$$" >"$lock_file" ) 2>/dev/null; then
-            break
-        fi
-    done
+    acquire_codex_role_project 9<"$lock_dir" || exit $?
     release_codex_role_lock() {
         if [[ "$(cat "$lock_file" 2>/dev/null || true)" == "$$" ]]; then
             rm -f "$lock_file"
         fi
     }
     trap release_codex_role_lock EXIT
+elif [[ -v CODEX_LOCK_SCOPE ]]; then
+    echo 'lock exclusive: card declares no files' >&2
+    exit 3
 fi
 if [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
     attempts=$(dirname -- "$ROADMAP_CHECK")/atom-attempts
@@ -437,7 +499,7 @@ run_attempt() {
     if list_codex_sessions >"$session_snapshot"; then
         session_snapshot_ok=1
     fi
-    codex exec -m "$model" \
+    "$codex_exec_bin" exec -m "$model" \
         -c model_reasoning_effort="$effort" \
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \

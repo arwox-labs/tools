@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
+tmp=$(mktemp -d) || exit 2
+trap 'rm -rf -- "$tmp"' EXIT
+cd -- "$tmp" || exit 2
+mkdir project out || exit 2
+
+unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID
+export CODEX_ROLE_EXEC_BIN="$tmp/worker" CODEX_LAUNCH_RIGHT_OFF=1 CODEX_ROLE_TIMEOUT=25
+
+cat >"$CODEX_ROLE_EXEC_BIN" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+date +%s%N >"$LOCK_TEST_CASE.start"
+deadline=$((SECONDS + 15))
+while [[ ! -e "$LOCK_TEST_CASE.release" ]]; do
+    (( SECONDS < deadline )) || exit 1
+    sleep 0.05
+done
+printf '%s\n' "$LOCK_TEST_CASE" >"project/$LOCK_TEST_CASE.txt"
+date +%s%N >"$LOCK_TEST_CASE.stop"
+printf 'PASS\n'
+EOF
+chmod +x "$CODEX_ROLE_EXEC_BIN" || exit 2
+
+write_card() {
+    local name=$1
+    shift
+    {
+        printf '# Atom %s\n' "$name"
+        if (( $# )); then
+            printf '## Files\n'
+            printf -- '- %s\n' "$@"
+        fi
+        printf '## Roadmap\n- [ ] Start fixture\n- [ ] Verify lock\n'
+    } >"$name.md"
+}
+
+run_card() {
+    local name=$1
+    LOCK_TEST_CASE=$name CODEX_LOCK_WAIT=${2:-180} \
+        "$runner" builder "$name.md" --project project --out out >"$name.log" 2>&1
+}
+
+wait_for() {
+    local file=$1 pattern=${2:-.} deadline=$((SECONDS + 8))
+    until [[ -s "$file" ]] && grep -q -- "$pattern" "$file"; do
+        (( SECONDS < deadline )) || return 1
+        sleep 0.05
+    done
+}
+
+overlap() {
+    local first_start first_stop second_start second_stop
+    read -r first_start <"$1.start" && read -r first_stop <"$1.stop" &&
+        read -r second_start <"$2.start" && read -r second_stop <"$2.stop" &&
+        (( first_start < second_stop && second_start < first_stop ))
+}
+
+lock_dir=project/.agent-work/codex-role.locks
+locks_clear() (
+    shopt -s nullglob
+    local entries=("$lock_dir"/*.lock "$lock_dir"/*.files)
+    (( ${#entries[@]} == 0 ))
+)
+
+passed=0
+check() {
+    if [[ $1 == 0 ]]; then
+        passed=$((passed + 1))
+    else
+        printf 'FAIL %s\n' "$2" >&2
+    fi
+}
+
+write_card parallel-a 'parallel-a.txt (create)'
+write_card parallel-b '`parallel-b.txt` (create)'
+run_card parallel-a & first=$!
+run_card parallel-b & second=$!
+ready=0
+wait_for parallel-a.start && wait_for parallel-b.start && ready=1
+touch parallel-a.release parallel-b.release
+wait "$first"; first_rc=$?
+wait "$second"; second_rc=$?
+[[ $ready == 1 && $first_rc == 0 && $second_rc == 0 ]] &&
+    overlap parallel-a parallel-b && locks_clear
+check "$?" 'disjoint cards overlap and release both locks'
+
+write_card serial-a '`shared.txt` (edit)' 'serial-a.txt (create)'
+write_card serial-b "$tmp/project/shared.txt (edit)" 'serial-b.txt (create)'
+run_card serial-a & first=$!
+ready=0
+wait_for serial-a.start && ready=1
+touch serial-b.release
+run_card serial-b & second=$!
+wait_for serial-b.log 'lock wait (pid ' || ready=0
+[[ ! -e serial-b.start ]] || ready=0
+touch serial-a.release
+wait "$first"; first_rc=$?
+wait "$second"; second_rc=$?
+[[ $ready == 1 && $first_rc == 0 && $second_rc == 0 && -s serial-a.stop && -s serial-b.start ]] &&
+    (( $(<serial-b.start) >= $(<serial-a.stop) )) && locks_clear
+check "$?" 'cards sharing a path run in order'
+
+write_card undeclared
+touch undeclared.release
+run_card undeclared 0; rc=$?
+[[ $rc == 0 && -s undeclared.start && ! -e project/.agent-work/codex-role.lock ]] &&
+    locks_clear
+check "$?" 'card without files runs and releases the project lock'
+
+write_card scoped-holder 'scoped-holder.txt (create)'
+write_card project-waiter
+run_card scoped-holder & first=$!
+ready=0
+wait_for scoped-holder.start && ready=1
+touch project-waiter.release
+run_card project-waiter & second=$!
+wait_for project-waiter.log 'lock wait (pid ' || ready=0
+[[ ! -e project-waiter.start ]] || ready=0
+touch scoped-holder.release
+wait "$first"; first_rc=$?
+wait "$second"; second_rc=$?
+[[ $ready == 1 && $first_rc == 0 && $second_rc == 0 &&
+   -s scoped-holder.stop && -s project-waiter.start &&
+   ! -e project/.agent-work/codex-role.lock ]] &&
+    (( $(<project-waiter.start) >= $(<scoped-holder.stop) )) && locks_clear
+check "$?" 'card without files waits for a scoped card to finish'
+
+write_card stale 'stale.txt (create)'
+scope=$(printf '%s\n' stale.txt | sha256sum | cut -c1-40)
+stale_pid=99999999
+if kill -0 "$stale_pid" 2>/dev/null; then
+    printf 'FAIL stale fixture pid is live\n' >&2
+    exit 1
+fi
+printf '%s\n' "$stale_pid" >"$lock_dir/$scope.lock"
+printf '%s\n' stale.txt >"$lock_dir/$scope.files"
+touch stale.release
+run_card stale 0; rc=$?
+[[ $rc == 0 && -s stale.stop ]] && locks_clear
+check "$?" 'a stale scope lock is reclaimed and released'
+
+write_card holder 'shared.txt (edit)' 'holder.txt (create)'
+write_card blocked 'shared.txt (edit)' 'blocked.txt (create)'
+run_card holder & first=$!
+ready=0
+wait_for holder.start && ready=1
+wait_start=$(date +%s%N)
+run_card blocked 2; rc=$?
+wait_stop=$(date +%s%N)
+running=0
+if [[ ! -e holder.stop ]] && kill -0 "$first" 2>/dev/null; then
+    running=1
+fi
+touch holder.release
+wait "$first"; first_rc=$?
+[[ $ready == 1 && $running == 1 && $rc == 3 && $first_rc == 0 && ! -e blocked.start ]] &&
+    (( wait_stop - wait_start >= 1000000000 )) &&
+    grep -Eq '^lock wait \(pid [0-9]+\)$' blocked.log &&
+    grep -Eq '^lock busy \(pid [0-9]+\)$' blocked.log && locks_clear
+check "$?" 'overlapping wait expires with code 3 while the holder is active'
+
+printf 'codex-lock-test: %s passed\n' "$passed"
+if (( passed != 6 )); then
+    for log in ./*.log; do
+        printf '\n%s\n' "$log" >&2
+        cat -- "$log" >&2
+    done
+    exit 1
+fi
