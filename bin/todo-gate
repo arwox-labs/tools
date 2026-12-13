@@ -1,9 +1,190 @@
 #!/usr/bin/env python3
+import argparse
 import json
 import os
 import re
 import sqlite3
 import sys
+
+
+class ClaimSourceError(ValueError):
+    pass
+
+
+class ClaimArguments(argparse.ArgumentParser):
+    def error(self, message):
+        raise ClaimSourceError(message)
+
+
+def nonblank(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ClaimSourceError("duplicate source field")
+        fields[key] = value
+    return fields
+
+
+def invalid_constant(_value):
+    raise ClaimSourceError("invalid JSON constant")
+
+
+def load_claim():
+    parser = ClaimArguments(add_help=False, allow_abbrev=False)
+    parser.add_argument("--claim", action="store_true")
+    for option in ("provider", "session", "task"):
+        parser.add_argument(f"--{option}", required=True)
+    args = vars(parser.parse_args())
+    scope = {key: args[key] for key in ("provider", "session", "task")}
+    if not all(map(nonblank, scope.values())):
+        raise ClaimSourceError("missing caller scope")
+
+    with os.fdopen(3, encoding="utf-8") as source:
+        record = json.load(source, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+    if not isinstance(record, dict):
+        raise ClaimSourceError("invalid record")
+    if not all(nonblank(record.get(key)) for key in scope):
+        raise ClaimSourceError("missing record scope")
+    for key in ("revision", "claim_revision"):
+        value = record.get(key)
+        if type(value) is not int or value < 0:
+            raise ClaimSourceError("invalid revision")
+    for key, kind in (("items", list), ("retained_ids", list), ("targets", dict), ("checks", dict)):
+        if not isinstance(record.get(key), kind):
+            raise ClaimSourceError("incomplete record")
+    retained = record["retained_ids"]
+    if not all(map(nonblank, retained)) or len(retained) != len(set(retained)):
+        raise ClaimSourceError("invalid retained IDs")
+    return scope, record
+
+
+def deny(reason, item=None):
+    item = {} if item is None else item
+    item_id = item.get("id")
+    status = item.get("status")
+    content = item.get("content")
+    item_id = json.dumps(item_id)[1:-1] if nonblank(item_id) else "-"
+    status = json.dumps(status)[1:-1] if nonblank(status) else "-"
+    content = json.dumps(content if isinstance(content, str) else "")
+    print(f"TODO-GATE: DENY id={item_id} status={status} reason={reason} item={content}",
+          file=sys.stderr)
+    return 1
+
+
+def evidence_error(item, record):
+    evidence = item.get("evidence")
+    if not nonblank(evidence):
+        return "missing_evidence"
+    item_id = item["id"]
+    check = record["checks"].get(evidence)
+    target = record["targets"].get(item_id)
+    if (not isinstance(check, dict) or not nonblank(target)
+            or check.get("item") != item_id or check.get("target") != target
+            or not nonblank(check.get("check")) or not nonblank(check.get("result"))
+            or check.get("outcome") != "pass"):
+        return "invalid_evidence"
+    return None
+
+
+def replacement_error(item, by_id, record, verified_replacements):
+    target = record["targets"].get(item["id"])
+    visited = set()
+    while item.get("status") == "cancelled":
+        item_id = item["id"]
+        if item_id in verified_replacements:
+            break
+        if item_id in visited or not nonblank(item.get("reason")):
+            return "invalid_replacement"
+        visited.add(item_id)
+        replacement_id = item.get("replacement_id")
+        if (not nonblank(replacement_id) or replacement_id not in by_id
+                or not nonblank(target) or record["targets"].get(replacement_id) != target):
+            return "invalid_replacement"
+        item = by_id[replacement_id]
+        if not nonblank(item.get("content")):
+            return "invalid_replacement"
+
+    status = item.get("status")
+    if status in ("in_progress", "pending", "failed"):
+        return "replacement_open"
+    if status == "completed" and evidence_error(item, record):
+        return "invalid_replacement"
+    if status not in ("completed", "cancelled"):
+        return "invalid_replacement"
+    verified_replacements.update(visited)
+    return None
+
+
+def validate_claim(scope, record):
+    if any(record[key] != value for key, value in scope.items()):
+        return deny("scope_mismatch")
+    revision = record["revision"]
+    if record["claim_revision"] != revision:
+        return deny("stale_revision")
+    items = record["items"]
+    if not items:
+        return deny("empty_list")
+
+    by_id = {}
+    for item in items:
+        if isinstance(item, dict) and nonblank(item.get("id")):
+            by_id.setdefault(item["id"], item)
+
+    seen = set()
+    verified_replacements = set()
+    for item in items:
+        if not isinstance(item, dict):
+            return deny("invalid_item")
+        item_id = item.get("id")
+        if not nonblank(item_id):
+            return deny("invalid_id", item)
+        if item_id in seen:
+            return deny("duplicate_id", item)
+        seen.add(item_id)
+        if not nonblank(item.get("content")):
+            return deny("invalid_item", item)
+
+        status = item.get("status")
+        if status == "completed":
+            reason = evidence_error(item, record)
+        elif status == "cancelled":
+            if not nonblank(item.get("reason")):
+                return deny("missing_reason", item)
+            reason = replacement_error(item, by_id, record, verified_replacements)
+        elif status == "failed":
+            reason = "failed"
+        elif status == "in_progress":
+            reason = "open"
+        elif status == "pending":
+            reason = "pending"
+        else:
+            reason = "invalid_status"
+        if reason:
+            return deny(reason, item)
+
+    for item_id in record["retained_ids"]:
+        if item_id not in seen:
+            return deny("dropped_item", {"id": item_id})
+    print(f"TODO-GATE: PASS revision={revision} open=0")
+    return 0
+
+
+def claim():
+    try:
+        scope, record = load_claim()
+    except (OSError, ValueError, RecursionError):
+        print("TODO-GATE: ERROR reason=source_unavailable", file=sys.stderr)
+        return 2
+    return validate_claim(scope, record)
+
+
+if "--claim" in sys.argv[1:]:
+    sys.exit(claim())
+
 
 def emit(message, code=0):
     print(message)

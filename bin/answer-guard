@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Reject consecutive repeated prose lines and repeated short phrases."""
+import os
 import re
+import subprocess
 import sys
 
 
@@ -9,6 +11,21 @@ INLINE = re.compile(r"(`+)(.*?)\1")
 LIST = re.compile(r"^(?:[-+*]|\d+[.)])\s+")
 WORD = re.compile(r"\w+", re.UNICODE)
 DIGIT_WORDS = ("один", "одна", "два", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять", "сто")
+CLAUSE = re.compile(r"[.!?;,]+|\s+(?:но|зато|but|however|and)\s+", re.IGNORECASE)
+CLAIM_START = re.compile(
+    r"^(?:[a-z]+\s+)?(?:done|completed|pass|success|выполнено|готово|закрыто|"
+    r"завершено|готовы|сделано|выпущено)\b"
+    r"|^(?:итог|status|результат|result)\s*[:：]\s*(?:вс[её]|all)\b",
+    re.IGNORECASE,
+)
+CLAIM_PHRASE = re.compile(
+    r"\b(?:проверка\s*:|(?:passport\s*:\s*pass|"
+    r"задача\s+(?:закрыта|выполнена)|открытых пунктов нет|хвостов нет|"
+    r"финализация|вс[её]\s+(?:сделано|готово))\b)",
+    re.IGNORECASE,
+)
+NEGATED = re.compile(r"\b(?:не|not|no)\s*$", re.IGNORECASE)
+PREFIX = re.compile(r"^(?:(?:[-+*•]|\d+[.)])\s+|\*\*\s*)+")
 
 
 def fail(message):
@@ -130,6 +147,51 @@ def detect(text):
     return None
 
 
+def claims_completion(text):
+    for line in text.splitlines():
+        line = PREFIX.sub("", line.strip()).replace("**", "")
+        for clause in CLAUSE.split(line):
+            clause = clause.strip()
+            if re.match(r"контрольная точка\s*[:：]", clause, re.IGNORECASE):
+                continue
+            start = CLAIM_START.match(clause)
+            if start and not re.match(r"(?:не|not|no)\b", clause, re.IGNORECASE):
+                return True
+            if any(not NEGATED.search(clause[:match.start()]) for match in CLAIM_PHRASE.finditer(clause)):
+                return True
+    return False
+
+
+def check_completion():
+    command = [
+        os.path.join(os.path.dirname(__file__), "tail-guard"), "--complete",
+        "--session", os.environ.get("TODO_SESSION_ID", ""),
+        "--passport", os.environ.get("PASSPORT", ""),
+    ]
+    if "LIVE_PROCESSES" in os.environ:
+        command.extend(("--processes", os.environ["LIVE_PROCESSES"]))
+    try:
+        os.fstat(3)
+    except OSError:
+        descriptors = ()
+    else:
+        descriptors = (3,)
+    try:
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, pass_fds=descriptors,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"ANSWER-GUARD: tail-guard error: {exc}", file=sys.stderr)
+        return 2
+    if result.returncode:
+        sys.stderr.buffer.write(result.stderr)
+        return result.returncode if result.returncode in (1, 2) else 2
+    if result.stdout != b"WORK: COMPLETE\n":
+        print("ANSWER-GUARD: completion verdict unavailable", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main():
     if len(sys.argv) != 1:
         print("usage: answer-guard", file=sys.stderr)
@@ -144,7 +206,12 @@ def main():
     except Exception as exc:
         print(f"ANSWER-GUARD: processing error: {exc}", file=sys.stderr)
         return 2
-    return fail(repeated) if repeated else 0
+    if repeated:
+        return fail(repeated)
+    # The host can mark completion intent even when the answer uses a paraphrase.
+    if os.environ.get("TODO_COMPLETION_INTENT") == "1" or claims_completion(data):
+        return check_completion()
+    return 0
 
 
 if __name__ == "__main__":

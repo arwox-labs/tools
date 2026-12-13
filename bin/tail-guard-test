@@ -4,15 +4,7 @@ set -u
 guard="$(dirname "${BASH_SOURCE[0]}")/tail-guard"
 passed=0
 failed=0
-todo_dir=/tmp/opencode/todo
-session_id="tail-guard-test-$$"
-mkdir -p "$todo_dir"
-passport=$(mktemp) || exit 1
-trap 'rm -f -- "$todo_dir/$session_id.json" "$passport"' EXIT
-closed_tails=$(mktemp) || exit 1
-trap 'rm -f -- "$todo_dir/$session_id.json" "$passport" "$closed_tails"' EXIT
-printf 'PASSPORT: PASS\n' > "$passport"
-printf '%s\n' '[{"id":"tail-1","text":"test tail","status":"closed","evidence":"verified"}]' > "$closed_tails" || exit 1
+unset TODO_COMPLETION_INTENT
 
 check() {
   local name=$1 expected_rc=$2 expected_text=$3 rc output
@@ -31,51 +23,6 @@ check() {
   fi
 }
 
-check "open todo blocks acceptance" 1 "ANSWER-GATE: todo open task a" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"in_progress"}]' \
-  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
-
-check "completed todo allows acceptance" 0 "" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
-  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
-
-check "ordinary answer is not blocked" 0 "" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
-  bash -c 'printf "Обычный ответ\\n" | "$1" -' _ "$guard"
-
-check "acceptance without session is blocked" 1 "ANSWER-GATE: no session" \
-  env -u OPENCODE_SESSION_ID -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 \
-  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
-
-printf '[{"content":"file task","status":"in_progress"}]\n' > "$todo_dir/$session_id.json"
-check "state file open todo blocks acceptance" 1 "ANSWER-GATE: todo open file task" \
-  env -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 OPENCODE_SESSION_ID="$session_id" \
-  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
-
-check "status message with open todo passes" 0 "" \
-  env -u TODO_GATE_TODOS_JSON TAIL_STRICT=1 OPENCODE_SESSION_ID="$session_id" \
-  bash -o pipefail -c '
-    bytes=$(printf "**Дальше**\n\n1. шаг\n" | "$1" - 2>&1 | wc -c) &&
-      [[ $bytes -eq 0 ]]
-  ' _ "$guard"
-
-printf '[{"content":"file task","status":"completed"}]\n' > "$todo_dir/$session_id.json"
-check "completed state file allows acceptance" 0 "" \
-  env -u TODO_GATE_TODOS_JSON TAIL_PERMISSIVE=1 OPENCODE_SESSION_ID="$session_id" \
-  bash -c 'printf "Проверка: x\\n" | "$1" -' _ "$guard"
-
-check "Готово with open todo blocks acceptance" 1 "ANSWER-GATE: todo open task a" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
-  bash -c 'printf "Готово: 3 дефекта исправлены\\n" | "$1" -' _ "$guard"
-
-check "Готово with completed todo allows acceptance" 0 "" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"completed"}]' \
-  bash -c 'printf "Готово: 3 дефекта исправлены\\n" | "$1" -' _ "$guard"
-
-check "Контрольная точка does not claim acceptance" 0 "" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[{"content":"task a","status":"pending"}]' \
-  bash -c 'printf "Контрольная точка: обновите приложение\\n" | "$1" -' _ "$guard"
-
 check "runner metadata is rejected" 1 "ANSWER-GUARD: technical line" \
   env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "RUNNER role=builder … rc=0\\n" | "$1" -' _ "$guard"
@@ -84,25 +31,13 @@ check "atom sha is rejected" 1 "ANSWER-GUARD: technical line" \
   env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "atom_sha=abc\\n" | "$1" -' _ "$guard"
 
-check "verification path is allowed" 0 "" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
-  bash -c 'printf "Обычный ответ.\\nПроверка: /path\\n" | "$1" -' _ "$guard"
-
 check "valid Дальше" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
   bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
 
-check "valid Финализация" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
-  bash -c 'printf "**Финализация**\n\n- итог\n" | "$1" -' _ "$guard"
-
 check "Дальше without numbered line" 1 "TAIL-BLOCK:" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
   bash -c 'printf "**Дальше**\n\nтекст\n" | "$1" -' _ "$guard"
-
-check "Финализация with only prose" 1 "TAIL-BLOCK:" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
-  bash -c 'printf "**Финализация**\n\nтекст\n" | "$1" -' _ "$guard"
 
 check "default blocks text without terminal block" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
@@ -116,41 +51,11 @@ check "default accepts Дальше with numbered line" 0 "" \
   env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
   bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
 
-check "replaced list with only completed items passes" 0 "WORK: COMPLETE" \
-  env -u OPENCODE_SESSION_ID TAILS_FILE="$closed_tails" \
-  TODO_GATE_TODOS_JSON='[[{"content":"old task","status":"pending"}],[{"content":"new task","status":"completed"}]]' \
-  "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
+for entry in tail-guard tail-complete; do
+  if ! "$(dirname "${BASH_SOURCE[0]}")/answer-guard-test" --claims "$entry"; then
+    failed=$((failed + 1))
+  fi
+done
 
-max_lines=2 check "dropped item is reported without failing closure" 0 \
-  $'WORK: DROPPED: 1 items from earlier lists\nWORK: COMPLETE' \
-  env -u OPENCODE_SESSION_ID TAILS_FILE="$closed_tails" \
-  TODO_GATE_TODOS_JSON='[[{"content":"shared task","status":"completed"},{"content":"old task","status":"in_progress"}],[{"content":"shared task","status":"completed"}]]' \
-  "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
-
-snapshots=$(python3 - <<'PY'
-import json
-
-earlier = [{"content": f"old task {i}", "status": "pending"} for i in range(1, 34)]
-current = [{"content": f"open task {i}", "status": "in_progress"} for i in range(1, 5)]
-print(json.dumps([earlier, current]))
-PY
-)
-max_lines=5 check "output stays within 5 lines" 1 \
-  'WORK: OPEN: todo list open: open task 1, open task 2, open task 3, ...' \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON="$snapshots" \
-  "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
-
-check "completion requires zero reported processes" 0 "WORK: COMPLETE" \
-  env -u OPENCODE_SESSION_ID TAILS_FILE="$closed_tails" TODO_GATE_TODOS_JSON='[]' \
-  bash -c '
-    output=$("$@" --processes 2)
-    status=$?
-    if [[ $status -ne 1 || $output != "WORK: PROCESSES 2" ]]; then
-      printf "Unexpected result for 2 processes (status=%s): %s\n" "$status" "$output"
-      exit 1
-    fi
-    exec "$@" --processes 0
-  ' _ "$guard" --complete --session "$session_id" --passport "$passport" </dev/null
-
-printf 'tail-guard-test: %s passed, %s failed\n' "$passed" "$failed"
+printf 'tail-guard-test (terminal): %s passed, %s failed\n' "$passed" "$failed"
 (( failed == 0 ))

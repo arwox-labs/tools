@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import os
 import re
+import subprocess
 import sys
 
 
@@ -27,11 +29,17 @@ except (OSError, UnicodeError) as exc:
     print(f"REPORT-GUARD: input error: {exc}", file=sys.stderr)
     sys.exit(2)
 
-answer_guard = __import__("os").path.join(__import__("os").path.dirname(__file__), "answer-guard")
+answer_guard = os.path.join(os.path.dirname(__file__), "answer-guard")
 try:
-    import subprocess
-
-    result = subprocess.run([answer_guard], input=text.encode("utf-8"), stdout=subprocess.PIPE, stderr=None)
+    os.fstat(3)
+except OSError:
+    descriptors = ()
+else:
+    descriptors = (3,)
+try:
+    result = subprocess.run(
+        [answer_guard], input=text.encode("utf-8"), stdout=subprocess.PIPE, pass_fds=descriptors,
+    )
 except (OSError, UnicodeError) as exc:
     print(f"REPORT-GUARD: answer-guard error: {exc}", file=sys.stderr)
     sys.exit(2)
