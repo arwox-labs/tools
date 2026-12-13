@@ -158,6 +158,20 @@ denied_top() { # dir -> 0 если сам каталог напрямую вхо
   return 1
 }
 
+restic_env() { # задать RESTIC_REPOSITORY/RESTIC_PASSWORD_FILE из DR_RESTIC_REPO или env-файлов
+  RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
+  if [ -n "${DR_RESTIC_REPO:-}" ]; then
+    export RESTIC_REPOSITORY="$DR_RESTIC_REPO" RESTIC_PASSWORD_FILE="$DR_RESTIC_PASSWORD_FILE"
+  else
+    set -a
+    # shellcheck disable=SC1090
+    source "/root/workspaces/secrets/yandex-s3.env"
+    # shellcheck disable=SC1090
+    source "/root/workspaces/secrets/restic.env"
+    set +a
+  fi
+}
+
 CODEX_CLEAN_ONLY=0
 _args=()
 for _a in "$@"; do
@@ -174,15 +188,23 @@ case "${1:-}" in
   --report)         MODE=report ;;
   --check-declared) MODE=check ;;
   --restore-drill)  MODE=drill ;;
+  --unlock)
+    restic_env
+    "$RESTIC" unlock --retry-lock 2m
+    unlock_rc=$?
+    printf 'UNLOCK rc=%s\n' "$unlock_rc"
+    exit "$unlock_rc"
+    ;;
   --help)
     cat <<'EOF'
-Usage: disk-rotate.sh [--codex-clean] [--dry-run|--report|--check-declared|--restore-drill|--help]
+Usage: disk-rotate.sh [--codex-clean] [--dry-run|--report|--check-declared|--restore-drill|--unlock|--help]
   (нет аргументов)  обычный прогон из cron: уборка по классам + алерт при необходимости
   --dry-run         ничего не удаляет; печатает перечень кандидатов и прогноз
   --codex-clean     только класс codex-clean (с --dry-run: вердикты без удаления)
   --report          только измерение и строка в ledger; без уборки и алерта
   --check-declared  сверяет пути скриптов из crontab и ecosystem.config.js
   --restore-drill   репетиция восстановления: сверяет последний снимок predelete с живыми файлами
+  --unlock          снимает устаревшие блокировки restic
   --help            этот перечень
 EOF
     exit 0
@@ -193,7 +215,7 @@ EOF
     ;;
 esac
 
-# Взаимное исключение прогонов: неблокирующий flock во всех режимах, кроме help.
+# Взаимное исключение прогонов: неблокирующий flock во всех режимах, кроме help и unlock.
 exec 9>"$DR_LOCK_FILE" || exit $RC_USAGE
 if ! flock -n 9; then
   echo "LOCKED другой прогон идёт" >>"$DR_LOG"
@@ -621,20 +643,6 @@ if [ "$MODE" = run ] && [ "$DR_TEST_ONLY" != 1 ] && [ "$CODEX_CLEAN_ONLY" != 1 ]
     clear_alert declared
   fi
 fi
-
-restic_env() { # задать RESTIC_REPOSITORY/RESTIC_PASSWORD_FILE из DR_RESTIC_REPO или env-файлов
-  RESTIC=${RESTIC:-/root/workspaces/tools/bin/restic}
-  if [ -n "${DR_RESTIC_REPO:-}" ]; then
-    export RESTIC_REPOSITORY="$DR_RESTIC_REPO" RESTIC_PASSWORD_FILE="$DR_RESTIC_PASSWORD_FILE"
-  else
-    set -a
-    # shellcheck disable=SC1090
-    source "/root/workspaces/secrets/yandex-s3.env"
-    # shellcheck disable=SC1090
-    source "/root/workspaces/secrets/restic.env"
-    set +a
-  fi
-}
 
 gate_open() { # -> 0 если предусловие гейта выполнено; иначе печатает причину в GATE_REASON и 1
   GATE_REASON=

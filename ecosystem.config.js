@@ -173,7 +173,7 @@ module.exports = {
       name: 'bmc-api',
       time: true,
       merge_logs: true,
-      script: 'npm',
+      script: '/root/.nvm/versions/node/v24.22.1/bin/npm',
       args: [
         'run',
         'api'
@@ -196,7 +196,7 @@ module.exports = {
       name: 'bmc-ui',
       time: true,
       merge_logs: true,
-      script: 'npm',
+      script: '/root/.nvm/versions/node/v24.22.1/bin/npm',
       args: [
         'run',
         'dev'
@@ -302,6 +302,7 @@ module.exports = {
       cron_restart: '*/30 * * * *',
       preflight_env_file: '/root/workspaces/secrets/services/pm2-notify.env',
       preflight_env_keys: ['TG_BOT_TOKEN', 'TG_CHAT_ID'],
+      env: { ...formsGwGuardEnv },
       error_file: '/root/.pm2/logs/npm-dest-guard-error.log',
       out_file: '/root/.pm2/logs/npm-dest-guard-out.log'
     },
@@ -375,6 +376,7 @@ module.exports = {
       cron_restart: '7 * * * *',
       preflight_env_file: '/root/workspaces/secrets/services/pm2-notify.env',
       preflight_env_keys: ['TG_BOT_TOKEN', 'TG_CHAT_ID'],
+      env: { ...formsGwGuardEnv },
       error_file: '/root/.pm2/logs/forms-reserve-probe-error.log',
       out_file: '/root/.pm2/logs/forms-reserve-probe-out.log'
     },
@@ -395,6 +397,7 @@ module.exports = {
       cron_restart: '40 5 * * *',
       preflight_env_file: '/root/workspaces/secrets/services/pm2-notify.env',
       preflight_env_keys: ['TG_BOT_TOKEN', 'TG_CHAT_ID'],
+      env: { ...formsGwGuardEnv },
       error_file: '/root/.pm2/logs/forms-cert-sync-error.log',
       out_file: '/root/.pm2/logs/forms-cert-sync-out.log'
     },
