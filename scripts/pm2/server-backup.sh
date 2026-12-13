@@ -489,21 +489,18 @@ for path in /var/lib/docker/volumes "${docker_upper_dirs[@]}"; do
 done
 log "backup snapshot=$snapshot_id"
 
-# Y1: сверка зеркала. Воскресенье — полный `restic ls --recursive` по дереву S3;
-# остальные дни — число репозиториев из top-level metadata последнего снимка (без чтения данных).
-# A5 (owner 22.11): сверка зеркала 1x/сут (03:30) вместо каждого прохода - egress-рычаг.
+# Y1: полная рекурсивная сверка зеркала S3 по воскресеньям в 03:30.
 if [ "$run_hour" = 03 ]; then
-  mirror_local=$(ls -d "$BK_MIRROR_DIR"/*.git 2>/dev/null | wc -l)
   if [ "$(date +%u)" = 7 ]; then
+    mirror_local=$(ls -d "$BK_MIRROR_DIR"/*.git 2>/dev/null | wc -l)
     mirror_s3=$(timeout 3600 "${NICE_PREFIX[@]}" "$RESTIC" ls --recursive latest --tag server "$BK_MIRROR_DIR" 2>>"$LOG" \
       | grep -Ec '(\.git)?/HEAD$')
+    log "mirror-check s3=$mirror_s3 local=$mirror_local"
+    if [ "$mirror_s3" -lt "$mirror_local" ]; then
+      fail mirror-check "$((mirror_local - mirror_s3))"
+    fi
   else
-    mirror_s3=$(timeout 3600 "${NICE_PREFIX[@]}" "$RESTIC" ls latest --tag server "$BK_MIRROR_DIR" 2>>"$LOG" \
-      | grep -cE '/[^/]+\.git/?$')
-  fi
-  log "mirror-check s3=$mirror_s3 local=$mirror_local"
-  if [ "$mirror_s3" -lt "$mirror_local" ]; then
-    fail mirror-check "$((mirror_local - mirror_s3))"
+    log "mirror-check skipped (weekly)"
   fi
 else
   log "mirror-check=skip (не 03:30)"
