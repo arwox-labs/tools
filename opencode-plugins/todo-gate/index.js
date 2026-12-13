@@ -1,6 +1,30 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs"
+import { basename, dirname, isAbsolute, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { claimsDone, inspectTodos, isTodoWrite, nonblank } from "./detect.js"
+
+function writeLoadJournal() {
+  const { TODO_GATE_RUN_ID: runId, TODO_GATE_HOST_VERSION: hostVersion, XDG_STATE_HOME: state } = process.env
+  if (!/^run\.[a-zA-Z0-9]{8}$/.test(runId ?? "") || !state || !isAbsolute(state) ||
+      basename(state) !== "state" || basename(dirname(state)) !== runId) return
+
+  const directory = join(state, "todo-gate")
+  const record = {
+    run_id: runId,
+    host_pid: process.pid,
+    host_version: hostVersion || "unknown",
+    plugin_sha: createHash("sha256").update(fs.readFileSync(new URL(import.meta.url))).digest("hex"),
+    loaded_at: new Date().toISOString(),
+  }
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(join(directory, "roadmap-journal.json"), `${JSON.stringify(record)}\n`, { flag: "wx", mode: 0o600 })
+}
+
+try { writeLoadJournal() }
+catch (error) {
+  if (error?.code !== "EEXIST") console.warn("TODO-GATE: WARN reason=load_journal_unavailable")
+}
 
 export const LAW = `16. Maintain a nonempty roadmap for the host-bound provider, session and task before starting work. Give each item a stable ID and a checkable acceptance target. Retain every ID and update the roadmap whenever the plan changes. Start a fresh list only at an authenticated new task boundary. Use exactly 4 item states:
     - in_progress: queued, active or reopened work.
@@ -255,10 +279,14 @@ export async function setup(ctx) {
   async function io(epoch, operation, timeoutMs) { return waitFor(operation, () => current(epoch), timeoutMs) }
   async function scopeOf(input, epoch) {
     boundedInput(input)
-    const scope = await io(epoch, signal => host?.scopeOf?.(input, { signal }))
+    const sessionID = input?.sessionID
+    if (!nonblank(sessionID)) throw gateError("scope_mismatch")
+    // Keep tool arguments and results outside the host's scope lookup.
+    const metadata = { sessionID, id: input.id, binding: input.binding }
+    const scope = await io(epoch, signal => host?.scopeOf?.(metadata, { signal }))
     if (!current(epoch)) throw gateError("gate_off")
     if (!scopeKey(scope)) throw gateError("source_unavailable")
-    if (!nonblank(input?.sessionID) || input.sessionID !== scope.session) throw gateError("scope_mismatch")
+    if (sessionID !== scope.session) throw gateError("scope_mismatch")
     return scope
   }
   async function recordOf(scope, epoch) {
@@ -334,7 +362,7 @@ export async function setup(ctx) {
     return isTodoWrite(tool) && !input?.error && !output?.error && output?.status === "completed" &&
       isDeepStrictEqual(output.todos, todos)
   }
-  // Registration is independent of the switch. No data/source I/O at startup.
+  // Hook registration is independent of the switch. The host owns the journal.
   const register = (target, name, handler) => waitFor(() => target.hook(name, handler), () => !stopped)
   const releaseHost = typeof host?.installCompletionGate === "function"
   if (releaseHost) {
@@ -476,6 +504,7 @@ export async function setup(ctx) {
       } catch (error) { issue(scope, reason(error)) }
     })
   }
+  if (!host) warn("host_binding_unavailable", report)
   let controller = new AbortController()
   void (async () => {
     let iterator, subscriptionOff, idleWarned = false
@@ -538,6 +567,4 @@ export async function setup(ctx) {
   return () => { stopped = true; controller.abort(); return killSwitch() }
 }
 
-let Plugin
-try { ({ Plugin } = await waitFor(() => import("@opencode/plugin"), () => true)) } catch {}
-export default (Plugin ? Plugin.define({ id: "todo-gate", setup }) : { id: "todo-gate", setup })
+export default { id: "todo-gate", setup }

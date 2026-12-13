@@ -29,7 +29,7 @@ def warn(reason):
 
 def timeout_exit(_signum, _frame):
     # SystemExit deliberately bypasses source-error handlers (including OSError).
-    sys.exit(error("timeout") if "--claim" in sys.argv[1:] else warn("timeout"))
+    sys.exit(error("timeout") if any(flag in sys.argv[1:] for flag in ("--claim", "--append")) else warn("timeout"))
 
 
 signal.signal(signal.SIGALRM, timeout_exit)
@@ -65,9 +65,9 @@ def switch_on():
 try:
     disabled = switch_on()
 except OSError:
-    sys.exit(error("source_unavailable") if "--claim" in sys.argv[1:] else warn("source_unavailable"))
+    sys.exit(error("source_unavailable") if any(flag in sys.argv[1:] for flag in ("--claim", "--append")) else warn("source_unavailable"))
 if disabled:
-    sys.exit(error("gate_off") if "--claim" in sys.argv[1:] else 0)
+    sys.exit(error("gate_off") if any(flag in sys.argv[1:] for flag in ("--claim", "--append")) else 0)
 
 
 class ClaimSourceError(ValueError):
@@ -248,6 +248,139 @@ def claim():
         return validate_claim(scope, record)
     except (ValueError, TypeError, RecursionError):
         return error("source_unavailable")
+
+
+
+# Candidate mutation boundary. fd 3 is the committed host projection, stdin is
+# the proposal. This validates a diff; it does not persist or authenticate a
+# journal and cannot authorize publication. The host must CAS under its lock.
+APPEND_CODES = (
+    "stale_revision", "duplicate_id", "dropped_item", "reordered_item",
+    "immutable_field", "bulk_rewrite", "invalid_transition", "cap_reached",
+)
+MUTABLE_FIELDS = {"status", "evidence", "reason"}
+
+
+def structurally_equal(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(structurally_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(structurally_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def occupied(rows, unresolved=()):
+    return sum(row["status"] in {"in_progress", "failed"} or row["id"] in unresolved
+               for row in rows)
+
+
+def append_verdict(old, new, head, base, successor, verified=(), reserved=(), unresolved=()):
+    # Inputs here are typed host projections; append_cli checks external shape.
+    if base != head or successor != head + 1:
+        return "stale_revision"
+    before, after = ([row["id"] for row in rows] for rows in (old, new))
+    if len(set(after)) != len(after) or (set(after) - set(before)).intersection(reserved):
+        return "duplicate_id"
+    if not set(before) <= set(after):
+        return "dropped_item"
+    if before != after[:len(before)]:
+        return "reordered_item"
+    def fixed(row):
+        return {key: value for key, value in row.items() if key not in MUTABLE_FIELDS}
+    changes = [(a, b) for a, b in zip(old, new) if not structurally_equal(a, b)]
+    if any(not structurally_equal(fixed(a), fixed(b)) for a, b in changes):
+        return "immutable_field"
+    added = len(new) - len(old)
+    if (added, len(changes)) == (1, 0):
+        row = new[-1]
+        valid = row["status"] == "in_progress" and not ({"evidence", "reason"} & row.keys())
+    elif ((added, len(changes)) == (0, 1)
+          and changes[0][0]["status"] != changes[0][1]["status"]):
+        a, b = changes[0]
+        start, end = a["status"], b["status"]
+        if end == "in_progress":
+            valid = start in {"completed", "failed"} and not ({"evidence", "reason"} & b.keys())
+        else:
+            field = "reason" if end == "cancelled" else "evidence"
+            valid = (start == "in_progress" and end in {"completed", "failed", "cancelled"}
+                     and {"evidence", "reason"} & b.keys() == {field}
+                     and nonblank(b.get(field))
+                     and (b["id"], b["target"], end, b[field], successor) in verified)
+    else:
+        return "bulk_rewrite"
+    if not valid:
+        return "invalid_transition"
+    return "cap_reached" if occupied(new, unresolved) > 50 else "ok"
+
+
+def append_cli():
+    try:
+        parser = ClaimArguments(add_help=False, allow_abbrev=False)
+        parser.add_argument("--append", action="store_true")
+        for key in ("provider", "session", "task"):
+            parser.add_argument("--" + key, required=True)
+        args = vars(parser.parse_args())
+        load = lambda raw: json.loads(raw, object_pairs_hook=unique_fields,
+                                      parse_constant=invalid_constant)
+        committed = load(bounded_input(3))
+        proposal = load(bounded_input(sys.stdin.fileno()))
+        if not isinstance(committed, dict) or not isinstance(proposal, dict):
+            raise ValueError("record")
+        for key in ("provider", "session", "task"):
+            if not nonblank(args[key]) or committed.get(key) != args[key]:
+                return error("scope_mismatch")
+        head, base, successor = (committed.get("revision"), proposal.get("expected_revision"),
+                                 proposal.get("revision"))
+        if any(type(n) is not int or n < 0 for n in (head, base, successor)):
+            raise ValueError("revision")
+        old, new = committed.get("items"), proposal.get("items")
+        for rows in (old, new):
+            if not isinstance(rows, list):
+                raise ValueError("rows")
+            for row in rows:
+                if (not isinstance(row, dict)
+                        or not all(nonblank(row.get(k)) for k in ("id", "content", "target"))
+                        or not isinstance(row.get("status"), str)):
+                    raise ValueError("row")
+        if len({row["id"] for row in old}) != len(old):
+            raise ValueError("committed IDs")
+        operation = proposal.get("operation_id")
+        if not nonblank(operation):
+            raise ValueError("operation ID")
+        reserved, unresolved = (committed.get("reserved_ids", []),
+                                committed.get("unresolved_ids", []))
+        if any(not isinstance(ids, list) or not all(map(nonblank, ids))
+               for ids in (reserved, unresolved)):
+            raise ValueError("IDs")
+        # Only the committed host projection supplies lifecycle verification.
+        # Cancellation facts attest the complete same-target replacement chain.
+        facts = committed.get("verified", [])
+        if not isinstance(facts, list):
+            raise ValueError("verification")
+        verified = set()
+        for fact in facts:
+            if (not isinstance(fact, list) or len(fact) != 5
+                    or not all(map(nonblank, fact[:4])) or type(fact[4]) is not int):
+                raise ValueError("verification fact")
+            verified.add(tuple(fact))
+        code = append_verdict(old, new, head, base, successor, verified, reserved, unresolved)
+        accepted = code == "ok"
+        result = dict(accepted=accepted, code=code, revision=successor if accepted else head,
+                      occupied=occupied(new if accepted else old, unresolved), cap=50,
+                      operation_id=operation)
+        if not accepted:
+            result["message"] = (f"TODO-APPEND: REJECT code={code} revision={head} "
+                                 f"occupied={result['occupied']} cap=50")
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    except (OSError, ValueError, TypeError, RecursionError):
+        return error("source_unavailable")
+
+
+if "--append" in sys.argv[1:]:
+    sys.exit(append_cli())
 
 
 if "--claim" in sys.argv[1:]:

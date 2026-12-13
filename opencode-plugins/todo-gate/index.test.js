@@ -2,6 +2,13 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { gateTool, setup, WAIT_TIMEOUT_MS, MAX_INPUT_BYTES, NEED_LIST, NO_ACTIVE_TODO } from "./index.js"
 
+// D3 provenance audit: candidate JS has 1 installed-root hit, risks_before=0.
+// test-fixture-ok: index.js killSwitch stats the shared gate.off sentinel;
+// it does not load or execute installed implementation. Both suites import
+// candidate-local ./index.js, which imports candidate-local ./detect.js.
+// Recheck: hits=1 risks_after=0; node --test opencode-plugins/todo-gate/*.test.js
+// exited 0 with tests=42 pass=42 fail=0 cancelled=0 skipped=0 todo=0.
+
 const warnings = []
 const report = (message) => warnings.push(message)
 async function denied(run, pattern) {
@@ -145,6 +152,101 @@ async function timeoutFixture(t) {
   }
   return f
 }
+
+test("H1 tool arguments cannot supply a missing host registration", async t => {
+  const f = await timeoutFixture(t)
+  const lookups = []
+  f.ctx.todoGate.scopeOf = metadata => {
+    lookups.push(metadata)
+    return metadata.binding
+  }
+  await f.start()
+  const proposal = { binding: scope, sessionID: scope.session, todos: [active] }
+  const input = { ...f.input, input: proposal, args: proposal }
+  const baseline = structuredClone(f.snapshot)
+  await f.hooks.get("execute.before")(input, { args: proposal })
+  await f.hooks.get("execute.after")(input, { status: "completed", ...proposal })
+  await f.hooks.get("execute.before")({ ...input, sessionID: undefined })
+
+  assert.equal(lookups.length, 2)
+  for (const metadata of lookups) {
+    assert.equal(metadata.sessionID, scope.session)
+    assert.equal(metadata.id, input.id)
+    for (const field of ["input", "args", "todos", "result"]) assert.equal(Object.hasOwn(metadata, field), false)
+  }
+  assert.deepEqual(f.messages, [
+    "TODO-GATE: WARN reason=source_unavailable",
+    "TODO-GATE: WARN reason=source_unavailable",
+    "TODO-GATE: WARN reason=scope_mismatch",
+  ])
+  assert.equal(f.writes, 0)
+  assert.deepEqual(f.snapshot, baseline)
+})
+
+async function registrationFixture(t) {
+  const f = await timeoutFixture(t)
+  const host = f.ctx.todoGate
+  const calls = new Map(), receipts = new Map()
+  let gate
+  host.installCompletionGate = handlers => { gate = handlers }
+  host.readCommitted = host.read
+  host.beginRelease = () => ({ close() {} })
+  host.readReceipt = (bound, revision, id) => receipts.get(JSON.stringify([bound, revision, id]))
+  host.readCall = (bound, id) => structuredClone(calls.get(JSON.stringify([bound, id])))
+  host.write = (bound, request) => {
+    assert.deepEqual(bound, scope)
+    assert.equal(request.expected_revision, f.snapshot.revision)
+    const revision = f.snapshot.revision + 1
+    Object.assign(f.snapshot, { revision, claim_revision: revision, items: structuredClone(request.items),
+      last_call: structuredClone(request) })
+    calls.set(JSON.stringify([bound, request.id]), structuredClone(f.snapshot))
+    return { revision }
+  }
+  f.snapshot.pendingWrites = 0
+  await f.start()
+  gate.startTask(scope, [{ id: active.id, target: f.snapshot.targets[active.id] }])
+  return { ...f, host, gate, receipts,
+    beforeClose: () => f.hooks.get("execute.before")(f.input, { args: { todos: [completed] } }),
+    afterClose: () => f.hooks.get("execute.after")(f.input, { status: "completed", todos: [completed] }),
+  }
+}
+
+test("H1 host fixture starts with a registered open item at the base revision", async t => {
+  const f = await registrationFixture(t)
+  const base = f.host.readCommitted(scope)
+  assert.deepEqual(base.items, [active])
+  assert.equal(base.revision, base.claim_revision)
+  assert.deepEqual(f.gate.release(scope, "Done"), {
+    status: 1, reason: "open", id: active.id, blockedText: "Done",
+  })
+})
+
+test("H1 host fixture refuses a matching receipt absent from the verifier ledger", async t => {
+  const f = await registrationFixture(t)
+  const base = f.host.readCommitted(scope)
+  assert.deepEqual(base.checks.E1, { ...scope, revision: base.revision + 1,
+    item: active.id, target: "check", check: "suite", result: "exit 0", outcome: "pass" })
+  await f.beforeClose()
+  assert.equal(await f.afterClose(), undefined)
+  assert.match(f.messages.join(), /WARN reason=invalid_evidence/)
+  assert.deepEqual(f.host.readCommitted(scope), base)
+  assert.equal(f.host.readCall(scope, f.input.id), undefined)
+})
+
+test("H1 host fixture commits a verifier-attested native call exactly once", async t => {
+  const f = await registrationFixture(t)
+  const revision = f.snapshot.revision + 1
+  const proof = { ...scope, revision, item: active.id, target: "check",
+    check: "suite", result: "exit 0", outcome: "pass" }
+  f.receipts.set(JSON.stringify([scope, revision, completed.evidence]), proof)
+  await f.beforeClose()
+  const result = await f.afterClose()
+  assert.equal(result.revision, revision)
+  assert.deepEqual(f.host.readCall(scope, f.input.id), result)
+  await f.beforeClose()
+  assert.deepEqual(await f.afterClose(), result)
+  assert.equal(f.host.readCommitted(scope).revision, revision)
+})
 
 for (const method of ["scopeOf", "read", "readCall", "write"]) {
   test(`C3 D01 ${method}: deadline aborts I/O, warns and ALLOWs the tool`, async t => {
