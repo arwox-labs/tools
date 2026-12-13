@@ -81,7 +81,8 @@ import time
 
 # Filesystem substitution exists only in this isolated test launcher.
 launcher = r"""
-import errno, fcntl, os, runpy, sys
+import errno, fcntl, os, runpy, sqlite3, sys
+from pathlib import Path
 from unittest.mock import patch
 script, fixture, fault, *args = sys.argv[1:]
 sys.argv = [script, *args]
@@ -89,6 +90,7 @@ canonical = '/root/workspaces/tools/state/gate.off'
 directory = os.path.dirname(canonical)
 real_open, real_lstat, real_remove = os.open, os.lstat, os.remove
 real_flock = fcntl.flock
+real_connect = sqlite3.connect
 locked = False
 attempts = 0
 vanished = False
@@ -133,7 +135,12 @@ def removing(path, *args, **kw):
 def delayed_claim(*args, **kwargs):
     import time
     time.sleep(60)
-with patch('os.open', opening), patch('os.lstat', stating), patch('os.remove', removing), patch('fcntl.flock', locking):
+def connect(path, *args, **kwargs):
+    if '/root/.local/share/opencode/opencode.db' in path:
+        assert path == 'file:/root/.local/share/opencode/opencode.db?mode=ro' and kwargs.get('uri')
+        path = (Path(fixture) / 'legacy.db').as_uri() + '?mode=ro'
+    return real_connect(path, *args, **kwargs)
+with patch('os.open', opening), patch('os.lstat', stating), patch('os.remove', removing), patch('fcntl.flock', locking), patch('sqlite3.connect', connect):
     if fault == 'claim-child-deadline':
         # Stall parsing inside the CLI child, after it installs its own deadline.
         with patch('json.loads', delayed_claim):
@@ -193,7 +200,10 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
         if code == 2:
             check(label + ' error', err, f'TODO-GATE: ERROR reason={reason}\n')
         elif code == 1:
-            check(label + ' denied ID', f'TODO-GATE: DENY id={item_id} ' in err and f'reason={reason} ' in err, True)
+            if reason == 'no_roadmap':
+                check(label + ' deny', err, 'TODO-GATE: DENY reason=no_roadmap\n')
+            else:
+                check(label + ' denied ID', f'TODO-GATE: DENY id={item_id} ' in err and f'reason={reason} ' in err, True)
         else:
             check(label + ' stderr', err, '')
 
@@ -442,7 +452,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     claim('F6 open replacement', replacement, 1, 'replacement_open', item_id='T0')
     replacement['items'][0]['replacement_id'] = 'T0'
     claim('F6 cyclic replacement', replacement, 1, 'invalid_replacement', item_id='T0')
-    claim('F6 empty list', dict(base, items=[]), 2, 'empty_list')
+    claim('F6 empty list', dict(base, items=[]), 1, 'no_roadmap')
     for items in ([item, item], [None], [dict(item, id=[])], [dict(item, content='')]):
         claim('F6 ambiguous items', dict(base, items=items), 2, 'source_unavailable')
 
@@ -471,6 +481,59 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                          ('S', 'tool', json.dumps(dict(name=name, state=dict(input=dict(todos=[item]))))))
         check('D13 unproven SQLite ' + name, run(), (0, '', 'TODO-GATE: WARN reason=unproven_source\n'))
 
+    def seed_roadmap(session, revision, items, *, ordinal=1, name='todowrite'):
+        part = dict(name=name, state=dict(input=dict(todos=items)))
+        with sqlite3.connect(db_path) as conn:
+            conn.execute('INSERT INTO session_part VALUES (?, ?, ?, ?, ?)',
+                         (session, 'tool', revision, ordinal, json.dumps(part)))
+
+    def writes(label, proposal, expected=(0, '', ''), session='writes', extra=None):
+        check(label, run(['--check-writes', '--session', session],
+                         stdin=json.dumps(proposal).encode(), extra=extra), expected)
+
+    dropped = (1, '', 'TODO-GATE: DENY reason=dropped_item\n')
+    read_only = ['--provider', 'opencode', '--session', 'db-claim']
+    done = dict(content='Closed item without an ID', status='completed')
+    failed_item = dict(id='failed', content='Failed item', status='failed')
+    cancelled = dict(id='cancelled', content='Old task', status='cancelled',
+                     reason='Superseded', replacement_id='failed')
+    seed_roadmap('db-claim', 17, [dict(item, status='pending')], ordinal=0)
+    seed_roadmap('db-claim', 17, [done, failed_item, cancelled], name='todo-write')
+    seed_roadmap('db-claim', 18, [dict(item, status='pending')], name='other-tool')
+    seed_roadmap('other-session', 19, [dict(item, status='pending')])
+    for record in (None, b''):
+        claim('DB claim fallback ' + repr(record), record, 0, args=read_only)
+    claim('DB claim has no roadmap', None, 1, 'no_roadmap', args=['--session', 'missing'])
+    seed_roadmap('db-claim', 19, [])
+    claim('DB claim empty roadmap', None, 1, 'no_roadmap', args=read_only)
+    for revision, field, reason in ((20, 'reason', 'missing_reason'),
+                                    (21, 'replacement_id', 'invalid_replacement')):
+        seed_roadmap('db-claim', revision, [dict(cancelled, **{field: ''})])
+        claim('DB claim invalid cancellation ' + field, None, 1, reason,
+              item_id='cancelled', args=read_only)
+    seed_roadmap('db-claim', 22, [dict(item, status='pending')])
+    claim('DB claim names newest open item', None, 1, 'pending', args=read_only)
+    claim('DB claim malformed descriptor fails without fallback', b'{', 2, 'source_unavailable',
+          args=[*read_only, '--task', 'A'])
+
+    by_id = dict(id='stable', content='Original description', status='in_progress')
+    by_text = dict(content='Short task', status='pending')
+    by_containment = dict(content='123456789012', status='pending')
+    seed_roadmap('writes', 1, [dict(item, status='pending')])
+    seed_roadmap('writes', 2, [by_id, by_text, by_containment, done, failed_item, cancelled])
+    proposal = [dict(by_id, content='Renamed', status='completed'), dict(content='  SHORT\t task  '),
+                dict(content='Extended 123456789012 description')]
+    writes('writes retains by ID, normalised equality and containment', proposal)
+    writes('writes denies a dropped open item', proposal[:-1], dropped)
+    writes('writes denies containment shorter than 12', [*proposal[:-1], dict(content='12345678901')], dropped)
+    writes('writes passes without a roadmap', [], (0, 'TODO-GATE: PASS reason=no_roadmap\n', ''),
+           session='missing')
+    writes('writes rejects a non-array proposal', {}, (2, '', 'TODO-GATE: ERROR reason=source_unavailable\n'))
+    seed_roadmap('duplicate-text', 1, [by_text, by_text])
+    writes('writes cannot retain two open items with one row', [by_text], dropped, session='duplicate-text')
+    seed_roadmap('shortened-text', 1, [proposal[-1] | {'status': 'pending'}])
+    writes('writes allows shortening to 12 characters', [by_containment], session='shortened-text')
+
     # C1 regression fixtures: each requested defect has an explicit witness.
     for key in ('reason', 'replacement_id'):
         bad = copy.deepcopy(base)
@@ -492,7 +555,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     for override in (str(foreign), 'relative-gate.off'):
         extra = {'TODO_GATE_SENTINEL': override}
         ks('D03 canonical on', ['on'], extra=extra)
-        claim('D03 canonical gate read', None, 2, 'gate_off', extra=extra)
+        check('D03 canonical gate read', run(extra=extra), (0, '', ''))
         ks('D03 canonical off', ['off'], extra=extra)
         check('D03 foreign preserved', foreign.read_text(), 'preserve')
     ks('D06 EEXIST ENOENT retry', ['on'], fault='race-on')
@@ -505,7 +568,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     ks('D05 EACCES error', ['status'], expected=2, fault='access')
     sentinel.symlink_to(Path(tmp) / 'missing')
     ks('D05 dangling symlink rejected', ['status'], expected=2)
-    claim('D05 dangling gate error', None, 2, 'source_unavailable')
+    claim('D05 claim ignores dangling sentinel', dict(base, items=[opened]), 1, 'open')
     # Use the fixture's temporary directory cleanup for this rejected object.
     sentinel.rename(Path(tmp) / 'dangling')
     for source in (gate, switch):
@@ -522,22 +585,26 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
         if not use_sentinel:
             ks('F7 off with env', ['off'], extra={'TODO_GATE_OFF': '1'})
         extra = {'TODO_GATE_OFF': '1' if use_env else '0', 'TODO_GATE_TODOS_JSON': '1'}
-        claim('F7 disabled', None, 2, 'gate_off', extra=extra, closed_stdin=True)
+        claim('F7 claim ignores kill switch', None, 1, 'pending', args=read_only, extra=extra,
+              closed_stdin=True)
+        writes('F7 writes ignores kill switch', [], dropped, extra=extra)
+        check('F7 append keeps kill switch', run(['--append', *binding], extra=extra),
+              (2, '', 'TODO-GATE: ERROR reason=gate_off\n'))
         check('F7 ordinary bypass', run(extra=extra, closed_stdin=True), (0, '', ''))
         ks('F7 effective status', ['status'], extra=extra,
            output=f'KILL-SWITCH effective=on sentinel={'unknown' if use_env else int(use_sentinel)} env={int(use_env)}')
     ks('F7 off', ['off'])
     ks('F7 idempotent off', ['off'])
-    claim('F7 reenabled needs source', None, 2, 'source_unavailable')
+    claim('F7 reenabled reads source', None, 1, 'pending', args=read_only)
     for args in ([], ['bad'], ['on', 'extra']):
         ks('F7 usage', args, 2)
     sentinel.mkdir()
     for command in ('on', 'off', 'status'):
         ks('F7 unexpected object ' + command, [command], 2)
     check('F7 uncertain ordinary', run()[0:2], (0, ''))
-    claim('F7 uncertain claim', None, 2, 'source_unavailable')
+    claim('F7 claim ignores invalid sentinel', None, 1, 'pending', args=read_only)
     check('F7 env short circuit', run(extra={'TODO_GATE_OFF': '1'}), (0, '', ''))
-    claim('F7 env short circuit claim', None, 2, 'gate_off', extra={'TODO_GATE_OFF': '1'})
+    claim('F7 claim ignores env switch', None, 1, 'pending', args=read_only, extra={'TODO_GATE_OFF': '1'})
     result = subprocess.run(['bash', str(root / 'bin/todo-gate-test'), '--authority'], capture_output=True, text=True, timeout=5)
     check('authority refuses offline proof', result.returncode == 2 and not result.stdout
           and 'authority unavailable:' in result.stderr, True)
