@@ -19,8 +19,8 @@ CLAIM_START = re.compile(
     re.IGNORECASE,
 )
 CLAIM_PHRASE = re.compile(
-    r"\b(?:проверка\s*:|(?:passport\s*:\s*pass|"
-    r"задача\s+(?:закрыта|выполнена)|открытых пунктов нет|хвостов нет|"
+    r"\b(?:(?:passport\s*:\s*pass|"
+    r"(?:задача|работа)\s+(?:закрыта|выполнена|завершена)|открытых пунктов нет|хвостов нет|"
     r"финализация|вс[её]\s+(?:сделано|готово))\b)",
     re.IGNORECASE,
 )
@@ -148,11 +148,34 @@ def detect(text):
 
 
 def claims_completion(text):
-    for line in text.splitlines():
+    # Examples and quotations are not assertions by the speaker. Match prose
+    # outside those spans so a separate real claim still reaches the gate.
+    in_fence = None
+    for raw in text.splitlines():
+        fence = FENCE.match(raw)
+        if in_fence:
+            if (fence and fence.group(1)[0] == in_fence[0]
+                    and len(fence.group(1)) >= len(in_fence)
+                    and not fence.group(2).strip(" \t")):
+                in_fence = None
+            continue
+        if fence and (fence.group(1)[0] == "~" or "`" not in fence.group(2)):
+            in_fence = fence.group(1)
+            continue
+        if raw.lstrip().startswith(">"):
+            continue
+        line, _ = strip_inline(raw)
+        line = re.sub(r'«[^»]*»|“[^”]*”|"[^"\n]*"|(?<!\w)\'[^\'\n]*\'(?!\w)', "", line)
         line = PREFIX.sub("", line.strip()).replace("**", "")
         for clause in CLAUSE.split(line):
             clause = clause.strip()
             if re.match(r"контрольная точка\s*[:：]", clause, re.IGNORECASE):
+                continue
+            # A count of completed work is progress, including a partial count.
+            progress = re.fullmatch(
+                r"(?:completed|done|сделано|выполнено|готово)\s+(\d+)\s*(?:/|из|of)\s*(\d+)"
+                r"(?:\s+(?:items|tasks|пунктов|пункта|задач))?", clause, re.IGNORECASE)
+            if progress and int(progress[1]) < int(progress[2]):
                 continue
             start = CLAIM_START.match(clause)
             if start and not re.match(r"(?:не|not|no)\b", clause, re.IGNORECASE):
@@ -183,9 +206,11 @@ def check_completion():
     except (OSError, ValueError) as exc:
         print(f"ANSWER-GUARD: tail-guard error: {exc}", file=sys.stderr)
         return 2
+    # tail-guard invokes the claim gate exactly once and owns its verdict.
+    # Preserve that verdict, including diagnostics on a successful check.
+    sys.stderr.buffer.write(result.stderr)
     if result.returncode:
-        sys.stderr.buffer.write(result.stderr)
-        return result.returncode if result.returncode in (1, 2) else 2
+        return result.returncode
     if result.stdout != b"WORK: COMPLETE\n":
         print("ANSWER-GUARD: completion verdict unavailable", file=sys.stderr)
         return 2

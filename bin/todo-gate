@@ -3,8 +3,71 @@ import argparse
 import json
 import os
 import re
+import signal
 import sqlite3
+import stat
 import sys
+
+
+# C4 D01: 4 s total deadline covers input reads and claim validation.
+WAIT_SECONDS = 4
+INPUT_LIMIT = 1024 * 1024
+
+
+SENTINEL = "/root/workspaces/tools/state/gate.off"
+
+
+def error(reason):
+    print(f"TODO-GATE: ERROR reason={reason}", file=sys.stderr)
+    return 2
+
+
+def warn(reason):
+    print(f"TODO-GATE: WARN reason={reason}", file=sys.stderr)
+    return 0
+
+
+def timeout_exit(_signum, _frame):
+    # SystemExit deliberately bypasses source-error handlers (including OSError).
+    sys.exit(error("timeout") if "--claim" in sys.argv[1:] else warn("timeout"))
+
+
+signal.signal(signal.SIGALRM, timeout_exit)
+signal.setitimer(signal.ITIMER_REAL, WAIT_SECONDS)
+
+
+def bounded_input(fd):
+    chunks = []
+    size = 0
+    while True:
+        chunk = os.read(fd, min(65536, INPUT_LIMIT + 1 - size))
+        if not chunk:
+            return b"".join(chunks).decode("utf-8")
+        size += len(chunk)
+        if size > INPUT_LIMIT:
+            raise ValueError("input size limit")
+        chunks.append(chunk)
+
+
+def switch_on():
+    if os.environ.get("TODO_GATE_OFF") == "1":
+        return True
+    try:
+        info = os.lstat(SENTINEL)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("unexpected sentinel type")
+    return True
+
+
+# This precedes argument scope parsing, stdin, fd 3, and SQLite.
+try:
+    disabled = switch_on()
+except OSError:
+    sys.exit(error("source_unavailable") if "--claim" in sys.argv[1:] else warn("source_unavailable"))
+if disabled:
+    sys.exit(error("gate_off") if "--claim" in sys.argv[1:] else 0)
 
 
 class ClaimSourceError(ValueError):
@@ -43,8 +106,7 @@ def load_claim():
     if not all(map(nonblank, scope.values())):
         raise ClaimSourceError("missing caller scope")
 
-    with os.fdopen(3, encoding="utf-8") as source:
-        record = json.load(source, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+    record = json.loads(bounded_input(3), object_pairs_hook=unique_fields, parse_constant=invalid_constant)
     if not isinstance(record, dict):
         raise ClaimSourceError("invalid record")
     if not all(nonblank(record.get(key)) for key in scope):
@@ -59,6 +121,8 @@ def load_claim():
     retained = record["retained_ids"]
     if not all(map(nonblank, retained)) or len(retained) != len(set(retained)):
         raise ClaimSourceError("invalid retained IDs")
+    if record["items"] and (record["revision"] == 0 or not retained):
+        raise ClaimSourceError("invalid nonempty record")
     return scope, record
 
 
@@ -78,14 +142,16 @@ def deny(reason, item=None):
 def evidence_error(item, record):
     evidence = item.get("evidence")
     if not nonblank(evidence):
-        return "missing_evidence"
+        return "invalid_evidence"
     item_id = item["id"]
     check = record["checks"].get(evidence)
     target = record["targets"].get(item_id)
     if (not isinstance(check, dict) or not nonblank(target)
             or check.get("item") != item_id or check.get("target") != target
             or not nonblank(check.get("check")) or not nonblank(check.get("result"))
-            or check.get("outcome") != "pass"):
+            or check.get("outcome") != "pass"
+            or type(check.get("revision")) is not int
+            or any(check.get(key) != record[key] for key in ("provider", "session", "task", "revision"))):
         return "invalid_evidence"
     return None
 
@@ -121,33 +187,32 @@ def replacement_error(item, by_id, record, verified_replacements):
 
 def validate_claim(scope, record):
     if any(record[key] != value for key, value in scope.items()):
-        return deny("scope_mismatch")
+        return error("scope_mismatch")
     revision = record["revision"]
     if record["claim_revision"] != revision:
-        return deny("stale_revision")
+        return error("stale_revision")
     items = record["items"]
     if not items:
-        return deny("empty_list")
+        return error("empty_list")
 
+    # Validate the entire shape before choosing a verdict for any open item.
     by_id = {}
     for item in items:
-        if isinstance(item, dict) and nonblank(item.get("id")):
-            by_id.setdefault(item["id"], item)
+        if (not isinstance(item, dict) or not nonblank(item.get("id"))
+                or not nonblank(item.get("content")) or item["id"] in by_id
+                or item.get("status") not in ("completed", "cancelled", "failed", "in_progress", "pending")):
+            return error("source_unavailable")
+        if item["status"] == "completed" and any(key in item for key in ("reason", "replacement_id")):
+            return error("source_unavailable")
+        by_id[item["id"]] = item
+    for item_id in record["retained_ids"]:
+        if item_id not in by_id:
+            return deny("missing_item", {"id": item_id})
+    if set(by_id) != set(record["retained_ids"]):
+        return error("source_unavailable")
 
-    seen = set()
     verified_replacements = set()
     for item in items:
-        if not isinstance(item, dict):
-            return deny("invalid_item")
-        item_id = item.get("id")
-        if not nonblank(item_id):
-            return deny("invalid_id", item)
-        if item_id in seen:
-            return deny("duplicate_id", item)
-        seen.add(item_id)
-        if not nonblank(item.get("content")):
-            return deny("invalid_item", item)
-
         status = item.get("status")
         if status == "completed":
             reason = evidence_error(item, record)
@@ -166,11 +231,11 @@ def validate_claim(scope, record):
         if reason:
             return deny(reason, item)
 
-    for item_id in record["retained_ids"]:
-        if item_id not in seen:
-            return deny("dropped_item", {"id": item_id})
-    print(f"TODO-GATE: PASS revision={revision} open=0")
-    return 0
+    # fd 3 is caller-supplied. Its contents can explain a denial, but even a
+    # well-formed record cannot attest its own issuer or authorize publication.
+    # Only the host's in-process release handler can enqueue a completion.
+    completed = next(item for item in items if item["status"] == "completed")
+    return deny("invalid_evidence", completed)
 
 
 def claim():
@@ -179,56 +244,71 @@ def claim():
     except (OSError, ValueError, RecursionError):
         print("TODO-GATE: ERROR reason=source_unavailable", file=sys.stderr)
         return 2
-    return validate_claim(scope, record)
+    try:
+        return validate_claim(scope, record)
+    except (ValueError, TypeError, RecursionError):
+        return error("source_unavailable")
 
 
 if "--claim" in sys.argv[1:]:
     sys.exit(claim())
 
 
-def emit(message, code=0):
-    print(message)
-    return code
 
-warn_only = "--warn-only" in sys.argv[1:]
-session_id = os.environ.get("OPENCODE_SESSION_ID", "")
-marker_dir = os.environ.get("TODO_GATE_STATE_DIR", "/root/workspaces/tools/state/todo-gate")
-if not session_id:
-    sys.exit(emit("GATE: skip no-session"))
-
-_override = os.environ.get("TODO_GATE_TODOS_JSON")
-if _override is not None:
+def legacy():
+    session = os.environ.get("TODO_SESSION_ID", os.environ.get("OPENCODE_SESSION_ID", ""))
+    if not session:
+        return warn("source_unavailable")
+    override = os.environ.get("TODO_GATE_TODOS_JSON")
     try:
-        todos = json.load(sys.stdin) if _override == "1" else json.loads(_override)
-    except ValueError:
-        sys.exit(emit("GATE: skip unavailable"))
-else:
-    try:
-        db = sqlite3.connect("file:/root/.local/share/opencode/opencode.db?mode=ro", uri=True, timeout=2)
-        rows = db.execute(
-            "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
-            "ORDER BY time_updated DESC, ordinal DESC", (session_id,)
-        )
-        todos = None
-        for (raw,) in rows:
-            part = json.loads(raw)
-            if part.get("name", "").lower() not in ("todowrite", "todo-write"):
-                continue
-            candidate = part.get("state", {}).get("input", {}).get("todos")
-            if isinstance(candidate, list):
-                todos = candidate
-                break
-        db.close()
-    except (OSError, sqlite3.Error, ValueError, TypeError):
-        sys.exit(emit("GATE: skip unavailable"))
+        if override is not None:
+            if override == "1" and sys.stdin is None:
+                return warn("source_unavailable")
+            raw = bounded_input(sys.stdin.fileno()) if override == "1" else override
+            if len(raw.encode("utf-8")) > INPUT_LIMIT:
+                return warn("source_unavailable")
+            todos = json.loads(raw)
+            if not isinstance(todos, dict) or not all(nonblank(todos.get(k)) for k in ("provider", "session", "task")):
+                return warn("unproven_source")
+            if isinstance(todos, dict):
+                if any(todos.get(k) != (session if k == "session" else os.environ.get(v)) for k, v in
+                       (("session", "TODO_SESSION_ID"), ("provider", "TODO_PROVIDER"),
+                        ("task", "TODO_TASK_ID")) if k in todos):
+                    return warn("scope_mismatch")
+                todos = todos.get("items")
+        else:
+            # Candidate test override keeps legacy fixtures away from the live database.
+            database = os.environ.get("TODO_GATE_DB", "/root/.local/share/opencode/opencode.db")
+            from urllib.parse import quote
+            db = sqlite3.connect("file:" + quote(database, safe="/") + "?mode=ro", uri=True, timeout=2)
+            try:
+                rows = db.execute(
+                    "SELECT data FROM session_part WHERE session_id=? AND type='tool' "
+                    "ORDER BY time_updated DESC, ordinal DESC", (session,))
+                todos = None
+                for (raw,) in rows:
+                    part = json.loads(raw)
+                    if not isinstance(part, dict) or not isinstance(part.get("name"), str):
+                        return warn("source_unavailable")
+                    if part["name"].lower() not in ("todowrite", "todo-write"):
+                        continue
+                    state = part.get("state")
+                    if not isinstance(state, dict) or not isinstance(state.get("input"), dict):
+                        return warn("source_unavailable")
+                    todos = state["input"].get("todos")
+                    break
+            finally:
+                db.close()
+        if not isinstance(todos, list) or not todos:
+            return warn("source_unavailable")
+        if any(not isinstance(i, dict) or not nonblank(i.get("content"))
+               or i.get("status") not in ("pending", "in_progress", "completed", "cancelled", "failed")
+               for i in todos):
+            return warn("source_unavailable")
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+        return warn("source_unavailable")
+    # Legacy JSON and SQLite tool inputs do not prove a committed host record.
+    return warn("unproven_source")
 
-if todos is None:
-    sys.exit(emit("GATE: no todo", 0 if warn_only else 1))
-if not isinstance(todos, list) or not todos:
-    sys.exit(emit("GATE: empty todo", 0 if warn_only else 1))
 
-open_count = sum(
-    1 for item in todos
-    if isinstance(item, dict) and item.get("status") in ("pending", "in_progress")
-)
-sys.exit(emit("GATE: pass open={}".format(open_count)))
+sys.exit(legacy())

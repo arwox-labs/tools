@@ -1,257 +1,510 @@
 #!/usr/bin/env bash
+# Candidate CLI and isolated host/plugin fixtures.
 set -u
-TODO_GATE_STATE_DIR=$(mktemp -d) || exit 1
-export TODO_GATE_STATE_DIR
-trap 'rm -rf "$TODO_GATE_STATE_DIR"' EXIT
-gate=/root/workspaces/tools/bin/todo-gate
-passed=0
-total=18
-check() { [ "$1" -eq 0 ] && passed=$((passed + 1)); }
-
-output=$(env -u OPENCODE_SESSION_ID "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: skip no-session'* ]] && echo 0 || echo 1 )"
-
-output=$(OPENCODE_SESSION_ID=todo-gate-no-such-session-$$ "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE: no todo'* ]] && echo 0 || echo 1 )"
-
-output=$(env -u OPENCODE_SESSION_ID "$gate" --warn-only 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE:'* ]] && echo 0 || echo 1 )"
-
-output=$(TODO_GATE_TODOS_JSON='[]' OPENCODE_SESSION_ID=x "$gate" --warn-only 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE:'* ]] && echo 0 || echo 1 )"
-
-output=$(TODO_GATE_TODOS_JSON='[{"content":"Dostavit: commit, push, merge, ship gate","status":"in_progress"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=1'* ]] && echo 0 || echo 1 )"
-
-output=$(TODO_GATE_TODOS_JSON='[{"content":"deliver PR","status":"in_progress"},{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=x "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=3'* ]] && echo 0 || echo 1 )"
-
-session="todo-gate-first-$$"
-marker="$TODO_GATE_STATE_DIR/$session.repeat"
-rm -f "$marker"
-output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=2'* ]] && echo 0 || echo 1 )"
-check "$( [[ "$output" != *'UNBLOCK:'* ]] && echo 0 || echo 1 )"
-check "$( [ ! -f "$marker" ] && echo 0 || echo 1 )"
-output=$(TODO_GATE_TODOS_JSON='[{"content":"write the export module","status":"in_progress"},{"content":"future work","status":"pending"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=2'* ]] && echo 0 || echo 1 )"
-output=$(TODO_GATE_TODOS_JSON='[{"content":"deliver commit","status":"in_progress"}]' OPENCODE_SESSION_ID="$session" "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=1'* ]] && echo 0 || echo 1 )"
-check "$( [ ! -e "$marker" ] && echo 0 || echo 1 )"
-rm -f "$marker"
-check "$( [ ! -e "$marker" ] && echo 0 || echo 1 )"
-
-output=$(TODO_GATE_TODOS_JSON='[{"content":"future work 1","status":"pending"},{"content":"future work 2","status":"pending"}]' OPENCODE_SESSION_ID=todo-gate-pending-$$ "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=2'* ]] && echo 0 || echo 1 )"
-
-output=$(TODO_GATE_TODOS_JSON='[{"content":"x","status":"pending"}]' OPENCODE_SESSION_ID=todo-gate-single-pending-$$ "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 0 ] && [[ "$output" == *'GATE: pass open=1'* ]] && echo 0 || echo 1 )"
-
-output=$(TODO_GATE_TODOS_JSON='[]' OPENCODE_SESSION_ID=todo-gate-empty-$$ "$gate" 2>&1)
-rc=$?
-check "$( [ "$rc" -eq 1 ] && [[ "$output" == *'GATE: empty todo'* ]] && echo 0 || echo 1 )"
-
-check_completed_shell() {
-  node --input-type=module - "$@" <<'NODE'
-import assert from "node:assert/strict"
-import { gateTool, NO_ACTIVE_TODO } from "/root/workspaces/tools/opencode-plugins/todo-gate/index.js"
-
-const [label, expected, ...commands] = process.argv.slice(2)
-const scope = { provider: "opencode", session: "test-session", task: "test-task" }
-const read = () => ({
-  ...scope,
-  revision: 1,
-  claim_revision: 1,
-  retained_ids: ["T1"],
-  items: [{ id: "T1", content: "Finish work", status: "completed", evidence: "E1" }],
-  targets: { T1: "work" },
-  checks: { E1: { item: "T1", target: "work", check: "fixture", result: "exit 0", outcome: "pass" } },
-})
-for (const command of commands) {
-  const run = () => gateTool(scope, "shell", { command }, read)
-  if (expected === "allowed") assert.doesNotThrow(run, label)
-  else assert.throws(run, { message: NO_ACTIVE_TODO }, label)
-}
-NODE
-  check "$?"
-}
-
-check_completed_shell 'completed list allows read-only shell' allowed 'git status' 'wc -l input.txt'
-check_completed_shell 'completed list still blocks a writer' blocked 'sed -i s/old/new/ input.txt'
-
-claim_results=$(python3 - "$gate" <<'PY'
+candidate_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
+if [[ $# -eq 1 && $1 == --authority ]]; then
+  echo 'todo-gate-test --authority: 0 passed, 0 failed; authority UNVERIFIED'
+  echo 'todo-gate-test: authority unavailable: no verified real host binding; offline fd fixtures are not authority evidence' >&2
+  exit 2
+fi
+if [[ $# -ne 0 ]]; then
+  echo 'usage: todo-gate-test [--authority]' >&2
+  exit 2
+fi
+exec python3 - "$candidate_root" <<'PY'
+import copy
 import json
 import os
+from pathlib import Path
+import sqlite3
 import subprocess
 import sys
-from copy import deepcopy
+import tempfile
+import time
 
-gate = sys.argv[1]
-binding = ("--provider", "P", "--session", "S", "--task", "A")
-build = {"id": "T1", "content": "Build export", "status": "completed", "evidence": "E1"}
-verify = {"id": "T2", "content": "Verify export", "status": "in_progress"}
-replacement = {"id": "T3", "content": "Recheck export", "status": "completed", "evidence": "E3"}
-cancelled = {"status": "cancelled", "reason": "Replaced check", "replacement_id": "T3"}
-build_check = {"item": "T1", "target": "build@v3", "check": "build",
-               "result": "exit 0", "outcome": "pass"}
-verify_check = dict(build_check, item="T2", target="verify@v3", check="verify")
-base = {
-    "provider": "P", "session": "S", "task": "A", "revision": 17, "claim_revision": 17,
-    "retained_ids": ["T1", "T2"], "items": [build, verify],
-    "targets": {"T1": "build@v3", "T2": "verify@v3"},
-    "checks": {"E1": build_check},
-}
-passed = failed = 0
-
-
-def fixture(changes=None, **fields):
-    record = deepcopy(base)
-    if changes is not None:
-        record["items"][1].update(changes)
-    record.update(fields)
-    return record
-
-
-def verify_with(check=verify_check):
-    return fixture({"status": "completed", "evidence": "E2"},
-                   checks={"E1": build_check, "E2": check})
-
-
-closed = verify_with()
-superseded = fixture(
-    items=[build, dict(verify, **cancelled), replacement],
-    targets=dict(base["targets"], T3="verify@v3"),
-    checks={"E1": build_check, "E3": dict(verify_check, item="T3")},
-)
-
-
-def check(label, record, expected, args=binding, **env):
-    global passed, failed
-    command = [gate, "--claim", *args]
-    kwargs = {"capture_output": True, "text": True, "env": dict(os.environ, **env)}
-    if record is None:
-        result = subprocess.run(["bash", "-c", 'exec "$@" 3<&-', "_", *command], **kwargs)
+# Filesystem substitution exists only in this isolated test launcher.
+launcher = r"""
+import errno, fcntl, os, runpy, sys
+from unittest.mock import patch
+script, fixture, fault, *args = sys.argv[1:]
+sys.argv = [script, *args]
+canonical = '/root/workspaces/tools/state/gate.off'
+directory = os.path.dirname(canonical)
+real_open, real_lstat, real_remove = os.open, os.lstat, os.remove
+real_flock = fcntl.flock
+locked = False
+attempts = 0
+vanished = False
+def locking(fd, operation):
+    global locked
+    assert os.fstat(fd).st_ino == os.stat(fixture).st_ino, 'lock must cover canonical directory'
+    result = real_flock(fd, operation)
+    locked = operation == fcntl.LOCK_EX
+    return result
+def mapped(path):
+    if path == canonical:
+        return fixture + '/gate.off'
+    if path == directory:
+        return fixture
+    return path
+def opening(path, flags, *args, **kw):
+    global attempts, vanished
+    if path == canonical and flags & os.O_CREAT:
+        assert locked, 'sentinel creation must hold directory lock'
+    if path == canonical and fault in ('race-on', 'race-exhausted'):
+        attempts += 1
+        if attempts == 1 or fault == 'race-exhausted':
+            vanished = True
+            raise FileExistsError(errno.EEXIST, 'fixture race')
+    return real_open(mapped(path), flags, *args, **kw)
+def stating(path, *args, **kw):
+    global vanished
+    if path == canonical:
+        if fault == 'access':
+            raise PermissionError(errno.EACCES, 'fixture access')
+        if vanished:
+            vanished = False
+            raise FileNotFoundError(errno.ENOENT, 'fixture race')
+    return real_lstat(mapped(path), *args, **kw)
+def removing(path, *args, **kw):
+    if path == canonical:
+        assert locked, 'sentinel removal must hold directory lock'
+    result = real_remove(mapped(path), *args, **kw)
+    if path == canonical and fault == 'race-off':
+        raise FileNotFoundError(errno.ENOENT, 'fixture race')
+    return result
+def delayed_claim(*args, **kwargs):
+    import time
+    time.sleep(60)
+with patch('os.open', opening), patch('os.lstat', stating), patch('os.remove', removing), patch('fcntl.flock', locking):
+    if fault == 'claim-child-deadline':
+        # Stall parsing inside the CLI child, after it installs its own deadline.
+        with patch('json.loads', delayed_claim):
+            runpy.run_path(script, run_name='__main__')
     else:
-        payload = record if isinstance(record, bytes) else json.dumps(record).encode()
-        reader, writer = os.pipe()
-        with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb") as sink:
-            sink.write(payload)
-            sink.close()
-            result = subprocess.run(
-                ["bash", "-c", 'fd=$1; shift; exec "$@" 3<&"$fd"', "_", str(reader), *command],
-                pass_fds=(reader,), **kwargs,
-            )
-    actual = (result.returncode, result.stdout, result.stderr)
+        runpy.run_path(script, run_name='__main__')
+"""
+
+root = Path(sys.argv[1])
+gate = str(root / 'bin/todo-gate')
+switch = str(root / 'bin/kill-switch')
+passed = failed = 0
+binding = ['--provider', 'P', '--session', 'S', '--task', 'A']
+scope = dict(provider='P', session='S', task='A', revision=17)
+item = dict(id='T1', content='Deliver candidate', status='completed', evidence='E1')
+receipt = dict(scope, item='T1', target='candidate@v1', check='suite', result='exit 0', outcome='pass')
+base = dict(scope, claim_revision=17, retained_ids=['T1'], items=[item],
+            targets={'T1': 'candidate@v1'}, checks={'E1': receipt})
+
+
+def check(label, actual, expected):
+    global passed, failed
     if actual == expected:
         passed += 1
     else:
         failed += 1
-        print(f"{label}: expected {expected!r}, got {actual!r}", file=sys.stderr)
+        print(f'FAIL {label!r}: expected {expected!r}, got {actual!r}', file=sys.stderr)
 
 
-def deny(label, record, reason, item_id="-", status="-", content=""):
-    diagnostic = f"TODO-GATE: DENY id={item_id} status={status} reason={reason} item={json.dumps(content)}"
-    check(label, record, (1, "", diagnostic + "\n"))
+with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
+    sentinel = Path(tmp) / 'gate.off'
+    db_path = Path(tmp) / 'legacy.db'
+    env = {k: v for k, v in os.environ.items() if not k.startswith('TODO_GATE_')}
+    env.update(TODO_GATE_DB=str(db_path), OPENCODE_SESSION_ID='S')
 
+    def run(args=(), record=None, stdin=b'', extra=None, closed_stdin=False, fault=''):
+        call_env = dict(env, **(extra or {}))
+        # TemporaryFile prevents pipe capacity deadlocks; only child fd 3 is read.
+        with tempfile.TemporaryFile() as source:
+            if record is not None:
+                source.write(record if isinstance(record, bytes) else json.dumps(record).encode())
+                source.seek(0)
+            fd = source.fileno()
+            script = 'fd=$1; shift; exec "$@" 3<&"$fd"' if record is not None else 'shift; exec "$@" 3<&-'
+            if closed_stdin:
+                script += ' 0<&-'
+            result = subprocess.run(['bash', '-c', script, '_', str(fd), sys.executable, '-c', launcher, gate, tmp, fault, *args],
+                                    pass_fds=(fd,), input=stdin, env=call_env,
+                                    capture_output=True, timeout=5)
+        return result.returncode, result.stdout.decode(), result.stderr.decode()
 
-def deny_verify(label, record, reason, status, content=verify["content"]):
-    deny(label, record, reason, "T2", status, content)
+    def claim(label, record, code, reason=None, item_id='T1', args=None, **kw):
+        result = run(['--claim', *(binding if args is None else args)], record, **kw)
+        rc, out, err = result
+        check(label + ' code', rc, code)
+        check(label + ' stdout', out, 'TODO-GATE: PASS revision=17 open=0\n' if code == 0 else '')
+        if code == 2:
+            check(label + ' error', err, f'TODO-GATE: ERROR reason={reason}\n')
+        elif code == 1:
+            check(label + ' denied ID', f'TODO-GATE: DENY id={item_id} ' in err and f'reason={reason} ' in err, True)
+        else:
+            check(label + ' stderr', err, '')
 
+    def legacy(label, extra=None, **kw):
+        for args in ([], ['--warn-only']):
+            rc, out, err = run(args, extra=extra, **kw)
+            check(label + str(args), (rc, err.startswith('TODO-GATE: WARN reason='), 'Traceback' in err), (0, True, False))
 
-success = (0, "TODO-GATE: PASS revision=17 open=0\n", "")
-unavailable = (2, "", "TODO-GATE: ERROR reason=source_unavailable\n")
-deny_verify("open item", base, "open", "in_progress")
-check("all evidenced", closed, success)
-check("equivalent replacement", superseded, success)
+    def ks(label, command, expected=0, output=None, extra=None, fault=''):
+        result = subprocess.run([sys.executable, '-c', launcher, switch, tmp, fault, *command], env=dict(env, **(extra or {})), capture_output=True, text=True, timeout=5)
+        check(label + ' code', result.returncode, expected)
+        if output is not None:
+            check(label + ' output', result.stdout, output + '\n')
+        return result
 
-for changes in ({}, {"evidence": None}, {"evidence": " \t"}):
-    deny_verify("missing evidence", fixture(dict(changes, status="completed")),
-                "missing_evidence", "completed")
-deny_verify("another item's evidence", fixture({"status": "completed", "evidence": "E1"}),
-            "invalid_evidence", "completed")
-for check_fields in ({"target": "verify@v2"}, {"result": ""}, {"check": " "}, {"outcome": "fail"}):
-    deny_verify("invalid check", verify_with(dict(verify_check, **check_fields)),
-                "invalid_evidence", "completed")
-deny_verify("unknown evidence", fixture({"status": "completed", "evidence": "unknown"}),
-            "invalid_evidence", "completed")
+    # C4 D01 roadmap: R1 confirmed Python reads; no child call exists in CLI.
+    # R2/R3 bounded input + whole CLI deadline; R4/R5 fixtures below; R6 summary.
+    # The third fixture protects the actual test-launcher child claim call.
+    def deadline_fixture(label, source, args=(), extra=None, fault=''):
+        read_fd, write_fd = os.pipe()
+        proc = None
+        started = time.monotonic()
+        try:
+            if source == 'fd3':
+                script = 'fd=$1; shift; exec "$@" 3<&"$fd"'
+            else:
+                script = 'shift; exec "$@" 3<&-'
+            call_env = dict(env, **(extra or {}))
+            if source == 'claim':
+                # Valid capped record; the child stalls during parsing instead.
+                os.write(write_fd, json.dumps(base).encode())
+                os.close(write_fd)
+                write_fd = None
+                script = 'fd=$1; shift; exec "$@" 3<&"$fd"'
+            proc = subprocess.Popen(
+                ['bash', '-c', script, '_', str(read_fd), sys.executable,
+                 '-c', launcher, gate, tmp, fault, *args],
+                pass_fds=(read_fd,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=call_env)
+            # Keep stdin and the empty fd3 writer OPEN: communicate() would
+            # close stdin and turn the silent-stream witness into ordinary EOF.
+            proc.wait(timeout=5)
+            elapsed = time.monotonic() - started
+            out, err = proc.communicate(timeout=1)
+            expected = (2, b'', b'TODO-GATE: ERROR reason=timeout\n') if '--claim' in args else (
+                0, b'', b'TODO-GATE: WARN reason=timeout\n')
+            check(label + ' verdict', (proc.returncode, out, err), expected)
+            check(label + ' elapsed <=5s', elapsed <= 5, True)
+        except subprocess.TimeoutExpired:
+            check(label + ' never hangs', 'outer watchdog expired', 'CLI timeout')
+        finally:
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.communicate(timeout=1)
+            os.close(read_fd)
+            if write_fd is not None:
+                os.close(write_fd)
 
-for reason in (None, " \t"):
-    record = deepcopy(superseded)
-    record["items"][1]["reason"] = reason
-    deny_verify("missing cancellation reason", record, "missing_reason", "cancelled")
-for replacement_id in (None, "foreign-id", "T2", "T1"):
-    deny_verify("missing, foreign, self or unrelated replacement",
-                fixture(dict(cancelled, replacement_id=replacement_id)),
-                "invalid_replacement", "cancelled")
-record = deepcopy(superseded)
-record["items"][2].update(cancelled, replacement_id="T2")
-deny_verify("cyclic replacement", record, "invalid_replacement", "cancelled")
-record["items"][2] = dict(replacement, status="in_progress")
-deny_verify("open replacement", record, "replacement_open", "cancelled")
-record["items"][2] = dict(replacement, evidence="unrecorded")
-deny_verify("unverified replacement", record, "invalid_replacement", "cancelled")
-chain = deepcopy(superseded)
-chain["items"][1]["replacement_id"] = "T4"
-chain["items"].insert(2, dict(verify, id="T4", **cancelled))
-chain["targets"]["T4"] = "verify@v3"
-check("replacement chain", chain, success)
+    deadline_fixture('C4-D01-bound legacy-stdin', 'stdin',
+                     extra={'TODO_GATE_TODOS_JSON': '1'})
+    deadline_fixture('C4-D01-bound descriptor-3', 'fd3', ['--claim', *binding])
+    deadline_fixture('C4-D01-bound child-claim', 'claim', ['--claim', *binding],
+                     fault='claim-child-deadline')
+    oversized = b' ' * (1024 * 1024 + 1)
+    check('C4 stdin size cap', run(extra={'TODO_GATE_TODOS_JSON': '1'}, stdin=oversized),
+          (0, '', 'TODO-GATE: WARN reason=source_unavailable\n'))
+    claim('C4 descriptor/child claim size cap', oversized, 2, 'source_unavailable')
 
-deny("empty list", fixture(items=[]), "empty_list")
-deny("dropped item", fixture(items=[build]), "dropped_item", "T2")
-deny("duplicate ID", dict(closed, items=[build, closed["items"][1], build]),
-     "duplicate_id", "T1", "completed", "Build export")
-deny("malformed item", fixture(items=[build, None]), "invalid_item")
-deny("blank ID", fixture({"id": " \n"}), "invalid_id", status="in_progress", content="Verify export")
-deny_verify("blank content", fixture({"content": " \n"}), "invalid_item", "in_progress", " \n")
+    # F1: missing/unreadable/invalid source and no fallback from tool JSON.
+    legacy('F1 missing database')
+    legacy('F1 missing session', {'OPENCODE_SESSION_ID': ''})
+    for label, record in [('closed fd', None), ('empty', b''), ('bad JSON', b'{'),
+                          ('bad UTF8', b'\xff'), ('null', b'null'), ('list', b'[]'),
+                          ('duplicate key', b'{"revision":17,"revision":18}'),
+                          ('NaN', b'{"extra":NaN}')]:
+        claim('F1 ' + label, record, 2, 'source_unavailable', extra={'TODO_GATE_TODOS_JSON': json.dumps(base)})
+    claim('F1 missing tuple', base, 2, 'source_unavailable', args=[])
+    claim('F1 missing checks', dict(base, checks=None), 2, 'source_unavailable')
+    claim('F1 invalid revision', dict(base, revision=True), 2, 'source_unavailable')
+    claim('P01 self-issued fd3 record', base, 1, 'invalid_evidence')
 
-for status, reason in (("failed", "failed"), ("in_progress", "open"),
-                       ("pending", "pending"), ("unrecognized", "invalid_status")):
-    record = fixture({"status": status, "evidence": "E2"})
-    record["checks"]["E2"] = dict(verify_check, outcome="fail")
-    deny_verify("state " + status, record, reason, status)
-content = 'Verify "quoted" \\ export\nnext line'
-deny_verify("JSON-escaped content", fixture({"content": content}), "open", "in_progress", content)
-deny_verify("first violation before omitted IDs", fixture(retained_ids=["T0", "T1", "T2"]),
-            "open", "in_progress")
+    # F2: same IDs, each scope coordinate independently replaced.
+    for key in ('provider', 'session', 'task'):
+        claim('F2 ' + key, dict(base, **{key: 'foreign'}), 2, 'scope_mismatch')
+        legacy('F2 legacy ' + key, {'TODO_GATE_TODOS_JSON': json.dumps(dict(base, **{key: 'foreign'})),
+                                  'TODO_GATE_PROVIDER': 'P', 'TODO_GATE_TASK': 'A'})
+    claim('F2 matching scope alone cannot attest', base, 1, 'invalid_evidence')
 
-new_revision = deepcopy(closed)
-new_revision["revision"] = 18
-new_revision["retained_ids"].append("T3")
-new_revision["items"].append(dict(verify, id="T3", content="New work"))
-deny("stale claim", new_revision, "stale_revision")
-deny("fresh claim after append", dict(new_revision, claim_revision=18),
-     "open", "T3", "in_progress", "New work")
-for key in ("provider", "session", "task"):
-    deny("foreign " + key, dict(closed, **{key: "foreign"}), "scope_mismatch")
-check("own scope still valid", closed, success)
+    # F3: no text/unknown/foreign/stale receipt can establish completion.
+    for evidence in ('PASS', 'unknown', '', None):
+        bad = copy.deepcopy(base)
+        bad['items'][0]['evidence'] = evidence
+        claim('F3 evidence ' + repr(evidence), bad, 1, 'invalid_evidence')
+    for key, value in [('item', 'T2'), ('target', 'elsewhere'), ('revision', 16),
+                       ('provider', 'foreign'), ('session', 'foreign'), ('task', 'foreign'),
+                       ('result', ''), ('check', ''), ('outcome', 'fail')]:
+        bad = copy.deepcopy(base)
+        bad['checks']['E1'][key] = value
+        claim('F3 receipt ' + key, bad, 1, 'invalid_evidence')
+    bad = copy.deepcopy(base)
+    del bad['checks']['E1']['revision']
+    claim('F3 unbound receipt', bad, 1, 'invalid_evidence')
 
-for label, source in (
-    ("missing reader", None), ("empty source", b""), ("malformed JSON", b"{"),
-    ("malformed UTF-8", b"\xff"), ("ambiguous source", b'{"revision": 17, "revision": 18}'),
-    ("invalid JSON constant", json.dumps(dict(closed, extra=float("nan"))).encode()),
-    ("missing evidence store", dict(closed, checks=None)),
-):
-    check(label, source, unavailable, TODO_GATE_TODOS_JSON=json.dumps(closed["items"]))
-check("missing tuple", closed, unavailable, args=())
-check("warn-only forbidden", closed, unavailable, args=(*binding, "--warn-only"))
+    # F5: stale verdict then current record with appended open work.
+    stale = copy.deepcopy(base)
+    stale['revision'] = 18
+    stale['items'].append(dict(id='T2', content='New work', status='pending'))
+    claim('F5 stale', stale, 2, 'stale_revision')
+    stale['retained_ids'].append('T2')
+    stale['claim_revision'] = 18
+    stale['checks']['E1']['revision'] = 18
+    claim('F5 fresh new item', stale, 1, 'pending', item_id='T2')
 
-print(passed, failed)
+    # F6: open states, retained IDs, replacement chains and ambiguous shapes.
+    for status, reason in [('pending', 'pending'), ('in_progress', 'open'), ('failed', 'failed')]:
+        bad = copy.deepcopy(base)
+        bad['items'][0]['status'] = status
+        claim('F6 ' + status, bad, 1, reason)
+    claim('F6 dropped retained', dict(base, retained_ids=['T1', 'T2']), 1, 'missing_item', item_id='T2')
+    replacement = copy.deepcopy(base)
+    replacement['items'] = [dict(id='T0', content='Original delivery', status='cancelled', reason='Replacement', replacement_id='T1'), item]
+    replacement['retained_ids'] = ['T0', 'T1']
+    replacement['targets']['T0'] = 'candidate@v1'
+    claim('F6 replacement without host attestation', replacement, 1, 'invalid_evidence')
+    replacement['items'][1] = dict(item, status='pending')
+    claim('F6 open replacement', replacement, 1, 'replacement_open', item_id='T0')
+    replacement['items'][0]['replacement_id'] = 'T0'
+    claim('F6 cyclic replacement', replacement, 1, 'invalid_replacement', item_id='T0')
+    claim('F6 empty list', dict(base, items=[]), 2, 'empty_list')
+    for items in ([item, item], [None], [dict(item, id=[])], [dict(item, content='')]):
+        claim('F6 ambiguous items', dict(base, items=items), 2, 'source_unavailable')
+
+    # F9: real SQLite legacy shapes, malformed stdin, closed stdin, invalid UTF8.
+    conn = sqlite3.connect(db_path)
+    conn.execute('CREATE TABLE session_part(session_id TEXT, type TEXT, time_updated INT, ordinal INT, data TEXT)')
+    conn.commit()
+    legacy('F9 no record')
+    for part in (None, {'name': 7}, {'name': 'todowrite', 'state': []},
+                 {'name': 'todowrite', 'state': {'input': None}},
+                 {'name': 'todowrite', 'state': {'input': {'todos': []}}},
+                 {'name': 'todo-write', 'state': {'input': {'todos': {}}}}):
+        conn.execute('DELETE FROM session_part')
+        conn.execute('INSERT INTO session_part VALUES (?, ?, 1, 1, ?)', ('S', 'tool', json.dumps(part)))
+        conn.commit()
+        legacy('F9 shape ' + repr(part))
+    conn.close()
+    for value in ('[]', 'null', '{}', '{', '[null]', '[{"status":[]}]'):
+        legacy('F9 override ' + value, {'TODO_GATE_TODOS_JSON': value})
+    legacy('F9 invalid stdin', {'TODO_GATE_TODOS_JSON': '1'}, stdin=b'\xff')
+    legacy('F9 closed stdin', {'TODO_GATE_TODOS_JSON': '1'}, closed_stdin=True)
+    for name in ('todowrite', 'todo-write'):
+        with sqlite3.connect(db_path) as conn:
+            conn.execute('DELETE FROM session_part')
+            conn.execute('INSERT INTO session_part VALUES (?, ?, 1, 1, ?)',
+                         ('S', 'tool', json.dumps(dict(name=name, state=dict(input=dict(todos=[item]))))))
+        check('D13 unproven SQLite ' + name, run(), (0, '', 'TODO-GATE: WARN reason=unproven_source\n'))
+
+    # C1 regression fixtures: each requested defect has an explicit witness.
+    for key in ('reason', 'replacement_id'):
+        bad = copy.deepcopy(base)
+        bad['items'][0][key] = 'cancelled metadata'
+        claim('D10 completed cancellation ' + key, bad, 2, 'source_unavailable')
+    claim('D10 revision zero', dict(base, revision=0, claim_revision=0), 2, 'source_unavailable')
+    claim('D10 empty retained', dict(base, retained_ids=[]), 2, 'source_unavailable')
+    claim('D10 retained item missing', dict(base, retained_ids=['other']), 1, 'missing_item', item_id='other')
+    opened = dict(item, status='in_progress')
+    claim('D11 duplicate open', dict(base, items=[opened, opened]), 2, 'source_unavailable')
+    claim('D11 malformed after open', dict(base, items=[opened, None]), 2, 'source_unavailable')
+    claim('D11 separate streams open', dict(base, items=[opened]), 1, 'open')
+    for shape in ([item], {'items': [item]}, {'session': 'S', 'items': [item]}):
+        legacy('D13 unbound legacy', {'TODO_GATE_TODOS_JSON': json.dumps(shape)})
+        claim('D13 unbound claim', shape, 2, 'source_unavailable')
+    # An attacker-controlled env path cannot redirect creation, reads or removal.
+    foreign = Path(tmp) / 'foreign'
+    foreign.write_text('preserve')
+    for override in (str(foreign), 'relative-gate.off'):
+        extra = {'TODO_GATE_SENTINEL': override}
+        ks('D03 canonical on', ['on'], extra=extra)
+        claim('D03 canonical gate read', None, 2, 'gate_off', extra=extra)
+        ks('D03 canonical off', ['off'], extra=extra)
+        check('D03 foreign preserved', foreign.read_text(), 'preserve')
+    ks('D06 EEXIST ENOENT retry', ['on'], fault='race-on')
+    check('D06 retry creates sentinel', sentinel.is_file(), True)
+    ks('D06 ENOENT remove', ['off'], fault='race-off')
+    ks('D06 bounded exhausted', ['on'], expected=2, fault='race-exhausted')
+    check('D06 exhausted leaves absent', sentinel.exists(), False)
+    ks('D05 env avoids EACCES', ['status'], fault='access', extra={'TODO_GATE_OFF': '1'},
+       output='KILL-SWITCH effective=on sentinel=unknown env=1')
+    ks('D05 EACCES error', ['status'], expected=2, fault='access')
+    sentinel.symlink_to(Path(tmp) / 'missing')
+    ks('D05 dangling symlink rejected', ['status'], expected=2)
+    claim('D05 dangling gate error', None, 2, 'source_unavailable')
+    # Use the fixture's temporary directory cleanup for this rejected object.
+    sentinel.rename(Path(tmp) / 'dangling')
+    for source in (gate, switch):
+        text = Path(source).read_text()
+        check('D03 fixed canonical source ' + source,
+              text.count('/root/workspaces/tools/state/gate.off') == 1 and 'TODO_GATE_SENTINEL' not in text, True)
+
+    # F7: no stdin/fd/database read under switch, toggles, usage and object errors.
+    ks('F7 initial', ['status'], output='KILL-SWITCH effective=off sentinel=0 env=0')
+    for _ in range(2):
+        ks('F7 idempotent on', ['on'])
+    check('F7 empty sentinel', sentinel.read_bytes(), b'')
+    for use_sentinel, use_env in ((True, False), (True, True), (False, True)):
+        if not use_sentinel:
+            ks('F7 off with env', ['off'], extra={'TODO_GATE_OFF': '1'})
+        extra = {'TODO_GATE_OFF': '1' if use_env else '0', 'TODO_GATE_TODOS_JSON': '1'}
+        claim('F7 disabled', None, 2, 'gate_off', extra=extra, closed_stdin=True)
+        check('F7 ordinary bypass', run(extra=extra, closed_stdin=True), (0, '', ''))
+        ks('F7 effective status', ['status'], extra=extra,
+           output=f'KILL-SWITCH effective=on sentinel={'unknown' if use_env else int(use_sentinel)} env={int(use_env)}')
+    ks('F7 off', ['off'])
+    ks('F7 idempotent off', ['off'])
+    claim('F7 reenabled needs source', None, 2, 'source_unavailable')
+    for args in ([], ['bad'], ['on', 'extra']):
+        ks('F7 usage', args, 2)
+    sentinel.mkdir()
+    for command in ('on', 'off', 'status'):
+        ks('F7 unexpected object ' + command, [command], 2)
+    check('F7 uncertain ordinary', run()[0:2], (0, ''))
+    claim('F7 uncertain claim', None, 2, 'source_unavailable')
+    check('F7 env short circuit', run(extra={'TODO_GATE_OFF': '1'}), (0, '', ''))
+    claim('F7 env short circuit claim', None, 2, 'gate_off', extra={'TODO_GATE_OFF': '1'})
+    result = subprocess.run(['bash', str(root / 'bin/todo-gate-test'), '--authority'], capture_output=True, text=True, timeout=5)
+    check('authority refuses offline proof', result.returncode != 0 and 'no verified real host binding' in result.stderr, True)
+
+# Exercise the registered pre-publication entry point. The host owns the
+# committed head, verifier ledger and output queue; tool payloads own none.
+host_fixture = r"""
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { setup } from './opencode-plugins/todo-gate/index.js'
+const scenario = process.argv[2]
+const scope = { provider: 'P', session: 'S', task: 'A' }
+const manifest = [{ id: 'T1', target: 'runtime' }]
+const text = 'Результат передан.\n'
+const done = { id: 'T1', content: 'Check runtime', status: 'completed', evidence: 'E1' }
+const receipt = { ...scope, revision: 1, item: 'T1', target: 'runtime', check: 'node version',
+  outcome: 'pass', result: 'PASS' }
+const head = { ...scope, revision: 1, claim_revision: 1, items: [done], retained_ids: ['T1'],
+  pendingWrites: 0, targets: { T1: 'runtime' }, checks: { E1: { ...receipt } } }
+const ledger = new Map(), queue = [], warnings = [], hooks = new Map()
+let gate, locked = false
+const host = {
+  warn: message => warnings.push(message),
+  scopeOf: () => scope,
+  read: () => { if (scenario === 'incident') throw Error('unreadable'); return head },
+  installCompletionGate: handlers => { gate = handlers },
+  readCommitted: () => { if (scenario === 'incident') throw Error('unreadable'); return head },
+  readReceipt: (bound, revision, id) => ledger.get(JSON.stringify([bound, revision, id])),
+  beginRelease(bound) {
+    assert.deepEqual(bound, scope)
+    if (scenario === 'race') appendOpen()
+    assert.equal(locked, false)
+    locked = true
+    return {
+      deliveryChecksPass: () => locked && scenario !== 'delivery-denied',
+      enqueue(buffer) { assert.equal(locked, true); queue.push(buffer); return true },
+      close() { locked = false }
+    }
+  }
+}
+function appendOpen() {
+  head.items.push({ id: 'T2', content: 'Review', status: 'in_progress' })
+  head.retained_ids.push('T2')
+  head.targets.T2 = 'review'
+  head.claim_revision = ++head.revision
+}
+function verifyRuntime() {
+  const result = spawnSync(process.execPath, ['--version'], { encoding: 'utf8', timeout: 1000 })
+  assert.equal(result.status, 0)
+  assert.match(result.stdout, /^v\d+\.\d+\.\d+/)
+  const proof = { ...receipt, result: result.stdout.trim() }
+  ledger.set(JSON.stringify([scope, head.revision, done.evidence]), proof)
+  head.checks.E1 = structuredClone(proof)
+}
+const stop = await setup({
+  todoGate: host,
+  tool: { hook: (name, fn) => { hooks.set(name, fn) } },
+  session: { hook() {} },
+  event: { async *subscribe() {} }
+})
+try {
+  if (scenario === 'missing') manifest.push({ id: 'T2', target: 'review' })
+  gate.startTask(scope, manifest)
+  if (scenario === 'missing') {
+    manifest.pop()
+    assert.throws(() => gate.startTask(scope, manifest), /plan_already_sealed/)
+  }
+  if (scenario !== 'forged') verifyRuntime()
+  if (scenario === 'open') appendOpen()
+  if (scenario === 'stale-proof') head.claim_revision = ++head.revision
+  if (scenario === 'foreign-proof') {
+    const proof = host.readReceipt(scope, 1, 'E1')
+    proof.task = head.checks.E1.task = 'B'
+  }
+  if (scenario === 'pending-write') head.pendingWrites = 1
+  if (scenario === 'replacement' || scenario === 'unverified-replacement') {
+    const replacement = { ...done, id: 'T2', evidence: 'E2' }
+    head.items = [{ id: 'T1', content: done.content, status: 'cancelled',
+      reason: 'Moved to T2', replacement_id: 'T2' }, replacement]
+    head.retained_ids.push('T2')
+    head.targets.T2 = 'runtime'
+    head.checks.E2 = { ...head.checks.E1, item: 'T2' }
+    if (scenario === 'replacement')
+      ledger.set(JSON.stringify([scope, 1, 'E2']), structuredClone(head.checks.E2))
+  }
+  if (scenario === 'incident') {
+    for (const tool of ['read', 'edit', 'todowrite']) {
+      const input = { id: tool, sessionID: 'S', tool }
+      const args = { args: { todos: [done] } }
+      const original = structuredClone(args)
+      const count = warnings.length
+      assert.equal(await hooks.get('execute.before')(input, args), undefined)
+      assert.deepEqual(args, original)
+      assert.ok(warnings.slice(count).some(message => message.includes('WARN reason=source_unavailable')))
+    }
+  }
+  const result = gate.release(scope, text)
+  assert.equal(locked, false)
+  if (scenario === 'positive' || scenario === 'replacement') {
+    assert.deepEqual(result, { status: 0, revision: 1 })
+    assert.deepEqual(queue, [text])
+  } else {
+    const expected = {
+      forged: [1, 'invalid_evidence', 'T1'], open: [1, 'open', 'T2'],
+      missing: [1, 'missing_item', 'T2'], race: [2, 'stale_revision'],
+      'stale-proof': [1, 'invalid_evidence', 'T1'], 'foreign-proof': [1, 'invalid_evidence', 'T1'],
+      'unverified-replacement': [1, 'invalid_evidence', 'T2'],
+      'pending-write': [2, 'write_unconfirmed'], 'delivery-denied': [2, 'delivery_unconfirmed']
+    }
+    assert.equal(result.blockedText, text)
+    assert.deepEqual(queue, [])
+    if (scenario === 'incident') assert.equal(result.status, 2)
+    else {
+      const [status, reason, id] = expected[scenario]
+      assert.deepEqual(result, { status, reason, id, blockedText: text })
+    }
+  }
+} finally { stop() }
+"""
+for case in ('forged', 'open', 'race', 'missing', 'positive', 'replacement',
+             'unverified-replacement', 'stale-proof', 'foreign-proof', 'pending-write', 'incident',
+             'delivery-denied'):
+    trial = subprocess.run(['node', '--input-type=module', '-', case], cwd=root,
+                           input=host_fixture, text=True, capture_output=True, timeout=5)
+    check('F1 host ' + case, (trial.returncode, trial.stderr), (0, ''))
+
+# The CLI has no subprocess API: its child claim invocation is in this suite.
+# Reject reintroduced direct stream reads or child APIs lacking this review.
+import ast
+cli = ast.parse(Path(gate).read_text())
+unbounded = []
+for node in ast.walk(cli):
+    if not isinstance(node, ast.Call):
+        continue
+    if isinstance(node.func, ast.Attribute):
+        owner = ast.unparse(node.func.value)
+        if ((owner == 'json' and node.func.attr == 'load')
+                or (owner in ('sys.stdin', 'source') and node.func.attr in ('read', 'readline'))
+                or owner == 'subprocess'):
+            unbounded.append(f'{node.lineno}:{ast.unparse(node.func)}')
+check('C4 CLI unbounded waits', unbounded, [])
+print(f'todo-gate-test: {passed} passed, {failed} failed')
+print(f'C1 fixtures=D03,D05,D06,D10,D11,D13 tests={passed}/{failed}')
+print('C4 covered=legacy-stdin,descriptor-3,child-claim(test-launcher; absent-in-CLI)')
+print(f'C4 D01={"fixed" if not failed and not unbounded else "partial"} tests={passed}/{failed} cli_unbounded={len(unbounded)}')
+sys.exit(1 if failed or unbounded else 0)
 PY
-) || exit 1
-read -r claim_passed claim_failed <<< "$claim_results"
-passed=$((passed + claim_passed))
-total=$((total + claim_passed + claim_failed))
-failed=$((total - passed))
-echo "todo-gate-test: $passed passed, $failed failed"
-[ "$passed" -eq "$total" ]

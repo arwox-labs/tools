@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# G1-G10 predicates quoted verbatim from /root/.config/opencode/AGENTS.md,
+# rules 51-60. Standalone evidence checks; never intercept tool calls.
+# Usage: prio-check g1..g10 < normalized-object.json
+# Exit 0: predicate true; 1: predicate false; 2: usage/input/evaluation error.
+# Codes: OK, CONDITION_FALSE, USAGE, DEPENDENCY_MISSING,
+# INVALID_INPUT, EVALUATION_ERROR. Diagnostics use stdout only.
+set -u
+rule=0
+if [[ $# == 1 && $1 =~ ^g([1-9]|10)$ ]]; then
+    rule=${1#g}
+else
+    printf 'PRIO-G0: FAIL: USAGE\n'
+    exit 2
+fi
+emit() { printf 'PRIO-G%s: %s: %s\n' "$rule" "$1" "$2"; }
+if ! command -v jq >/dev/null 2>&1; then
+    emit FAIL DEPENDENCY_MISSING
+    exit 2
+fi
+case "$rule" in
+    1) predicate='(.eligible | map(select(.approved == true and (.p == 2 or .p == 3))) | sort_by(.p,.seq) | first.id) as $id | $id != null and .selected == $id' ;;
+    2) predicate='.version != null and .expected == .version and .winners == 1 and .active == [.atom] and .atom != null and .restored == .active' ;;
+    3) predicate='.grant != null and .actual == .grant and .grant.scope == .current and .roleAllowed == true' ;;
+    4) predicate='(.required | length) > 0 and (.required | length) == (.required | unique | length) and (.proof | length) == (.required | length) and (.required | sort) == (.kept | sort) and (.required | sort) == ([.proof[] | select(.rc == 0 and .observed == .expected and .digest == .live and .live != null and (.cmd | length) > 0) | .key] | sort)' ;;
+    5) predicate='.before == .after and .starts == 0 and .msg != null and (if .kind == "add" then . as $m | ([.queue[] | select(.id == $m.msg and .parent == $m.parent)] | length) == 1 and .ack == true else .kind == "clarify" and .newRev > .oldRev and .oldProofValid == false end)' ;;
+    6) predicate='.snapshot != null and .accepted == false and (if .event == "hold" then .starts == 0 and .retained == true else .ownerId != null and .explicit == true and .subject == .active and ((.event == "cancel" and .starts == 0) or (.event == "replace" and .starts == 1 and .next == .named and .named != null)) end)' ;;
+    7) predicate='.op == .canonical and .op != null and .reserved == 0 and .freshResult == false and .budgetOK == true and (.failures == 0 or (.failures == 1 and .newBasis == true))' ;;
+    8) predicate='.sent == true and .lang == "ru" and .newStartsBeforeReply == 0 and .waitedForGate == false and .actionLines == (if .ownerNeeded then 1 else 0 end)' ;;
+    9) predicate='.actualType == .orderedType and .recipient == .orderedRecipient and .detected == .orderedLang and .detected != null and (.recipient != "owner" or .detected == "ru" or .explicitOverride == true)' ;;
+    10) predicate='.accepted == .promised and (.promised | length) > 0 and [.open,.queuedDue,.tails,.bd,.workers,.guardRC] == [0,0,0,0,0,0] and (.repoRequired == false or .repo == [0,0])' ;;
+esac
+# Slurp rejects empty input and multiple JSON documents. Require 1 object.
+if ! document=$(jq -cse 'if length == 1 and (.[0] | type) == "object" then .[0] else error("expected 1 JSON object") end' 2>/dev/null); then
+    emit FAIL INVALID_INPUT
+    exit 2
+fi
+if result=$(printf '%s\n' "$document" | jq -e "$predicate" 2>/dev/null); then
+    if [[ $result == true ]]; then
+        emit PASS OK
+        exit 0
+    fi
+    emit FAIL EVALUATION_ERROR
+    exit 2
+else
+    rc=$?
+    if [[ $rc == 1 && $result == false ]]; then
+        emit FAIL CONDITION_FALSE
+        exit 1
+    fi
+    emit FAIL EVALUATION_ERROR
+    exit 2
+fi

@@ -9,23 +9,11 @@ if [[ ${1-} == --complete ]]; then
   if [[ ( $# -ne 5 && $# -ne 7 ) || $2 != --session || $4 != --passport ]]; then usage >&2; exit 2; fi
   if [[ $# -eq 7 && $6 != --processes ]]; then usage >&2; exit 2; fi
   sibling_dir=$(dirname "${BASH_SOURCE[0]}")
-  if [[ -z $3 ]]; then
-    printf 'TODO-GATE: ERROR reason=source_unavailable\n' >&2
-    exit 2
-  fi
-  if todo_result=$("$sibling_dir/todo-gate" --claim --provider "${TODO_PROVIDER-}" --session "$3" --task "${TODO_TASK_ID-}" </dev/null); then
-    if [[ ! $todo_result =~ ^TODO-GATE:\ PASS\ revision=[0-9]+\ open=0$ ]]; then
-      printf 'TODO-GATE: ERROR reason=source_unavailable\n' >&2
-      exit 2
-    fi
-  else
-    todo_status=$?
-    if [[ -n $todo_result ]]; then
-      printf 'TODO-GATE: ERROR reason=source_unavailable\n' >&2
-      exit 2
-    fi
-    exit "$todo_status"
-  fi
+  # fd 3 is inherited unchanged from the host, including when it is closed.
+  # The sibling owns the claim verdict and stderr; do not parse or remap it.
+  "$sibling_dir/todo-gate" --claim --provider "${TODO_PROVIDER-}" --session "$3" --task "${TODO_TASK_ID-}" </dev/null >/dev/null
+  todo_status=$?
+  [[ $todo_status -eq 0 ]] || exit "$todo_status"
   passport=$5
   if [[ ! -f $passport ]]; then printf 'WORK: OPEN: passport missing\n' >&2; exit 1; fi
   last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || { printf 'WORK: OPEN: passport unreadable\n' >&2; exit 1; }

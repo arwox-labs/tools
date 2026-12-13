@@ -1,116 +1,291 @@
-#!/usr/bin/env bash
-set -u
+#!/usr/bin/env python3
+"""A2d: candidate-only format/raw and single-pass claim-chain regressions.
 
-if [[ $# -ne 0 ]]; then
-    if [[ $# -eq 2 && $1 == --emit-open && $2 =~ ^[1-9][0-9]*$ ]]; then
-        count=$2
-        printf '## Сводка\n\n## Блок 1. Что сделано\n'
-        for ((i=0; i<count; i++)); do printf '%s\n' '- Факт — результат'; done
-        printf '\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n1. Шаг 1\n\nИтог: задача открыта\n'
-        exit 0
-    fi
-    printf 'usage: report-guard-test [--emit-open N]\n' >&2
-    exit 2
-fi
+Roadmap: R1 copy; R2 delegate once; R3 format/raw + F6/F7/F10/F11;
+R4 execute suite; R5 report live status separately. F1 caller receipts cannot authorize publication. No sentinel is created.
+"""
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-guard="$(dirname "$0")/report-guard"
-unset TODO_COMPLETION_INTENT
-total=0
-passed=0
+HERE = Path(__file__).resolve().parent
+GUARD = HERE / "report-guard"
+results = []
 
-check() {
-    name=$1
-    expected=$2
-    input=$3
-    total=$((total + 1))
-    printf '%s' "$input" | "$guard" >"$tmp/out" 2>"$tmp/err"
-    rc=$?
-    if [[ $rc -eq $expected ]]; then
-        printf 'ok %s\n' "$name"
-        passed=$((passed + 1))
-    else
-        reason=$(cat "$tmp/err")
-        printf 'FAIL %s: expected rc=%s, got rc=%s; %s\n' "$name" "$expected" "$rc" "$reason"
-    fi
-}
 
-open_report() {
-    steps=$1
-    body=$'## Сводка\n\n## Блок 1. Что сделано\n- Факт — результат\n\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n'
-    for ((i=1; i<=steps; i++)); do
-        body+="$i. Шаг $i"
-        if ((i < steps)); then body+=$'\n'; fi
-    done
-    body+=$'\n\nИтог: задача открыта'
-    printf '%s' "$body"
-}
-check 'open report 1 step' 0 "$(open_report 1)"
-check 'open report 2 steps' 0 "$(open_report 2)"
-check 'open report 3 steps' 0 "$(open_report 3)"
-check 'open with no steps' 1 "$(printf '%s' "$(open_report 1)" | sed 's/1\. Шаг 1/Шагов нет/')"
-check 'open with empty block 3' 1 $'## Сводка\n\n## Блок 1. Что сделано\n- Факт — результат\n\n## Блок 2. Что это значит для вас\nНужно продолжить.\n\n## Блок 3. Дальше\n\nИтог: задача открыта'
-check 'plain discussion' 0 'Живой текст без маркеров.'
+def opened(steps=1, facts=1):
+    return ("## Сводка\n\n## Блок 1. Что сделано\n"
+            + "\n".join(["- Факт — результат"] * facts)
+            + "\n\n## Блок 2. Что это значит для вас\nНужно продолжить."
+              "\n\n## Блок 3. Дальше\n"
+            + "\n".join(f"{i}. Шаг {i}" for i in range(1, steps + 1))
+            + "\n\nИтог: задача открыта")
 
-report_check() {
-    name=$1
-    input=$2
-    expected=$3
-    total=$((total + 1))
-    printf '%s' "$input" | "$guard" >"$tmp/out" 2>"$tmp/err"
-    rc=$?
-    if [[ $rc -eq $expected && ! -s $tmp/out ]]; then passed=$((passed + 1)); else printf 'FAIL %s\n' "$name"; fi
-}
-repeat_phrase=$(python3 -c 'print("раз два " * 8, end="")')
-report_check 'report repeat before marker early exit' "$repeat_phrase" 1
-report_check 'generated open report' "$("$0" --emit-open 1)" 0
 
-tail_guard="$(dirname "$0")/tail-guard"
-raw_check() {
-    name=$1
-    input=$2
-    mode=${3-}
-    expected=$4
-    total=$((total + 1))
-    if [[ $mode == allow ]]; then
-        printf '%s' "$input" | "$tail_guard" --allow-raw - >"$tmp/out" 2>"$tmp/err"
-    else
-        printf '%s' "$input" | "$tail_guard" - >"$tmp/out" 2>"$tmp/err"
-    fi
-    rc=$?
-    if [[ $rc -eq $expected && ( $expected -eq 0 || $(cat "$tmp/out") == 'RAW-GUARD: dump '* ) ]]; then
-        passed=$((passed + 1))
-    else
-        printf 'FAIL %s: expected rc=%s, got rc=%s\n' "$name" "$expected" "$rc"
-    fi
-}
-long_dump=$'```\n'"$(python3 -c 'print("x\n" * 14, end="")')"$'```'
-short_blocks=$'```\nx\n```\n```\ny\n```\n```\nz\n```'
-log_lines=$'2026-12-07T10:00:00Z first\n2026-12-07T10:00:01Z second'
-raw_check 'long raw block rejected' "$long_dump" normal 1
-raw_check 'three short blocks accepted' "$short_blocks" normal 0
-raw_check 'consecutive log lines rejected' "$log_lines" normal 1
-raw_check 'allow raw bypasses dump check' "$long_dump" allow 0
-raw_check 'single log line accepted' '2026-12-07T10:00:00Z one line' normal 0
-repeat_lines=$(python3 -c 'print("Статус.\n" * 8, end="")')
-tail_check() {
-    name=$1
-    input=$2
-    total=$((total + 1))
-    printf '%s' "$input" | "$tail_guard" - >"$tmp/out" 2>"$tmp/err"
-    rc=$?
-    if [[ $rc -eq 1 && ! -s $tmp/out && $(cat "$tmp/err") == 'ANSWER-GUARD: repeat-line count=8' ]]; then
-        passed=$((passed + 1))
-    else
-        printf 'FAIL %s\n' "$name"
-    fi
-}
-tail_check 'tail detects phrase list before phrase checks' "$repeat_lines"$'\nне сделано'
-tail_check 'tail detects repeats before runner exit' $'RUNNER test rc=0\n'"$repeat_lines"
+CLOSED = (opened().split("## Блок 3. Дальше")[0]
+          + "## Блок 3. Дальше\nШагов нет\n\n"
+            "Итог: задача закрыта, вопросов к вам нет\nПроверка: /tmp/check.md")
+SCOPE = dict(provider="P", session="S", task="A", revision=17)
+BASE = dict(SCOPE, claim_revision=17, retained_ids=["delivery"],
+            items=[dict(id="delivery", content="Deliver candidate", status="completed", evidence="E1")],
+            targets={"delivery": "candidate@v1"},
+            checks={"E1": dict(SCOPE, item="delivery", target="candidate@v1",
+                               check="suite", result="exit 0", outcome="pass")})
 
-if ! "$(dirname "$0")/answer-guard-test" --claims report-guard; then
-    total=$((total + 1))
-fi
-printf 'report-guard-test (format and raw): %s passed, %s failed\n' "$passed" "$((total - passed))"
-(( passed == total ))
+
+def expect(name, actual, wanted):
+    ok = actual == wanted
+    results.append(ok)
+    print(f"{'PASS' if ok else 'FAIL'} {name}")
+    if not ok:
+        print(f"  expected={wanted!r} observed={actual!r}")
+
+
+def script(path, body):
+    path.write_text("#!/usr/bin/env python3\n" + body)
+    path.chmod(0o700)
+
+
+def main():
+    if len(sys.argv) != 1:
+        if len(sys.argv) == 3 and sys.argv[1] == "--emit-open" and sys.argv[2].isdigit() and int(sys.argv[2]) > 0:
+            print(opened(facts=int(sys.argv[2])))
+            return 0
+        print("usage: report-guard-test [--emit-open N]", file=sys.stderr)
+        return 2
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("TODO_", "TEST_", "TAIL_", "TAILS_"))
+           and k not in ("LIVE_PROCESSES", "PASSPORT", "OPENCODE_SESSION_ID")}
+
+    def plain(name, text, code, command=None, diagnostic=None):
+        proc = subprocess.run(command or [str(GUARD)], input=text.encode(),
+                              capture_output=True, env=env, timeout=5)
+        actual = (proc.returncode, proc.stdout)
+        wanted = (code, b"")
+        if diagnostic is not None:
+            actual += (proc.stderr,)
+            wanted += (diagnostic.encode(),)
+        expect(name, actual, wanted)
+
+    for steps in (1, 2, 3):
+        plain(f"open report {steps} steps", opened(steps), 0)
+    plain("open with no steps", opened().replace("1. Шаг 1", "Шагов нет"), 1)
+    plain("open empty block 3", opened().replace("1. Шаг 1", ""), 1)
+    plain("open 4 steps", opened(4), 1)
+    plain("plain discussion", "Живой текст без маркеров.", 0)
+    plain("repeat before marker early exit", "альфа бета " * 8, 1,
+          diagnostic="ANSWER-GUARD: repeat-ngram n=2 count=8\n")
+    plain("generated open", opened(facts=1), 0)
+    plain("malformed structured status", "Итог: задача открыта", 1)
+    plain("repeat lines priority", "Статус.\n" * 8, 1,
+          diagnostic="ANSWER-GUARD: repeat-line count=8\n")
+
+    # Preserve the original raw-output checks on the actual candidate tail guard.
+    tail = str(HERE / "tail-guard")
+    dump = "```\n" + "x\n" * 14 + "```"
+    blocks = "```\nx\n```\n```\ny\n```\n```\nz\n```"
+    logs = "2026-12-07T10:00:00Z first\n2026-12-07T10:00:01Z second"
+    for name, text, allow, code in (
+        ("long raw block rejected", dump, False, 1),
+        ("3 short blocks accepted", blocks, False, 0),
+        ("consecutive logs rejected", logs, False, 1),
+        ("existing allow-raw dump option", dump, True, 0),
+        ("single log accepted", logs.splitlines()[0], False, 0),
+    ):
+        proc = subprocess.run([tail, *(["--allow-raw"] if allow else []), "-"],
+                              input=text.encode(), capture_output=True, env=env, timeout=5)
+        expect(name, (proc.returncode, proc.stdout.startswith(b"RAW-GUARD: dump ") if code else proc.stdout),
+               (code, True if code else b""))
+    for suffix in ("\nне сделано", ""):
+        plain("tail repeat priority " + repr(suffix),
+              ("RUNNER test rc=0\n" if not suffix else "") + "Статус.\n" * 8 + suffix,
+              1, [tail, "-"], "ANSWER-GUARD: repeat-line count=8\n")
+
+    with tempfile.TemporaryDirectory(prefix="a2d-report-") as directory:
+        scratch = Path(directory)
+        # Exercise real report/answer/tail/gate implementations by default.
+        # Explicit doubles preserve downstream checks blocked by F1; unrelated
+        # tails storage is doubled. Instrumentation counts every delegation.
+        for name in ("report-guard", "answer-guard", "tail-guard", "todo-gate"):
+            shutil.copy2(HERE / name, scratch / (name if name == "report-guard" else name + "-impl"))
+        script(scratch / "answer-guard", r'''import os
+import sys
+with open(os.environ["TEST_ANSWER_CALLS"], "a") as f:
+    f.write("answer\n")
+if "TEST_ANSWER_RC" in os.environ:
+    assert sys.stdin.buffer.read() == os.environ["TEST_ANSWER_INPUT"].encode()
+    sys.stdout.write(os.environ.get("TEST_ANSWER_OUT", ""))
+    sys.stderr.write(os.environ.get("TEST_ANSWER_ERR", ""))
+    sys.exit(int(os.environ["TEST_ANSWER_RC"]))
+os.execv(os.path.join(os.path.dirname(__file__), "answer-guard-impl"), ["answer-guard", *sys.argv[1:]])
+''')
+        script(scratch / "tail-guard", r'''import os
+import sys
+with open(os.environ["TEST_TAIL_CALLS"], "a") as f:
+    f.write("complete\n")
+assert sys.argv[1] == "--complete"
+os.execv(os.path.join(os.path.dirname(__file__), "tail-guard-impl"), ["tail-guard", *sys.argv[1:]])
+''')
+        script(scratch / "todo-gate", r'''import os
+import sys
+with open(os.environ["TEST_GATE_CALLS"], "a") as f:
+    f.write("claim\n")
+assert sys.argv[1:] == ["--claim", "--provider", "P", "--session", "S", "--task", "A"]
+# Test-only host boundary double, matching the aligned answer-guard suite.
+# Without this explicit fixture override, exercise the real F1 claim gate.
+if "TEST_CLAIM_RC" in os.environ:
+    sys.stderr.write(os.environ.get("TEST_CLAIM_ERR", ""))
+    sys.exit(int(os.environ["TEST_CLAIM_RC"]))
+os.execv(os.path.join(os.path.dirname(__file__), "todo-gate-impl"), ["todo-gate", *sys.argv[1:]])
+''')
+        script(scratch / "tails", r'''import os
+import sys
+assert sys.argv[1:] == ["check"]
+print(os.environ.get("TEST_TAILS_OUTPUT", "TAILS: open=0 total=0"))
+sys.exit(int(os.environ.get("TEST_TAILS_RC", "0")))
+''')
+        passport = scratch / "passport"
+        passport.write_text("PASSPORT: PASS\n")
+        record = scratch / "record"
+        counters = [scratch / (name + "-calls") for name in ("answer", "tail", "gate")]
+        environment = dict(env, TODO_PROVIDER="P", TODO_SESSION_ID="S", TODO_TASK_ID="A",
+                           PASSPORT=str(passport), LIVE_PROCESSES="0", OPENCODE_SESSION_ID="S",
+                           TODO_GATE_SENTINEL=str(scratch / "absent-sentinel"),
+                           TEST_ANSWER_CALLS=str(counters[0]), TEST_TAIL_CALLS=str(counters[1]),
+                           TEST_GATE_CALLS=str(counters[2]))
+
+        def run(text, snapshot=BASE, extra=None, bound=True):
+            for path in counters:
+                path.write_text("")
+            record.write_text(json.dumps(snapshot))
+            current = dict(environment)
+            for key, value in (extra or {}).items():
+                if value is None:
+                    current.pop(key, None)
+                else:
+                    current[key] = value
+            launch = 'exec "$@" 3< "$0"' if bound else 'exec "$@" 3<&-'
+            proc = subprocess.run(["bash", "-c", launch, str(record), str(scratch / "report-guard")],
+                                  input=text.encode(), capture_output=True, env=current, timeout=5)
+            return proc, [len(path.read_text().splitlines()) for path in counters]
+
+        def claim(name, snapshot=BASE, code=0, diagnostic="", text=CLOSED,
+                  extra=None, bound=True, calls=None):
+            proc, counts = run(text, snapshot, extra, bound)
+            expect(name, (proc.returncode, proc.stdout, proc.stderr, counts),
+                   (code, b"", diagnostic.encode(), calls or [1, 1, 1]))
+            if name == "F6 delivery in_progress":
+                print(f"  exit={proc.returncode} " + proc.stderr.decode().rstrip())
+
+        for state, reason in (("in_progress", "open"), ("failed", "failed"), ("pending", "pending")):
+            opened_record = copy.deepcopy(BASE)
+            item = opened_record["items"][0]
+            item["status"] = state
+            line = (f"TODO-GATE: DENY id=delivery status={state} reason={reason} "
+                    'item="Deliver candidate"\n')
+            claim("F6 delivery " + state, opened_record, 1, line)
+            claim("F6 host intent " + state, opened_record, 1, line, text=opened(),
+                  extra={"TODO_COMPLETION_INTENT": "1"})
+            claim("F6 status " + state, opened_record, text=opened(), calls=[1, 0, 0])
+        replacement = copy.deepcopy(BASE)
+        replacement["items"].insert(0, dict(id="original", content="Original delivery", status="cancelled",
+                                           reason="Replacement", replacement_id="delivery"))
+        replacement["retained_ids"].insert(0, "original")
+        replacement["targets"]["original"] = "candidate@v1"
+        replacement["items"][1]["status"] = "in_progress"
+        claim("F6 unresolved replacement", replacement, 1,
+              'TODO-GATE: DENY id=original status=cancelled reason=replacement_open item="Original delivery"\n')
+        # Existing environment variables cannot bypass the verdict.
+        claim("F6 no env bypass", opened_record, 1, line,
+              extra={"TODO_GATE_BYPASS": "1", "TAIL_PERMISSIVE": "1", "TAIL_STRICT": "0"})
+        claim("F7 disabled claim", code=2, diagnostic="TODO-GATE: ERROR reason=gate_off\n",
+              bound=False, extra={"TODO_GATE_OFF": "1"})
+        claim("F7 disabled intent", code=2, diagnostic="TODO-GATE: ERROR reason=gate_off\n",
+              text=opened(), bound=False, extra={"TODO_GATE_OFF": "1", "TODO_COMPLETION_INTENT": "1"})
+        claim("F7 disabled status no source", text=opened(), bound=False,
+              extra={"TODO_GATE_OFF": "1"}, calls=[1, 0, 0])
+        claim("F7 reenabled needs source", code=2, bound=False,
+              diagnostic="TODO-GATE: ERROR reason=source_unavailable\n")
+        untrusted = ('TODO-GATE: DENY id=delivery status=completed '
+                     'reason=invalid_evidence item="Deliver candidate"\n')
+        claim("F7 reenabled current record", code=1, diagnostic=untrusted)
+        # Preserve every downstream F10 assertion with the same boundary double
+        # as Y2, plus real-chain assertions that F1 denial has priority.
+        claim_allowed = {"TEST_CLAIM_RC": "0"}
+        claim("F10 untrusted receipt before open tail", code=1, diagnostic=untrusted,
+              extra={"TEST_TAILS_RC": "1", "TEST_TAILS_OUTPUT": "TAILS: open=1 total=1"})
+        claim("F10 untrusted receipt before contradictory tails", code=1, diagnostic=untrusted,
+              extra={"TEST_TAILS_OUTPUT": "TAILS: open=1 total=1"})
+        claim("F10 open tail", code=1,
+              extra={**claim_allowed, "TEST_TAILS_RC": "1", "TEST_TAILS_OUTPUT": "TAILS: open=1 total=1"},
+              diagnostic='WORK: OPEN: tails open\nTAILS: open=1 total=1\n'
+                         'UNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"\n')
+        claim("F10 contradictory tails count", code=1,
+              extra={**claim_allowed, "TEST_TAILS_OUTPUT": "TAILS: open=1 total=1"},
+              diagnostic="WORK: OPEN: tails check failed\nTAILS: open=1 total=1\n")
+        passport.write_text("PASSPORT: FAIL\n")
+        claim("F10 untrusted receipt before passport", code=1, diagnostic=untrusted)
+        claim("F10 failed passport", code=1, diagnostic="WORK: OPEN: passport is not PASS\n",
+              extra=claim_allowed)
+        passport.write_text("PASSPORT: PASS\n")
+        for value, diagnostic in (("1", "WORK: PROCESSES 1\n"),
+                                  (None, "WORK: OPEN: process count unavailable\n"),
+                                  ("invalid", "WORK: OPEN: process count unavailable\n")):
+            claim("F10 untrusted receipt before processes " + repr(value), code=1,
+                  diagnostic=untrusted, extra={"LIVE_PROCESSES": value})
+            claim("F10 processes " + repr(value), code=1, diagnostic=diagnostic,
+                  extra={**claim_allowed, "LIVE_PROCESSES": value})
+        # A conflicting tails verdict is tested above. answer-guard supplies the
+        # same process count as both argument and environment, so conflicting
+        # process inputs cannot originate at this surface.
+        claim("F11 positive closed report", code=1, diagnostic=untrusted)
+        claim("F11 downstream positive closed report", extra=claim_allowed)
+        replacement["items"][1]["status"] = "completed"
+        claim("F11 verified replacement", replacement, code=1, diagnostic=untrusted)
+        claim("F11 downstream verified replacement", replacement, extra=claim_allowed)
+        claim("F11 trusted intent", text=opened(), code=1, diagnostic=untrusted,
+              extra={"TODO_COMPLETION_INTENT": "1"})
+        claim("F11 downstream trusted intent", text=opened(),
+              extra={**claim_allowed, "TODO_COMPLETION_INTENT": "1"})
+        claim("F11 CRLF", text=CLOSED.replace("\n", "\r\n"), code=1, diagnostic=untrusted)
+        claim("F11 downstream CRLF", text=CLOSED.replace("\n", "\r\n"), extra=claim_allowed)
+        claim("final line extra text", text=CLOSED + "\nЛишняя строка", code=1,
+              diagnostic="REPORT-GUARD: строка после финала\n", extra=claim_allowed)
+        claim("final line blank line", text=CLOSED + "\n\n", code=1,
+              diagnostic="REPORT-GUARD: строка после финала\n", extra=claim_allowed)
+        claim("closed with remaining step", text=CLOSED.replace("Шагов нет", "1. Шаг 1"), code=1,
+              diagnostic="REPORT-GUARD: закрытый итог с остатком работы\n", extra=claim_allowed)
+        for name, text in (("extra text", CLOSED + "\nЛишняя строка"),
+                           ("blank line", CLOSED + "\n\n"),
+                           ("remaining step", CLOSED.replace("Шагов нет", "1. Шаг 1"))):
+            claim("F1 denial before format " + name, text=text, code=1, diagnostic=untrusted)
+        claim("successful claim diagnostic unchanged", extra={**claim_allowed,
+              "TEST_CLAIM_ERR": "TODO-GATE: host diagnostic\n"},
+              diagnostic="TODO-GATE: host diagnostic\n")
+        # The answer boundary must receive the original bytes and retain every
+        # exit code and output byte. These doubles never enter production code.
+        for code in (0, 1, 2, 3):
+            text = "Буфер\r\nбез маркеров\r"
+            proc, counts = run(text, bound=False, extra={
+                "TEST_ANSWER_RC": str(code), "TEST_ANSWER_INPUT": text,
+                "TEST_ANSWER_OUT": "answer stdout\n", "TEST_ANSWER_ERR": "answer stderr\n"})
+            expect(f"verbatim answer verdict {code}",
+                   (proc.returncode, proc.stdout, proc.stderr, counts),
+                   (code, b"answer stdout\n", b"answer stderr\n", [1, 0, 0]))
+        claim("repeat before claim", text="Готово\n" * 8, code=1,
+              diagnostic="ANSWER-GUARD: repeat-line count=8\n", calls=[1, 0, 0])
+        for text in ("Пункт A2d открыт.", "Выполнено 2 из 3 пунктов.",
+                     "Команда `tail-guard --complete` проверяет заявление.", "> Готово"):
+            claim("status/example " + text, text=text, bound=False, calls=[1, 0, 0])
+
+    print(f"report-guard-test: {sum(results)} passed, {results.count(False)} failed")
+    return int(not all(results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
