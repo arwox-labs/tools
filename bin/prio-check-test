@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Self-contained regression fixtures: exactly 1 PASS and 1 FAIL per G1-G10.
+# R1-R3: predicates quoted in prio-check; executable and fixtures supplied.
+# R4-R5: this executable verifies 20 cases and prints the P2 summary.
+set -u
+runner="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/prio-check"
+cases=0
+failed=0
+declare -A covered=()
+while IFS=$'\t' read -r rule expected fixture; do
+    [[ -n $rule ]] || continue
+    cases=$((cases + 1))
+    covered["$rule:$expected"]=1
+    rc=0
+    actual=$(printf '%s\n' "$fixture" | "$runner" "$rule") || rc=$?
+    if [[ $expected == PASS ]]; then
+        wanted_rc=0
+        wanted="PRIO-G${rule#g}: PASS: OK"
+    else
+        wanted_rc=1
+        wanted="PRIO-G${rule#g}: FAIL: CONDITION_FALSE"
+    fi
+    if [[ $rc == "$wanted_rc" && $actual == "$wanted" ]]; then
+        printf 'case=%s rule=%s expected=%s: PASS\n' "$cases" "$rule" "$expected"
+    else
+        failed=$((failed + 1))
+        printf 'case=%s rule=%s expected=%s: FAIL rc=%s output=%q fixture=%q\n' "$cases" "$rule" "$expected" "$rc" "$actual" "$fixture"
+    fi
+done <<'FIXTURES'
+g1	PASS	{"eligible":[{"id":"later","approved":true,"p":3,"seq":0},{"id":"first","approved":true,"p":2,"seq":1},{"id":"unapproved","approved":false,"p":2,"seq":0}],"selected":"first"}
+g1	FAIL	{"eligible":[{"id":"later","approved":true,"p":3,"seq":0},{"id":"first","approved":true,"p":2,"seq":1}],"selected":"later"}
+g2	PASS	{"version":2,"expected":2,"winners":1,"active":["a"],"atom":"a","restored":["a"]}
+g2	FAIL	{"version":2,"expected":1,"winners":1,"active":["a"],"atom":"a","restored":["a"]}
+g3	PASS	{"grant":{"scope":"criterion","session":"s","atom":"a","version":1,"goal":"g","path":"bin","role":"builder","inputs":[]},"actual":{"scope":"criterion","session":"s","atom":"a","version":1,"goal":"g","path":"bin","role":"builder","inputs":[]},"current":"criterion","roleAllowed":true}
+g3	FAIL	{"grant":{"scope":"criterion","path":"bin"},"actual":{"scope":"criterion","path":"other"},"current":"criterion","roleAllowed":true}
+g4	PASS	{"required":["a:criterion:1"],"kept":["a:criterion:1"],"proof":[{"key":"a:criterion:1","rc":0,"expected":"ok","observed":"ok","digest":"abc","live":"abc","cmd":"verify"}]}
+g4	FAIL	{"required":["a:criterion:1"],"kept":["a:criterion:1"],"proof":[{"key":"a:criterion:1","rc":0,"expected":"ok","observed":"ok","digest":"abc","live":"changed","cmd":"verify"}]}
+g5	PASS	{"before":"a","after":"a","starts":0,"msg":"m","kind":"add","parent":"goal","queue":[{"id":"m","parent":"goal"}],"ack":true}
+g5	FAIL	{"before":"a","after":"a","starts":0,"msg":"m","kind":"add","parent":"goal","queue":[{"id":"m","parent":"goal"},{"id":"m","parent":"goal"}],"ack":true}
+g6	PASS	{"snapshot":{"atom":"a","open":["criterion"]},"accepted":false,"event":"hold","starts":0,"retained":true}
+g6	FAIL	{"snapshot":{"atom":"a","open":["criterion"]},"accepted":false,"event":"hold","starts":1,"retained":true}
+g7	PASS	{"op":"goal:subject:verify","canonical":"goal:subject:verify","reserved":0,"freshResult":false,"budgetOK":true,"failures":1,"newBasis":true}
+g7	FAIL	{"op":"goal:subject:verify","canonical":"goal:subject:verify","reserved":0,"freshResult":false,"budgetOK":true,"failures":2,"newBasis":true}
+g8	PASS	{"sent":true,"lang":"ru","newStartsBeforeReply":0,"waitedForGate":false,"actionLines":0,"ownerNeeded":false}
+g8	FAIL	{"sent":true,"lang":"ru","newStartsBeforeReply":1,"waitedForGate":false,"actionLines":0,"ownerNeeded":false}
+g9	PASS	{"actualType":"audit","orderedType":"audit","recipient":"owner","orderedRecipient":"owner","detected":"ru","orderedLang":"ru","explicitOverride":false}
+g9	FAIL	{"actualType":"audit","orderedType":"audit","recipient":"owner","orderedRecipient":"owner","detected":"en","orderedLang":"en","explicitOverride":false}
+g10	PASS	{"accepted":["criterion"],"promised":["criterion"],"open":0,"queuedDue":0,"tails":0,"bd":0,"workers":0,"guardRC":0,"repoRequired":false}
+g10	FAIL	{"accepted":["criterion"],"promised":["criterion"],"open":0,"queuedDue":0,"tails":1,"bd":0,"workers":0,"guardRC":0,"repoRequired":false}
+FIXTURES
+for number in {1..10}; do
+    for expected in PASS FAIL; do
+        if [[ ${covered["g$number:$expected"]:-0} != 1 ]]; then
+            failed=$((failed + 1))
+            printf 'FAIL: missing fixture rule=g%s expected=%s\n' "$number" "$expected"
+        fi
+    done
+done
+if [[ $cases != 20 ]]; then
+    failed=$((failed + 1))
+    printf 'FAIL: expected 20 cases, observed %s\n' "$cases"
+fi
+printf 'P2 rules=10 cases=%s failed=%s\n' "$cases" "$failed"
+[[ $failed == 0 ]]
