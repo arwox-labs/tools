@@ -11,6 +11,7 @@ import sys
 
 BIN_PREFIXES = ("architect-", "codex-", "shell-", "todo-", "wave-")
 STAGED_PREFIXES = ("opencode-plugins/", *("bin/" + prefix for prefix in BIN_PREFIXES))
+ARCHITECT_RULE_SUFFIX = "/architect-confirmation.md"
 PROTECTED_ROOTS = ("/root/.config/opencode/", "/root/.codex/", "/root/.agents/")
 CONFIG_PREFIXES = (".config/opencode/", ".codex/", ".agents/")
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
@@ -25,7 +26,8 @@ def protected_path(path, repo, config):
     relative = absolute.relative_to(repo)
     parts = relative.parts
     name = relative.as_posix()
-    if repo == Path("/root") or name.startswith(CONFIG_PREFIXES):
+    if (repo == Path("/root") or name.startswith(CONFIG_PREFIXES)
+            or name.endswith(ARCHITECT_RULE_SUFFIX)):
         return name
     if Path(path).is_absolute() and config in absolute.parents:
         return str(absolute)
@@ -122,7 +124,8 @@ def main():
             for path in staged.split(b"\0")[:-1]:
                 relative = os.fsdecode(path)
                 absolute = str(repo / relative)
-                if absolute.startswith(PROTECTED_ROOTS) or relative.startswith(STAGED_PREFIXES):
+                if (absolute.startswith(PROTECTED_ROOTS) or relative.startswith(STAGED_PREFIXES)
+                        or relative.endswith(ARCHITECT_RULE_SUFFIX)):
                     staged_paths[absolute] = relative
         explicit_paths = dict.fromkeys(
             name for path in args.paths if (name := protected_path(path, repo, config)) is not None

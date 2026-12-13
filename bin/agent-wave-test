@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+wave=$(dirname -- "${BASH_SOURCE[0]}")/agent-wave
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$scratch"' EXIT
+
+mkdir -p "$scratch"/{stubs,cards,empty,pool,locks,slow}
+touch "$scratch/cards/a.md" "$scratch/cards/b space.md" "$scratch/cards/ignored.txt"
+mkdir "$scratch/cards/directory.md"
+touch "$scratch"/pool/{a,b,c,d,e}.md "$scratch"/locks/{recover,busy}.md "$scratch/slow/tree.md"
+export WAVE_TEST_DIR=$scratch PATH="$scratch/stubs:$PATH"
+
+cat > "$scratch/stubs/codex-role" <<'STUB'
+#!/usr/bin/env bash
+set -u
+card=${2##*/}
+card=${card%.md}
+printf '%s\n' "$card" >> "$WAVE_TEST_DIR/calls"
+case ${WAVE_TEST_MODE:-ok} in
+    fail)
+        if [[ $card == 'b space' ]]; then
+            printf 'diagnostic on stderr\n' >&2
+            printf 'RUNNER role=builder rc=1'
+            exit 1
+        fi
+        ;;
+    pool)
+        printf 'start\n' >> "$WAVE_TEST_DIR/events"
+        sleep .2
+        printf 'end\n' >> "$WAVE_TEST_DIR/events"
+        ;;
+    lock)
+        if [[ $card == busy || ! -e $WAVE_TEST_DIR/retry-$card ]]; then
+            touch "$WAVE_TEST_DIR/retry-$card"
+            printf 'lock busy (pid 42)\n' >&2
+            exit 3
+        fi
+        ;;
+    tree)
+        timeout 60 bash -c '
+            printf "%s\n" "$$" > "$WAVE_TEST_DIR/nested-pid"
+            sleep 60 &
+            printf "%s\n" "$!" > "$WAVE_TEST_DIR/leaf-pid"
+            wait
+        '
+        ;;
+esac
+printf 'RUNNER role=builder model=stub rc=0 bytes=42\n'
+STUB
+chmod +x "$scratch/stubs/codex-role"
+
+passed=0 failed=0
+check() {
+    local name=$1
+    shift
+    if "$@"; then
+        (( passed += 1 ))
+    else
+        printf 'FAIL %s (exit %s)\n%s\n' "$name" "$rc" "$output" >&2
+        (( failed += 1 ))
+    fi
+}
+
+run_wave() {
+    local mode=$1 cards=$2 out=$3
+    shift 3
+    output=$(WAVE_TEST_MODE=$mode bash "$wave" "$scratch/$cards" \
+        --role builder --project "$scratch" --out "$scratch/$out" "$@" 2>&1)
+    rc=$?
+}
+
+dry_run_ok() {
+    [[ $rc == 0 && $(grep -c '^codex-role builder ' <<< "$output") == 2 &&
+        $output == *'b\ space.md'* && ! -e $scratch/calls && ! -e $scratch/dry ]]
+}
+
+success_ok() {
+    [[ $rc == 0 && $output == *'AGENT-WAVE total=2 ok=2 failed=0 lock=0'* &&
+        $output == *'a START'* && $output == *'b space RUNNER role=builder model=stub rc=0 bytes=42'* &&
+        $(wc -l < "$scratch/calls") == 2 && -f "$scratch/ok/b space.log" ]]
+}
+
+failure_ok() {
+    [[ $rc == 1 && $output == *'AGENT-WAVE total=2 ok=1 failed=1 lock=0'* &&
+        $output == *'b space RUNNER role=builder rc=1'* ]] &&
+        grep -qx 'diagnostic on stderr' "$scratch/fail/b space.log"
+}
+
+empty_ok() {
+    [[ $rc == 3 && ! -e $scratch/empty-out ]]
+}
+
+clamp_ok() {
+    [[ $rc == 0 && $output == *'--parallel 20 clamped to 10'* ]]
+}
+
+pool_ok() {
+    [[ $rc == 0 && $output == *'AGENT-WAVE total=5 ok=5 failed=0 lock=0'* ]] &&
+        awk '/^start$/ { active++; if (active > peak) peak = active; count++ }
+            /^end$/ { active-- }
+            END { exit !(count == 5 && peak == 2 && active == 0) }' "$scratch/events"
+}
+
+retry_ok() {
+    [[ $rc == 1 && $output == *'recover RUNNER role=builder model=stub rc=0'* &&
+        $(grep -cx recover "$scratch/calls") == 2 &&
+        $(grep -c 'lock busy' "$scratch/lock-out/recover.log") == 1 &&
+        $elapsed -ge 20 ]]
+}
+
+lock_ok() {
+    [[ $rc == 1 && $output == *'AGENT-WAVE total=2 ok=1 failed=1 lock=1'* &&
+        $output == *'busy LOCK'* && $(grep -cx busy "$scratch/calls") == 2 ]]
+}
+
+timeout_ok() {
+    local pid state path
+    [[ $rc == 1 && $output == *'tree TIMEOUT'* &&
+        $output == *'AGENT-WAVE total=1 ok=0 failed=1 lock=0'* ]] || return 1
+    for path in "$scratch"/{nested,leaf}-pid; do
+        [[ -s $path ]] || return 1
+        read -r pid < "$path"
+        state=$(ps -o state= -p "$pid")
+        [[ -z $state || $state == Z ]] || return 1
+    done
+}
+
+run_wave ok cards dry --dry-run
+check dry-run dry_run_ok
+run_wave ok cards ok
+check success success_ok
+run_wave fail cards fail
+check failure failure_ok
+run_wave ok empty empty-out
+check empty empty_ok
+run_wave ok cards clamp --parallel 20 --dry-run
+check cap clamp_ok
+run_wave pool pool pool-out --parallel 2
+check pool pool_ok
+started=$SECONDS
+run_wave lock locks lock-out --timeout 30
+elapsed=$((SECONDS - started))
+check retry retry_ok
+check lock lock_ok
+run_wave tree slow slow-out --timeout 1
+check timeout timeout_ok
+
+printf 'agent-wave-test: %s passed, %s failed\n' "$passed" "$failed"
+(( failed == 0 ))

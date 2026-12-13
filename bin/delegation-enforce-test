@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+const assert = require("node:assert/strict");
+
+async function main() {
+  const { setup } = await import("../opencode-plugins/delegation-enforce/index.js");
+  const sessionID = "ses_delegation_enforce_test";
+  const overBudget = "session=test shell_budgeted=60 codex=0 verdict=FAIL\nGATE: block delegation audit failed\n";
+  const budget25 = overBudget.replace("shell_budgeted=60", "shell_budgeted=25");
+  const denial = {
+    name: "Delegation",
+    message: "DELEGATION[DENY]: own_work=60 runs=0: launch work through codex-role (tools/bin/codex-role) or record DELEGATION-EXEMPT",
+  };
+
+  async function fixture({
+    rc = 1, stdout = overBudget, killed = false, offFile = false, env = {},
+    register = async () => {}, getParentID = () => null,
+  } = {}) {
+    let before;
+    const calls = [];
+    await setup({ tool: { hook: async (event, handler) => {
+      before = handler;
+      await register(handler);
+      assert.equal(event, "execute.before");
+    } } }, {
+      env: { OPENCODE_SESSION_ID: "stale-session", ...env },
+      fileExists: (path) => offFile && path === "/root/workspaces/tools/state/delegation-enforce.off",
+      getParentID: async (id) => {
+        assert.equal(id, sessionID);
+        return getParentID();
+      },
+      runGate: async (...args) => {
+        calls.push(args);
+        if (rc === 0) return { stdout };
+        throw Object.assign(new Error("gate failed"), { code: rc, stdout, killed });
+      },
+    });
+    assert.equal(typeof before, "function");
+    return {
+      calls,
+      run: (tool = "shell", command) => before({ tool, sessionID }, { args: { command } }),
+    };
+  }
+
+  const tests = [
+    ["blocks over-budget work without a Codex launch", async () => {
+      const { run, calls } = await fixture();
+      for (const tool of ["shell", "bash", "write", "edit", "execute", "subagent", "task"]) {
+        await assert.rejects(() => run(tool), denial);
+      }
+      assert.deepEqual(calls[0], ["/root/workspaces/tools/bin/delegation-gate", [], {
+        env: { OPENCODE_SESSION_ID: sessionID },
+        timeout: 20_000,
+        killSignal: "SIGKILL",
+      }]);
+      const launch = "/root/workspaces/tools/bin/codex-role builder docs/atom.md";
+      await run("shell", launch);
+      await assert.rejects(() => run("shell", launch + " && git status"), denial);
+      const json = await fixture({ rc: 2, stdout: '{"verdict":"FAIL","codex":0,"shell_budgeted":60}\nGATE: block delegation audit failed\n' });
+      await assert.rejects(() => json.run(), denial);
+    }],
+    ["allows a session with Codex launches", async () => {
+      const { run, calls } = await fixture({ stdout: overBudget.replace("codex=0", "codex=3") });
+      await run();
+      assert.equal(calls.length, 1);
+    }],
+    ["allows work within budget", async () => {
+      for (const budget of [10, 20]) {
+        const { run, calls } = await fixture({ stdout: overBudget.replace("=60", `=${budget}`) });
+        await run();
+        assert.equal(calls.length, 1);
+      }
+    }],
+    ["allows gate exit 0", async () => {
+      const { run, calls } = await fixture({ rc: 0 });
+      await run();
+      assert.equal(calls.length, 1);
+      const passVerdict = await fixture({ stdout: overBudget.replace("verdict=FAIL", "verdict=PASS") });
+      await passVerdict.run();
+      assert.equal(passVerdict.calls.length, 1);
+    }],
+    ["allows a timeout or unparseable audit result", async () => {
+      for (const options of [{ killed: true }, { stdout: "{" }, { stdout: "codex=0 shell_budgeted=60bad" }]) {
+        const { run, calls } = await fixture(options);
+        await run();
+        assert.equal(calls.length, 1);
+      }
+      const missingSession = await fixture({ getParentID: () => undefined });
+      await missingSession.run();
+      assert.equal(missingSession.calls.length, 0);
+      const unavailableDatabase = await fixture({ getParentID: () => { throw new Error("database unavailable"); } });
+      await unavailableDatabase.run();
+      assert.equal(unavailableDatabase.calls.length, 0);
+    }],
+    ["honors the kill-switch file", async () => {
+      const { run, calls } = await fixture({ offFile: true });
+      await run();
+      assert.equal(calls.length, 0);
+    }],
+    ["honors the environment switch", async () => {
+      const { run, calls } = await fixture({ env: { DELEGATION_ENFORCE_OFF: "1" } });
+      await run();
+      assert.equal(calls.length, 0);
+    }],
+    ["stays inert before successful registration and after rejection", async () => {
+      const invokeDuringRegistration = async (before) => before({ tool: "shell", sessionID });
+      const registered = await fixture({ register: invokeDuringRegistration });
+      assert.equal(registered.calls.length, 0);
+      await assert.rejects(() => registered.run(), denial);
+      const rejected = await fixture({ register: async (before) => {
+        await invokeDuringRegistration(before);
+        throw new Error("registration failed");
+      } });
+      await rejected.run();
+      assert.equal(rejected.calls.length, 0);
+    }],
+    ["allows rule-67 tools", async () => {
+      const { run, calls } = await fixture();
+      for (const tool of ["todowrite", "read", "grep", "glob", "skill", "webfetch", "question"]) {
+        await run(tool);
+      }
+      assert.equal(calls.length, 0);
+    }],
+    ["allows a non-work tool", async () => {
+      const { run, calls } = await fixture();
+      await run("clock");
+      assert.equal(calls.length, 0);
+    }],
+    ["blocks budget 25 on a root session without Codex launches", async () => {
+      const { run } = await fixture({ stdout: budget25 });
+      await assert.rejects(() => run(), { ...denial, message: denial.message.replace("own_work=60", "own_work=25") });
+    }],
+    ["allows budget 25 on a child session without Codex launches", async () => {
+      const { run, calls } = await fixture({ stdout: budget25, getParentID: () => "ses_parent" });
+      for (const tool of ["shell", "bash", "write", "edit", "execute", "subagent", "task"]) {
+        assert.equal(await run(tool), null);
+      }
+      assert.equal(calls.length, 0);
+    }],
+    ["allows budget 25 with a shell limit of 30", async () => {
+      const { run, calls } = await fixture({ stdout: budget25, env: { DELEGATION_SHELL_LIMIT: "30" } });
+      await run();
+      assert.equal(calls.length, 1);
+    }],
+  ];
+
+  let failed = 0;
+  for (const [name, test] of tests) {
+    try {
+      await test();
+    } catch (error) {
+      failed++;
+      console.error(name, error);
+    }
+  }
+  console.log(`delegation-enforce-test: ${tests.length - failed} passed, ${failed} failed`);
+  process.exitCode = failed ? 1 : 0;
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
