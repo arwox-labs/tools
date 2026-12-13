@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Verify wave-plan through its command-line interface."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+
+PLANNER = Path(__file__).with_name("wave-plan")
+
+
+def item(item_id, status="pending", deps=(), files=()):
+    return {"id": item_id, "status": status, "deps": deps, "files": files}
+
+
+def check(source, expected, args=(), status=0, stderr=""):
+    result = subprocess.run(
+        [PLANNER, *args], input=source, text=True, capture_output=True, check=False
+    )
+    if stderr is None:
+        stderr_matches = result.stderr.startswith("wave-plan: ")
+    else:
+        stderr_matches = result.stderr == stderr
+    if result.returncode == status and result.stdout == expected and stderr_matches:
+        return True
+    print(
+        f"{args}: expected exit {status}, stdout {expected!r}, stderr {stderr!r}; "
+        f"got exit {result.returncode}, stdout {result.stdout!r}, stderr {result.stderr!r}",
+        file=sys.stderr,
+    )
+    return False
+
+
+def todo(*items):
+    return json.dumps({"items": items})
+
+
+def main():
+    six = todo(*(item(name, files=[name]) for name in "abcdef"))
+    conflicts = todo(
+        item("busy-file", files=["busy.py"]),
+        item("first", deps=["done"], files=["shared.py"]),
+        item("overlap", files=["shared.py", "free.py"]),
+        item("free", files=["free.py"]),
+        item("waiting", deps=["first"]),
+        item("missing", deps=["unknown"]),
+        item("failed-dep", deps=["failed"]),
+        item("cancelled-dep", deps=["cancelled"]),
+        item("running", "in_progress", files=["busy.py"]),
+        item("done", "completed", files=["shared.py"]),
+        item("failed", "failed"),
+        item("cancelled", "cancelled"),
+    )
+    cases = [
+        check(six, "READY=6 ACTIVE=0 CAP=7 N=6\nWAVE=a,b,c,d,e,f\n"),
+        check(
+            six,
+            "READY=6 ACTIVE=2 CAP=4 N=3\nWAVE=a,b,c\n",
+            ("--file", "/dev/stdin", "--active", "2", "--session-max", "6",
+             "--swarm-max", "5", "--per-agent", "2"),
+        ),
+        check(conflicts, "READY=2 ACTIVE=0 CAP=7 N=2\nWAVE=first,free\n"),
+        all([
+            check(six, "READY=6 ACTIVE=15 CAP=0 N=0\nWAVE=-\n",
+                  ("--active", "15"), status=3, stderr="WAVE: no slots\n"),
+            check(six, "READY=6 ACTIVE=16 CAP=-1 N=0\nWAVE=-\n",
+                  ("--active", "16"), status=3, stderr="WAVE: no slots\n"),
+            check(six, "READY=6 ACTIVE=2 CAP=1 N=1\nWAVE=a\n",
+                  ("--active", "2", "--swarm-max", "1")),
+        ]),
+        all([
+            check("{", "", status=2, stderr=None),
+            check('{"items": [], "extra": NaN}', "", status=2, stderr=None),
+            check(todo(item("bad", "unknown")), "", status=2, stderr=None),
+        ]),
+    ]
+    passed = sum(cases)
+    failures = len(cases) - passed
+    print(f"wave-plan-test: {passed} passed, {failures} failed")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

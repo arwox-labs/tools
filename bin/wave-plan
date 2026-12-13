@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Select the next wave from a JSON todo list."""
+
+import argparse
+import json
+import sys
+
+
+STATUSES = {"pending", "in_progress", "completed", "failed", "cancelled"}
+
+
+def reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def read_items(todo):
+    if not isinstance(todo, dict) or not isinstance(todo.get("items"), list):
+        raise ValueError("expected an object with an items array")
+
+    items = {}
+    for item in todo["items"]:
+        if not isinstance(item, dict):
+            raise ValueError("each item must be an object")
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id or item_id in items:
+            raise ValueError("each item must have a unique nonempty string id")
+        status = item.get("status")
+        if not isinstance(status, str) or status not in STATUSES:
+            raise ValueError(f"{item_id}: unknown status {status!r}")
+        for field in ("deps", "files"):
+            values = item.get(field)
+            if not isinstance(values, list) or not all(
+                isinstance(value, str) for value in values
+            ):
+                raise ValueError(f"{item_id}: {field} must be an array of strings")
+        items[item_id] = item
+    return items
+
+
+def plan_wave(items, active, swarm_max, session_max, per_agent):
+    completed = {item_id for item_id, item in items.items() if item["status"] == "completed"}
+    occupied = {
+        path
+        for item in items.values()
+        if item["status"] == "in_progress"
+        for path in item["files"]
+    }
+
+    selected = []
+    for item_id, item in items.items():
+        if item["status"] != "pending" or not completed.issuperset(item["deps"]):
+            continue
+        if occupied.isdisjoint(item["files"]):
+            selected.append(item_id)
+            occupied.update(item["files"])
+
+    ready = len(selected)
+    cap = min(swarm_max, session_max - active)
+    n = min((ready + per_agent - 1) // per_agent, max(0, cap))
+    return ready, cap, selected[:n]
+
+
+def selftest():
+    pending = {"status": "pending", "deps": [], "files": ["shared.py"]}
+    independent = {**pending, "files": ["other.py"]}
+    cases = [
+        ("empty", {}, (0, 7, 15, 1), (0, 7, [])),
+        (
+            "dependencies",
+            {
+                "done": {**pending, "status": "completed"},
+                "ready": {**pending, "deps": ["done"]},
+                "blocked": {**independent, "deps": ["ready"]},
+            },
+            (0, 7, 15, 1),
+            (1, 7, ["ready"]),
+        ),
+        (
+            "file conflicts",
+            {
+                "blocked": pending,
+                "first": independent,
+                "second": independent,
+                "busy": {**pending, "status": "in_progress"},
+            },
+            (1, 7, 15, 1),
+            (1, 7, ["first"]),
+        ),
+        (
+            "items per agent",
+            {"a": pending, "b": independent, "c": {**pending, "files": []}},
+            (0, 7, 15, 2),
+            (3, 7, ["a", "b"]),
+        ),
+        ("no slots", {"a": pending}, (16, 7, 15, 1), (1, -1, [])),
+    ]
+
+    failures = 0
+    for name, items, limits, expected in cases:
+        actual = plan_wave(items, *limits)
+        if actual != expected:
+            print(f"{name}: expected {expected!r}, got {actual!r}", file=sys.stderr)
+            failures += 1
+    print(f"wave-plan-selftest: {len(cases) - failures} passed, {failures} failed")
+    return int(bool(failures))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--file")
+    parser.add_argument("--active", type=int, default=0)
+    parser.add_argument("--swarm-max", type=int, default=7)
+    parser.add_argument("--session-max", type=int, default=15)
+    parser.add_argument("--per-agent", type=int, default=1)
+    parser.add_argument("--selftest", action="store_true")
+    args = parser.parse_args()
+    if args.per_agent < 1:
+        parser.error("--per-agent must be positive")
+    if args.selftest:
+        return selftest()
+
+    try:
+        if args.file is None:
+            todo = json.load(sys.stdin, parse_constant=reject_json_constant)
+        else:
+            with open(args.file, encoding="utf-8") as source:
+                todo = json.load(source, parse_constant=reject_json_constant)
+        items = read_items(todo)
+    except (OSError, ValueError) as error:
+        print(f"wave-plan: {error}", file=sys.stderr)
+        return 2
+
+    ready, cap, wave = plan_wave(
+        items, args.active, args.swarm_max, args.session_max, args.per_agent
+    )
+    print(f"READY={ready} ACTIVE={args.active} CAP={cap} N={len(wave)}")
+    print(f"WAVE={','.join(wave) or '-'}")
+    if cap <= 0:
+        print("WAVE: no slots", file=sys.stderr)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
