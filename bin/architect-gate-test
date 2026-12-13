@@ -10,10 +10,12 @@ import tempfile
 
 GATE = Path(__file__).resolve().with_name("architect-gate")
 GATE_PATH = "bin/architect-gate"
+RULE_PATHS = ("docs/agent-rules/global/architect-confirmation.md",
+              "docs/archived/architect-confirmation.md")
 PLUGIN = "opencode-plugins/test plugin.js"
 CONFIG_ROOT = Path("/root/.config/opencode")
 CONFIG_PATHS = (".config/opencode/AGENTS.md", ".codex/AGENTS.md", ".agents/AGENTS.md")
-NO_PROTECTED_PATH = "ARCHITECT-GATE: no protected path"
+NO_PROTECTED_PATH = "ARCHITECT-GATE: no protected path\n"
 RUN_WITH_TEST_HOME = """
 import runpy
 import sys
@@ -44,7 +46,7 @@ def check(repo, args, expected, diagnostic="", *, home=None, env=None, stdout=No
     )
     has_diagnostic = not diagnostic or diagnostic in result.stderr.splitlines()
     if (result.returncode != expected or not has_diagnostic
-            or (stdout is not None and result.stdout != stdout + "\n")):
+            or (stdout is not None and result.stdout != stdout)):
         raise AssertionError(
             f"expected exit {expected}, got {result.returncode}\n"
             f"expected diagnostic: {diagnostic!r}\n{result.stderr}"
@@ -96,6 +98,8 @@ def main():
         config_env = dict(os.environ, GIT_DIR=str(config_index / ".git"),
                           GIT_WORK_TREE=str(CONFIG_ROOT))
         config_agents = CONFIG_ROOT / "AGENTS.md"
+        rules_repo = root / "rules-repo"
+        subprocess.run(["git", "init", "-q", str(rules_repo)], check=True)
 
         def changed_content():
             plugin.write_bytes(b"edited after review\n")
@@ -160,6 +164,20 @@ def main():
             write_verdict(staged_verdict, (config_agents, original))
             check(CONFIG_ROOT, ["--staged", "--verdict", str(staged_verdict)], 0, env=config_env)
 
+        def staged_rules_without_verdict():
+            for name in RULE_PATHS:
+                path = stage(rules_repo, name, original)
+                check(rules_repo, ["--staged", "--verdict", absent], 1,
+                      f"ARCHITECT-GATE: missing {path}")
+
+        def staged_rules_matching_digest():
+            paths = [stage(rules_repo, name, original) for name in RULE_PATHS]
+            staged_verdict = root / "staged-rules.architect.md"
+            write_verdict(staged_verdict, *((path, original) for path in paths))
+            for path in paths:
+                path.write_bytes(b"working tree differs from index\n")
+            check(rules_repo, ["--staged", "--verdict", str(staged_verdict)], 0, stdout="")
+
         cases = [
             ("matching hash", lambda: check(repo, [PLUGIN], 0)),
             ("hash mismatch", changed_content),
@@ -180,6 +198,8 @@ def main():
             ("explicit path without verdict",
              lambda: check(repo, ["--verdict", absent, GATE_PATH], 1,
                            f"ARCHITECT-GATE: missing {GATE_PATH}")),
+            ("staged architect rules without verdict", staged_rules_without_verdict),
+            ("staged architect rules matching digest", staged_rules_matching_digest),
         ]
         failed = 0
         for name, run in cases:

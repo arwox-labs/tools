@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+bin=$(cd -- "$(dirname -- "$0")" && pwd)
+tmp=$(mktemp -d "$bin/../.agent-work/codex-role-writable-test.XXXXXX") || exit 2
+trap 'rm -rf -- "$tmp"' EXIT
+cd -- "$tmp" || exit 2
+unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID
+export ATOM_ATTEMPTS_DIR="$PWD/attempts" CODEX_ARGS_LOG="$PWD/argv"
+extra='quoted "directory" \ 🧪'
+mkdir -p bin project out external "$extra" || exit 2
+printf '## Roadmap\n- [ ] Step 1\n- [ ] Step 2\n' > atom.md
+ln -s /root/workspaces alias || exit 2
+
+cat > bin/codex <<'STUB'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$CODEX_ARGS_LOG"
+[[ ! -v CODEX_TEST_WRITE ]] || echo changed > "$CODEX_TEST_WRITE" || exit 2
+echo PASS
+STUB
+cat > bin/find <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == /root/.codex/sessions ]] && exit 0
+exec /usr/bin/find "$@"
+STUB
+chmod +x bin/codex bin/find || exit 2
+export PATH="$PWD/bin:$PATH"
+
+runner=("$bin/codex-role" builder atom.md --project project --out out)
+passed=0
+failed=0
+check() {
+    local label=$1
+    shift
+    if "$@"; then
+        ((passed+=1))
+        printf 'PASS %s\n' "$label"
+    else
+        ((failed+=1))
+        printf 'FAIL %s\n' "$label"
+    fi
+}
+
+reject() {
+    local expected=$1 output rc
+    shift
+    output=$("${runner[@]}" "$@" 2>&1)
+    rc=$?
+    [[ $rc -eq 2 && "$output" == "$expected" && ! -e "$CODEX_ARGS_LOG" ]]
+}
+
+check 'help lists --writable' grep -Fq -- '--writable DIR' < <("$bin/codex-role" --help)
+check 'missing option value' reject 'codex-role: writable dir not found: ' --writable
+check 'unknown directory' reject 'codex-role: writable dir not found: missing' --writable missing
+check 'regular file' reject 'codex-role: writable dir not found: atom.md' --writable atom.md
+for dir in /root/workspaces /root/workspaces/secrets /root/.ssh alias; do
+    check "refuses $dir" reject 'codex-role: refused writable dir' --writable "$dir"
+done
+
+write_outside_project() {
+    CODEX_TEST_WRITE="$PWD/external/changed" "${runner[@]}" --writable external --writable "$extra" >/dev/null
+}
+check 'workspace-write recognizes a change outside the project' write_outside_project
+check 'Codex receives 1 valid TOML override with the project and both extra roots' \
+    python3 - "$PWD/project" "$PWD/external" "$PWD/$extra" <<'PY'
+import os
+import sys
+import tomllib
+from pathlib import Path
+
+args = Path(os.environ["CODEX_ARGS_LOG"]).read_bytes().decode().split("\0")
+configs = [value for flag, value in zip(args, args[1:])
+           if flag == "-c" and value.startswith("sandbox_workspace_write.writable_roots=")]
+assert len(configs) == 1, configs
+roots = tomllib.loads(configs[0])["sandbox_workspace_write"]["writable_roots"]
+assert roots[0] == sys.argv[1] and roots[-2:] == sys.argv[2:], roots
+assert args[args.index("-s") + 1] == "workspace-write"
+PY
+
+printf 'codex-role-writable-test: %s passed, %s failed\n' "$passed" "$failed"
+(( failed == 0 ))

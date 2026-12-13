@@ -5,18 +5,33 @@ usage() {
   printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir> | tail-guard --complete --session <id> --passport <path> [--processes <count>]\n'
 }
 
+defer_completion() {
+  printf 'TAIL-GUARD: DEFERRED reason=%s\n' "$1" >&2
+  exit 4
+}
+
 if [[ ${1-} == --complete ]]; then
   if [[ ( $# -ne 5 && $# -ne 7 ) || $2 != --session || $4 != --passport ]]; then usage >&2; exit 2; fi
   if [[ $# -eq 7 && $6 != --processes ]]; then usage >&2; exit 2; fi
   sibling_dir=$(dirname "${BASH_SOURCE[0]}")
   # fd 3 is inherited unchanged from the host, including when it is closed.
-  # The sibling owns the claim verdict and stderr; do not parse or remap it.
-  "$sibling_dir/todo-gate" --claim --provider "${TODO_PROVIDER-}" --session "$3" --task "${TODO_TASK_ID-}" </dev/null >/dev/null
+  # Capture stderr for the source error, retaining trailing newlines for replay.
+  todo_error=$(
+    "$sibling_dir/todo-gate" --claim --provider "${TODO_PROVIDER-}" --session "$3" --task "${TODO_TASK_ID-}" </dev/null 2>&1 >/dev/null
+    status=$?
+    printf '.'
+    exit "$status"
+  )
   todo_status=$?
+  todo_error=${todo_error%.}
+  if [[ $todo_status -eq 2 && ${todo_error%$'\n'} == 'TODO-GATE: ERROR reason=source_unavailable' ]]; then
+    defer_completion 'roadmap source unavailable'
+  fi
+  printf '%s' "$todo_error" >&2
   [[ $todo_status -eq 0 ]] || exit "$todo_status"
   passport=$5
-  if [[ ! -f $passport ]]; then printf 'WORK: OPEN: passport missing\n' >&2; exit 1; fi
-  last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || { printf 'WORK: OPEN: passport unreadable\n' >&2; exit 1; }
+  if [[ ! -f $passport ]]; then defer_completion 'passport missing or not a regular file'; fi
+  last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || defer_completion 'passport unreadable'
   if [[ $last_line != 'PASSPORT: PASS' ]]; then printf 'WORK: OPEN: passport is not PASS\n' >&2; exit 1; fi
   tails_tool="$sibling_dir/tails"
   if [[ ! -x $tails_tool ]]; then
@@ -59,6 +74,7 @@ fi
 
 if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
   usage
+  printf 'Exit code 4: completion deferred because a verdict source is unavailable.\n'
   exit 0
 fi
 allow_raw=0

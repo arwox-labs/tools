@@ -117,6 +117,7 @@ exit "${TAILS_RC-0}"
     for label, text, code, message in [
         ('runner metadata', 'RUNNER role=builder rc=0\n', 1, 'ANSWER-GUARD: technical line'),
         ('atom metadata', 'atom_sha=abc\n', 1, 'ANSWER-GUARD: technical line'),
+        ('blocked phrase', 'Дело не завершено\n', 1, 'TAIL-PHRASE: не завершено'),
         ('valid next', '**Дальше**\n\n1. шаг\n', 0, ''),
         ('empty next', '**Дальше**\n\nтекст\n', 1, 'TAIL-BLOCK:'),
         ('ordinary output', 'Фактический результат инструмента\n', 0, ''),
@@ -144,7 +145,8 @@ exit "${TAILS_RC-0}"
 
     # F7: environment switch only; prohibition on sentinel creation is preserved.
     claim('F7 disabled', None, 2, 'gate_off', extra={'TODO_GATE_OFF': '1'})
-    claim('F7 reenabled needs fd3', None, 2, 'source_unavailable')
+    claim('F7 reenabled needs fd3', None, 4,
+          stderr='TAIL-GUARD: DEFERRED reason=roadmap source unavailable\n')
     claim('F7 reenabled fresh record', base)
     claim('scope error propagated', dict(base, session='foreign'), 2, 'scope_mismatch')
 
@@ -172,6 +174,10 @@ exit "${TAILS_RC-0}"
 
     # Keep successful local-check coverage after F1 made real fd3 claims deny.
     approved = {'STUB_MODE': 'malformed', 'STUB_RC': '0', 'STUB_OUTPUT': ''}
+    passport.unlink()
+    claim('missing passport source', code=4, extra=approved,
+          stderr='TAIL-GUARD: DEFERRED reason=passport missing or not a regular file\n')
+    passport.write_text('PASSPORT: PASS\n')
     claim('F11 sibling permits completion', code=0, extra=approved)
     claim('F11 sibling normalized zero', code=0,
           extra=dict(approved, LIVE_PROCESSES='000'), processes='00')
@@ -179,7 +185,7 @@ exit "${TAILS_RC-0}"
           extra=dict(approved, LIVE_PROCESSES='0'), processes=None)
     for code, diagnostic in [(1, 'TODO-GATE: DENY id=x status=pending reason=pending item="x"\n'),
                              (1, 'TODO-GATE: DENY unchanged\nextra\n\n'),
-                             (2, 'TODO-GATE: ERROR reason=source_unavailable')]:
+                             (2, 'TODO-GATE: ERROR reason=unproven_source')]:
         claim('verbatim sibling stderr ' + repr((code, diagnostic)), code=code, stderr=diagnostic,
               extra=dict(approved, STUB_RC=str(code), STUB_STDERR=diagnostic))
 

@@ -1,0 +1,109 @@
+// Kill switch: set DELEGATION_ENFORCE_OFF=1 or create
+// /root/workspaces/tools/state/delegation-enforce.off.
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { promisify } from "node:util";
+
+const toolsRoot = "/root/workspaces/tools";
+const gate = toolsRoot + "/bin/delegation-gate";
+const offFile = toolsRoot + "/state/delegation-enforce.off";
+const database = "/root/.local/share/opencode/opencode.db";
+const workTools = new Set(["shell", "bash", "write", "edit", "execute", "subagent", "task"]);
+const commandTools = new Set(["shell", "bash", "execute"]);
+const execFileAsync = promisify(execFile);
+
+function isDelegationLaunch(tool, args) {
+  if (!commandTools.has(tool)) return false;
+  const command = typeof args === "string" ? args : args?.command ?? args?.cmd;
+  // Keep the recovery path open for a standalone invocation of the installed launcher.
+  return typeof command === "string" &&
+    /^\/root\/workspaces\/tools\/bin\/codex-role(?:[ \t]+[\w./:@%+=,-]+)+$/.test(command.trim());
+}
+
+function readCounts(stdout) {
+  const [line] = stdout.trim().split(/\r?\n/, 1);
+  // The gate may forward JSON itself when jq is installed.
+  if (line.startsWith("{")) return JSON.parse(line);
+  const counts = {};
+  for (const field of line.split(/\s+/)) {
+    const [key, value, extra] = field.split("=");
+    if (key !== "verdict" && key !== "codex" && key !== "shell_budgeted") continue;
+    if (Object.hasOwn(counts, key) || extra !== undefined || !value) return {};
+    if (key !== "verdict" && !/^\d+$/.test(value)) return {};
+    counts[key] = key === "verdict" ? value : Number(value);
+  }
+  return counts;
+}
+
+async function readParentID(sessionID) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    return db.prepare("SELECT parent_id FROM session_v2 WHERE id = ?").get(sessionID)?.parent_id;
+  } finally {
+    db.close();
+  }
+}
+
+export function createHooks({
+  runGate = execFileAsync, fileExists = existsSync, getParentID = readParentID, env = process.env,
+} = {}) {
+  async function beforeExecute(input, output) {
+    let ownWork;
+    try {
+      const tool = input?.tool ?? input?.name;
+      const sessionID = input?.sessionID;
+      if (!workTools.has(tool) || typeof sessionID !== "string" || !sessionID) return;
+      if (env.DELEGATION_ENFORCE_OFF === "1" || fileExists(offFile)) return;
+      const args = output?.args ?? input?.args ?? input?.input;
+      if (isDelegationLaunch(tool, args)) return;
+      if (await getParentID(sessionID) !== null) return null;
+
+      const configuredLimit = env.DELEGATION_SHELL_LIMIT ?? "20";
+      const shellLimit = Number(configuredLimit);
+      if (!/^\d+$/.test(configuredLimit) || !Number.isSafeInteger(shellLimit)) return;
+
+      try {
+        await runGate(gate, [], {
+          env: { ...env, OPENCODE_SESSION_ID: sessionID },
+          timeout: 20_000,
+          killSignal: "SIGKILL",
+        });
+        return;
+      } catch (error) {
+        if (error?.killed || error?.signal || (error?.code !== 1 && error?.code !== 2)) return;
+        const { verdict, codex, shell_budgeted } = readCounts(error.stdout);
+        if (verdict !== "FAIL" || codex !== 0 ||
+            !Number.isSafeInteger(shell_budgeted) || shell_budgeted <= shellLimit) return;
+        ownWork = shell_budgeted;
+      }
+    } catch {
+      return;
+    }
+
+    const error = new Error(
+      `DELEGATION[DENY]: own_work=${ownWork} runs=0: launch work through codex-role (tools/bin/codex-role) or record DELEGATION-EXEMPT`,
+    );
+    error.name = "Delegation";
+    throw error;
+  }
+
+  return { "tool.execute.before": beforeExecute };
+}
+
+export async function setup(ctx, dependencies) {
+  let active = false;
+  try {
+    const tool = ctx?.tool;
+    if (typeof tool?.hook !== "function") return;
+    const hooks = createHooks(dependencies);
+    await tool.hook("execute.before", (input, output) => {
+      if (active) return hooks["tool.execute.before"](input, output);
+    });
+    active = true;
+  } catch {
+    // Leave even a partially registered hook inert.
+  }
+}
+
+export default { id: "delegation-enforce", setup };
