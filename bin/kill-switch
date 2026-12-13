@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Emergency switch CLI with a fixed canonical sentinel."""
+import fcntl
+import os
+import stat
+import sys
+
+PATH = '/root/workspaces/tools/state/gate.off'
+
+
+def present():
+    try:
+        info = os.lstat(PATH)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError('unexpected sentinel type')
+    return True
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('on', 'off', 'status'):
+        raise ValueError('usage: kill-switch on|off|status')
+    command = sys.argv[1]
+    if command == 'status':
+        env = os.environ.get('TODO_GATE_OFF') == '1'
+        sentinel = 'unknown' if env else int(present())
+        print(f'KILL-SWITCH effective={"on" if env or sentinel else "off"} sentinel={sentinel} env={int(env)}')
+        return 0
+
+    # Lock the canonical directory inode: no additional lock file or path.
+    directory = os.open(os.path.dirname(PATH), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if command == 'on':
+            for _ in range(3):
+                try:
+                    fd = os.open(PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    if present():
+                        return 0
+                else:
+                    os.close(fd)
+                    return 0
+            raise OSError('sentinel changed during bounded creation attempts')
+        if present():
+            try:
+                os.remove(PATH)
+            except FileNotFoundError:
+                pass
+        return 0
+    finally:
+        os.close(directory)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        print(f'KILL-SWITCH: ERROR {exc}', file=sys.stderr)
+        sys.exit(2)

@@ -36,248 +36,224 @@ CASES = [
 ]
 
 
+# A2c roadmap: R1 copy; R2 claim-only chain; R3 F6/F7/F11 and protocol
+# regressions; R4 run this suite; R5 confirm the live tree remains unchanged.
+# Runtime fixtures never create a gate sentinel or read the live journal.
 OPEN = {"provider": "P", "session": "S", "task": "A", "revision": 17,
         "claim_revision": 17, "retained_ids": ["T1", "T2"],
         "items": [{"id": "T1", "content": "Build export", "status": "completed", "evidence": "E1"},
                   {"id": "T2", "content": "Verify export", "status": "in_progress"}],
         "targets": {"T1": "build@v3", "T2": "verify@v3"},
-        "checks": {"E1": {"item": "T1", "target": "build@v3", "check": "build",
+        "checks": {"E1": {"provider": "P", "session": "S", "task": "A", "revision": 17,
+                         "item": "T1", "target": "build@v3", "check": "build",
                          "result": "exit 0", "outcome": "pass"}}}
-T2 = OPEN["items"][1]
-T3 = {"id": "T3", "content": "Verify again", "status": "in_progress"}
-PASS = "TODO-GATE: PASS revision=17 open=0\n"
 ERROR = "TODO-GATE: ERROR reason=source_unavailable\n"
-CLOSED_REPORT = (
-    "## Сводка\n\n## Блок 1. Что сделано\n- Факт — результат\n\n"
-    "## Блок 2. Что это значит для вас\nВсё готово.\n\n"
-    "## Блок 3. Дальше\nШагов нет\n\nИтог: задача закрыта, вопросов к вам нет\n"
-    "Проверка: /tmp/x.md"
-)
 
 
-def deny(reason, item=T2):
-    item_id, status, content = (item[key] for key in ("id", "status", "content"))
-    return f"TODO-GATE: DENY id={item_id} status={status} reason={reason} item={json.dumps(content)}\n"
+def deny(item, reason="open"):
+    return (f"TODO-GATE: DENY id={item['id']} status={item['status']} reason={reason} "
+            f"item={json.dumps(item['content'])}\n")
 
 
-def r5_fixtures():
-    fixtures = []
-
-    def fixture(label, state, verdict, **fields):
-        record = copy.deepcopy(OPEN)
-        record["items"][1] = {**T2, "status": state, **fields}
-        fixtures.append((label, record, 1, deny(verdict, record["items"][1])))
-        return record
-
-    fixture("open", "in_progress", "open")
-    fixture("missing evidence", "completed", "missing_evidence")
-    fixture("null evidence", "completed", "missing_evidence", evidence=None)
-    fixture("blank evidence", "completed", "missing_evidence", evidence="  ")
-    fixture("foreign evidence", "completed", "invalid_evidence", evidence="E1")
-    fixture("unrecorded evidence", "completed", "invalid_evidence", evidence="unknown")
-    stale = fixture("stale target", "completed", "invalid_evidence", evidence="E2")
-    stale["checks"]["E2"] = {**OPEN["checks"]["E1"], "item": "T2", "target": "verify@v2"}
-
-    def replacement(label, why, replacement_id="T3", **fields):
-        record = fixture(label, "cancelled", why, replacement_id=replacement_id, **fields)
-        record["retained_ids"].append("T3")
-        record["targets"]["T3"] = "verify@v3"
-        record["items"].append(T3.copy())
-        return record
-
-    absent_reason = replacement("missing reason", "missing_reason")
-    absent_reason["items"][2].update(status="completed", evidence="E3")
-    absent_reason["checks"]["E3"] = {**OPEN["checks"]["E1"], "item": "T3", "target": "verify@v3"}
-    fixture("missing replacement", "cancelled", "invalid_replacement", reason="superseded")
-    replacement("foreign replacement", "invalid_replacement", "foreign", reason="superseded")
-    cyclic = replacement("cyclic replacement", "invalid_replacement", reason="superseded")
-    cyclic["items"][2].update(status="cancelled", reason="cycle", replacement_id="T2")
-    replacement("unfinished replacement", "replacement_open", reason="superseded")
-
-    for label, items, item in (
-        ("empty_list", [], {"id": "-", "status": "-", "content": ""}),
-        ("dropped_item", OPEN["items"][:1], {"id": "T2", "status": "-", "content": ""}),
-        ("duplicate_id", [OPEN["items"][0]] * 2, OPEN["items"][0]),
-    ):
-        fixtures.append((label, {**OPEN, "items": items}, 1, deny(label, item)))
-    failed = fixture("failed with evidence", "failed", "failed", evidence="E2")
-    failed["checks"]["E2"] = {**OPEN["checks"]["E1"], "item": "T2", "target": "verify@v3",
-                             "result": "exit 1", "outcome": "fail"}
-    fixture("pending", "pending", "pending")
-    fixture("invalid status", "unknown", "invalid_status")
-    finalizer = fixture("open finalizer", "in_progress", "open", content="Deliver export")
-    finalizer["targets"]["T2"] = "delivery@v3"
-    for label, record in (
-        ("unavailable evidence store", {**OPEN, "checks": None}),
-        ("malformed source", "{"),
-    ):
-        fixtures.append((label, record, 2, ERROR))
-    closed = copy.deepcopy(OPEN)
-    closed["items"][1].update(status="completed", evidence="E2")
-    closed["checks"]["E2"] = {**OPEN["checks"]["E1"], "item": "T2", "target": "verify@v3"}
-    cancelled = copy.deepcopy(absent_reason)
-    cancelled["items"][1]["reason"] = "superseded"
-    stale = {**closed, "revision": 18, "items": [*closed["items"], T3],
-             "retained_ids": ["T1", "T2", "T3"], "targets": {**closed["targets"], "T3": "verify@v3"}}
-    no_item = {"id": "-", "status": "-", "content": ""}
-    fixtures.extend([
-        ("verified completion", closed, 0, PASS),
-        ("stale approval after append", stale, 1, deny("stale_revision", no_item)),
-        ("fresh claim after append", {**stale, "claim_revision": 18}, 1, deny("open", T3)),
-        ("foreign scope", {**closed, "provider": "Q", "session": "foreign"}, 1, deny("scope_mismatch", no_item)),
-        ("verified cancellation", cancelled, 0, PASS),
-    ])
-    return fixtures, closed
+def executable(path, text):
+    path.write_text(text)
+    path.chmod(0o755)
 
 
-# R4 protocol double. Every verdict is tied to the exact fixture read from fd 3.
-GATE_DOUBLE = """#!/usr/bin/env python3
+def check_claims(scratch):
+    # Use the actual candidate chain. Only the unrelated tails store is doubled;
+    # the wrapper counters prove no journal reader is invoked for status text.
+    shutil.copy2(GUARD, scratch / "answer-guard")
+    shutil.copy2(Path(HERE, "tail-guard"), scratch / "tail-guard-impl")
+    executable(scratch / "tail-guard", r'''#!/usr/bin/env python3
 import os
 import sys
-from pathlib import Path
-
-with open(os.environ["TEST_CALLS"], "a") as calls:
-    calls.write("claim\\n")
+with open(os.environ["TEST_TAIL_CALLS"], "a") as calls:
+    calls.write("complete\n")
+if "TEST_TAIL_RC" in os.environ:
+    sys.stdout.write(os.environ.get("TEST_TAIL_OUT", ""))
+    sys.stderr.write(os.environ.get("TEST_TAIL_ERR", ""))
+    sys.exit(int(os.environ["TEST_TAIL_RC"]))
+os.execv(os.path.join(os.path.dirname(__file__), "tail-guard-impl"), ["tail-guard", *sys.argv[1:]])
+''')
+    executable(scratch / "todo-gate", r'''#!/usr/bin/env python3
+import os
+import sys
+with open(os.environ["TEST_GATE_CALLS"], "a") as calls:
+    calls.write("claim\n")
 assert sys.argv[1:] == ["--claim", "--provider", "P", "--session", "S", "--task", "A"]
 assert sys.stdin.buffer.read() == b""
-try:
-    record = os.fdopen(3, "rb")
-except OSError:
-    print("TODO-GATE: ERROR reason=source_unavailable", file=sys.stderr)
-    sys.exit(2)
-with record:
-    assert record.read() == Path(os.environ["TEST_EXPECTED_RECORD"]).read_bytes()
-code = int(os.environ["TEST_GATE_RC"])
-stream = sys.stderr if code else sys.stdout
-stream.write(os.environ["TEST_GATE_LINE"])
-sys.exit(code)
-"""
-
-
-def check_claims(entry, scratch):
-    for name in ("answer-guard", "tail-guard", "report-guard", "tails"):
-        shutil.copy2(Path(HERE, name), scratch / name)
-    gate = scratch / "todo-gate"
-    gate.write_text(GATE_DOUBLE)
-    gate.chmod(0o755)
-    calls, record, passport, tails = (scratch / name for name in ("calls", "record", "passport", "tails.json"))
-    environment = {**os.environ, "TODO_PROVIDER": "P", "TODO_SESSION_ID": "S",
-                   "TODO_TASK_ID": "A", "PASSPORT": str(passport), "LIVE_PROCESSES": "0",
-                   "TAILS_FILE": str(tails), "OPENCODE_SESSION_ID": "S",
-                   "TEST_CALLS": str(calls), "TEST_EXPECTED_RECORD": str(record)}
-    for name in ("TODO_COMPLETION_INTENT", "TODO_GATE_BYPASS", "TAIL_PERMISSIVE", "TAIL_STRICT"):
-        environment.pop(name, None)
-    if entry == "tail-complete":
-        command = [scratch / "tail-guard", "--complete", "--session", "S", "--passport", passport]
-    elif entry == "tail-guard":
-        command = [scratch / entry, "-"]
-    else:
-        command = [scratch / entry]
-    claim = CLOSED_REPORT if entry == "report-guard" else "Готово"
+if "TEST_CLAIM_RC" in os.environ:
+    # Isolate downstream tail checks from the CLI's mandatory rejection of
+    # caller-issued receipts. This double exists only in the scratch tree.
+    sys.stderr.write(os.environ.get("TEST_CLAIM_ERR", ""))
+    sys.exit(int(os.environ["TEST_CLAIM_RC"]))
+os.execv(os.environ["TEST_REAL_GATE"], ["todo-gate", *sys.argv[1:]])
+''')
+    executable(scratch / "tails", r'''#!/usr/bin/env python3
+import os
+import sys
+assert sys.argv[1:] == ["check"]
+sys.stdout.write(os.environ.get("TEST_TAILS_OUT", "TAILS: open=0 total=0\n"))
+sys.exit(int(os.environ.get("TEST_TAILS_RC", "0")))
+''')
+    passport = scratch / "passport"
+    passport.write_text("PASSPORT: PASS\n")
+    record = scratch / "record"
+    gate_calls, tail_calls = scratch / "gate-calls", scratch / "tail-calls"
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("TODO_", "TEST_", "TAIL_"))}
+    env.update(TODO_PROVIDER="P", TODO_SESSION_ID="S", TODO_TASK_ID="A",
+               PASSPORT=str(passport), LIVE_PROCESSES="0", OPENCODE_SESSION_ID="S",
+               TODO_GATE_SENTINEL=str(scratch / "absent-sentinel"),
+               TEST_REAL_GATE=str(Path(HERE, "todo-gate")),
+               TEST_GATE_CALLS=str(gate_calls), TEST_TAIL_CALLS=str(tail_calls))
     results = []
 
-    def check(name, snapshot, gate_rc, gate_line, *, text=claim, bound=True, gate_calls=1,
-              expected=None, extra_env=None, passport_text="PASSPORT: PASS\n",
-              tails_data="[]", args=None):
-        calls.write_text("")
-        passport.write_text(passport_text)
-        tails.write_text(tails_data)
-        record.write_text(snapshot if isinstance(snapshot, str) else json.dumps(snapshot))
-        env = {**environment, "TEST_GATE_RC": str(gate_rc), "TEST_GATE_LINE": gate_line}
-        for key, value in (extra_env or {}).items():
-            if value is None:
-                env.pop(key, None)
-            else:
-                env[key] = value
-        rc, diagnostic = expected if expected is not None else (gate_rc, gate_line if gate_rc else "")
-        expected_out = b"WORK: COMPLETE\n" if rc == 0 and entry == "tail-complete" else b""
-        invocation = args if args is not None else command
+    def check(name, text="Готово", snapshot=OPEN, rc=1, diagnostic=None,
+              bound=True, calls=1, gate_count=None, extra=None):
+        gate_calls.write_text("")
+        tail_calls.write_text("")
+        record.write_text(json.dumps(snapshot))
+        environment = {**env, **(extra or {})}
+        if diagnostic is None:
+            diagnostic = deny(snapshot["items"][1]) if rc == 1 else ""
         redirect = 'exec "$@" 3< "$0"' if bound else 'exec "$@" 3<&-'
-        result = subprocess.run(["bash", "-c", redirect, record, *invocation], input=text.encode(),
-                                capture_output=True, env=env, timeout=5)
-        ok = (result.returncode, result.stdout, result.stderr, calls.read_text()) == (
-            rc, expected_out, diagnostic.encode(), "claim\n" * gate_calls)
+        result = subprocess.run(["bash", "-c", redirect, str(record), str(scratch / "answer-guard")],
+                                input=text.encode(), capture_output=True, env=environment, timeout=5)
+        wanted_gate = calls if gate_count is None else gate_count
+        observed = (result.returncode, result.stdout, result.stderr,
+                    tail_calls.read_text(), gate_calls.read_text())
+        expected = (rc, b"", diagnostic.encode(), "complete\n" * calls, "claim\n" * wanted_gate)
+        ok = observed == expected
+        print(f"{'PASS' if ok else 'FAIL'} {name}")
         if not ok:
-            print(f"FAIL {entry} {name}: exit={result.returncode}, stdout={result.stdout!r}, "
-                  f"stderr={result.stderr!r}, calls={calls.read_text()!r}", file=sys.stderr)
-        if name == "bypass":
-            print(f"{entry} TODO_GATE_BYPASS=1 exit={result.returncode} "
-                  f"stdout_bytes={len(result.stdout)} stderr={result.stderr.decode().rstrip()}")
+            print(f"  observed={observed!r}\n  expected={expected!r}", file=sys.stderr)
+        if name == "F6 delivery in_progress":
+            print(f"  exit={result.returncode} {result.stderr.decode().rstrip()}")
         results.append(ok)
 
-    fixtures, closed = r5_fixtures()
-    for name, snapshot, rc, line in fixtures:
-        check(name, snapshot, rc, line)
-    check("bypass", OPEN, 1, deny("open"), extra_env={"TODO_GATE_BYPASS": "1", "TAIL_PERMISSIVE": "1"},
-          args=[scratch / entry, "--allow-raw", "-"] if entry == "tail-guard" else None)
-    check("missing reader", OPEN, 2, ERROR, bound=False)
-    check("legacy success", OPEN, 0, "GATE: pass open=0\n", expected=(2, ERROR))
-    check("bad passport", closed, 0, PASS, passport_text="PASSPORT: PASS (unverified)\n",
-          expected=(1, "WORK: OPEN: passport is not PASS\n"))
-    check("final line passport", closed, 0, PASS, passport_text="PASSPORT: PASS\nExtra\n",
-          expected=(1, "WORK: OPEN: passport is not PASS\n"))
-    check("open tail", closed, 0, PASS, tails_data='[{"id":"tail-1","text":"verify","status":"open"}]',
-          expected=(1, "WORK: OPEN: tails open\nTAILS: open=1 total=1\nOPEN tail-1 verify\n"
-                    'UNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"\n'))
-    check("missing process count", closed, 0, PASS, extra_env={"LIVE_PROCESSES": None},
-          expected=(1, "WORK: OPEN: process count unavailable\n"))
-    check("live processes", closed, 0, PASS, extra_env={"LIVE_PROCESSES": "2"},
-          expected=(1, "WORK: PROCESSES 2\n"))
-
-    if entry == "tail-complete":
-        check("conflicting process counts", closed, 0, PASS, args=[*command, "--processes", "2"],
-              expected=(1, "WORK: OPEN: conflicting process counts\n"))
-        check("equivalent process counts", closed, 0, PASS, args=[*command, "--processes", "000"])
-    else:
-        for text in (
-            "PASS", "Проверка:/tmp/check.md", "**Финализация**", "- **сДеЛаНо**",
-            "Выпущено", "Всё сделано", "задача выполнена", "Completed",
-            "PASSPORT: PASS", "Итог: все", "Status: all", "задача закрыта", "хвостов нет",
-            "Not done, but PASS", "Not completed and success", "Всё готово",
-            "Контрольная точка: обновить. Готово",
-            "Контрольная точка: обновить\n**Финализация**",
-        ):
-            check(text, OPEN, 1, deny("open"), text=text)
-        check("explicit completion intent", OPEN, 1, deny("open"), text="Экспорт доступен.",
-              extra_env={"TODO_COMPLETION_INTENT": "1"})
-        for text in ("Экспорт проверяется.", "Контрольная точка: Готово", "Not completed"):
-            check(text, OPEN, 0, "", text=text, bound=False, gate_calls=0)
-    if entry == "report-guard":
-        check("closed report with remaining step", closed, 0, PASS,
-              text=claim.replace("Шагов нет", "1. Обновить экспорт"),
-              expected=(1, "REPORT-GUARD: закрытый итог с остатком работы\n"))
-        check("report line after final", closed, 0, PASS, text=claim + "\n2. Обновить экспорт",
-              expected=(1, "REPORT-GUARD: строка после финала\n"))
-    if entry == "tail-guard":
-        check("valid terminal finalization", closed, 0, PASS, text="**Финализация**\n\n- итог")
-        check("terminal finalization without bullet", closed, 0, PASS, text="**Финализация**\n\nтекст",
-              expected=(1, "TAIL-BLOCK: Финализация requires a bullet line\n"))
+    closed = copy.deepcopy(OPEN)
+    closed["items"][1].update(status="completed", evidence="E2")
+    closed["checks"]["E2"] = {**closed["checks"]["E1"], "item": "T2", "target": "verify@v3"}
+    for status, reason in (("in_progress", "open"), ("failed", "failed"), ("pending", "pending")):
+        for content in ("Verify export", "Deliver export"):
+            record_data = copy.deepcopy(OPEN)
+            item = record_data["items"][1]
+            item.update(status=status, content=content)
+            if content.startswith("Deliver"):
+                record_data["targets"]["T2"] = "delivery@v3"
+            label = "delivery" if content.startswith("Deliver") else "work"
+            check(f"F6 {label} {status}", snapshot=record_data, diagnostic=deny(item, reason))
+            check(f"F6 intent {label} {status}", text="Экспорт доступен.", snapshot=record_data,
+                  diagnostic=deny(item, reason), extra={"TODO_COMPLETION_INTENT": "1"})
+    replacement = copy.deepcopy(OPEN)
+    replacement["items"][1].update(status="cancelled", reason="superseded", replacement_id="T3")
+    replacement["items"].append({"id": "T3", "content": "Deliver export", "status": "in_progress"})
+    replacement["retained_ids"].append("T3")
+    replacement["targets"]["T3"] = "verify@v3"
+    check("F6 unresolved replacement", snapshot=replacement,
+          diagnostic=deny(replacement["items"][1], "replacement_open"))
+    check("F6 bypass variables cannot release", extra={"TODO_GATE_BYPASS": "1", "TAIL_PERMISSIVE": "1",
+                                                       "TAIL_STRICT": "0"})
+    check("F1 missing fd", rc=2, diagnostic=ERROR, bound=False)
+    for key in ("provider", "session", "task"):
+        check(f"F2 foreign {key}", snapshot={**closed, key: "foreign"}, rc=2,
+              diagnostic="TODO-GATE: ERROR reason=scope_mismatch\n")
+    check("F5 stale revision", snapshot={**closed, "claim_revision": 16}, rc=2,
+          diagnostic="TODO-GATE: ERROR reason=stale_revision\n")
+    check("empty list", snapshot={**closed, "items": []}, rc=2,
+          diagnostic="TODO-GATE: ERROR reason=empty_list\n")
+    check("F7 kill switch claim", snapshot=closed, rc=2, bound=False,
+          diagnostic="TODO-GATE: ERROR reason=gate_off\n", extra={"TODO_GATE_OFF": "1"})
+    check("F7 kill switch status", text="Экспорт проверяется.", rc=0, calls=0, bound=False,
+          extra={"TODO_GATE_OFF": "1"})
+    check("F7 intent kill switch", text="Экспорт доступен.", rc=2, bound=False,
+          diagnostic="TODO-GATE: ERROR reason=gate_off\n",
+          extra={"TODO_GATE_OFF": "1", "TODO_COMPLETION_INTENT": "1", "TODO_GATE_BYPASS": "1"})
+    for text in ("PASS", "**Финализация**", "- **сДеЛаНо**", "Выпущено", "Всё сделано",
+                 "задача выполнена", "Completed", "PASSPORT: PASS", "Status: all",
+                 "задача закрыта", "хвостов нет", "Not done, but PASS", "Всё готово",
+                 "Completed 3/3 items", "Выполнено 3 из 3 пунктов",
+                 "Контрольная точка: обновить. Готово"):
+        check(f"claim {text}", text=text)
+    for text in ("Экспорт проверяется.", "Контрольная точка: Готово", "Not completed",
+                 "Открыт пункт T2: доставка проверяется.", "Проверка: /tmp/check.md",
+                 "Выполнено 2 из 3 пунктов.", "Completed 2/3 items.",
+                 "> Готово", "«Готово» — цитата.", 'Пример: "Completed".',
+                 "Команда `tail-guard --complete` проверяет заявление.",
+                 "```text\nГотово\n```", "~~~text\nPASSPORT: PASS\n~~~"):
+        check(f"status/example {text!r}", text=text, rc=0, calls=0, bound=False)
+    check("claim after quoted example", text="> Готово\nГотово")
+    check("text checks precede claim", text="Готово\n" * 8, calls=0,
+          diagnostic="ANSWER-GUARD: repeat-line count=8\n")
+    check("text checks precede intent", text="Статус.\n" * 8, calls=0,
+          diagnostic="ANSWER-GUARD: repeat-line count=8\n", extra={"TODO_COMPLETION_INTENT": "1"})
+    # A caller-issued receipt is never host authority. Keep the original F10
+    # downstream assertions using a claim double, and also exercise the real
+    # chain to prove the new denial takes precedence over every F10 condition.
+    untrusted = deny(closed["items"][0], "invalid_evidence")
+    claim_allowed = {"TEST_CLAIM_RC": "0"}
+    passport.write_text("PASSPORT: FAIL\n")
+    check("F10 untrusted receipt before passport", snapshot=closed, diagnostic=untrusted)
+    check("F10 bad passport", snapshot=closed, diagnostic="WORK: OPEN: passport is not PASS\n",
+          extra=claim_allowed)
+    passport.write_text("PASSPORT: PASS\n")
+    check("F10 untrusted receipt before tails", snapshot=closed, diagnostic=untrusted,
+          extra={"TEST_TAILS_RC": "1", "TEST_TAILS_OUT": "TAILS: open=1 total=1\n"})
+    check("F10 open tail", snapshot=closed,
+          extra={**claim_allowed, "TEST_TAILS_RC": "1", "TEST_TAILS_OUT": "TAILS: open=1 total=1\n"},
+          diagnostic='WORK: OPEN: tails open\nTAILS: open=1 total=1\n'
+                     'UNBLOCK: close the tail with tools/bin/tails close <id> "<evidence>"\n')
+    check("F10 untrusted receipt before live processes", snapshot=closed, diagnostic=untrusted,
+          extra={"LIVE_PROCESSES": "1"})
+    check("F10 live processes", snapshot=closed, extra={**claim_allowed, "LIVE_PROCESSES": "1"},
+          diagnostic="WORK: PROCESSES 1\n")
+    check("F10 untrusted receipt before unavailable processes", snapshot=closed, diagnostic=untrusted,
+          extra={"LIVE_PROCESSES": "unknown"})
+    check("F10 unavailable processes", snapshot=closed, extra={**claim_allowed, "LIVE_PROCESSES": "unknown"},
+          diagnostic="WORK: OPEN: process count unavailable\n")
+    # The former positive CLI fixtures are now explicitly denied; host release
+    # and sealed-plan acceptance belong to the in-process host contract.
+    check("F11 positive control", snapshot=closed, diagnostic=untrusted)
+    replacement["items"][2].update(status="completed", evidence="E3")
+    replacement["checks"]["E3"] = {**closed["checks"]["E2"], "item": "T3"}
+    check("F11 verified replacement", snapshot=replacement,
+          diagnostic=deny(replacement["items"][0], "invalid_evidence"))
+    check("F11 downstream positive control", snapshot=closed, rc=0, extra=claim_allowed)
+    check("F11 downstream verified replacement", snapshot=replacement, rc=0, extra=claim_allowed)
+    check("successful claim diagnostic unchanged", snapshot=closed, rc=0,
+          diagnostic="TODO-GATE: host diagnostic\n",
+          extra={**claim_allowed, "TEST_CLAIM_ERR": "TODO-GATE: host diagnostic\n"})
+    for code, out in ((0, ""), (0, "WORK: COMPLETE"), (0, "WORK: COMPLETE\nextra\n"),
+                      (3, "WORK: COMPLETE\n")):
+        check(f"malformed tail verdict {code} {out!r}", rc=2 if code == 0 else code, gate_count=0,
+              diagnostic="ANSWER-GUARD: completion verdict unavailable\n" if code == 0 else "",
+              extra={"TEST_TAIL_RC": str(code), "TEST_TAIL_OUT": out})
+    for code, line in ((1, deny(OPEN["items"][1])), (2, "TODO-GATE: ERROR reason=gate_off\n")):
+        check(f"verbatim verdict {code}", rc=code, diagnostic=line, gate_count=0,
+              extra={"TEST_TAIL_RC": str(code), "TEST_TAIL_ERR": line})
+        check(f"verbatim claim verdict {code}", rc=code, diagnostic=line,
+              extra={"TEST_CLAIM_RC": str(code), "TEST_CLAIM_ERR": line})
     return results
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--claims" and sys.argv[2] in (
-        "report-guard", "tail-guard", "tail-complete",
-    ):
-        entry = sys.argv[2]
-        results = []
-    elif len(sys.argv) == 1:
-        entry = "answer-guard"
-        results = []
-        env = os.environ.copy()
-        env.pop("TODO_COMPLETION_INTENT", None)
-        for name, data, expected_rc, expected_err in CASES:
-            result = subprocess.run([GUARD], input=data.encode("utf-8"), capture_output=True, env=env)
-            ok = (result.returncode, result.stdout, result.stderr) == (expected_rc, b"", expected_err)
-            if not ok:
-                print(f"FAIL {name}: {result}", file=sys.stderr)
-            results.append(ok)
-    else:
-        print("usage: answer-guard-test [--claims report-guard|tail-guard|tail-complete]", file=sys.stderr)
+    if len(sys.argv) != 1:
+        print("usage: answer-guard-test", file=sys.stderr)
         return 2
+    results = []
+    env = os.environ.copy()
+    env.pop("TODO_COMPLETION_INTENT", None)
+    for name, data, expected_rc, expected_err in CASES:
+        result = subprocess.run([GUARD], input=data.encode(), capture_output=True, env=env, timeout=5)
+        ok = (result.returncode, result.stdout, result.stderr) == (expected_rc, b"", expected_err)
+        if not ok:
+            print(f"FAIL {name}: {result}", file=sys.stderr)
+        results.append(ok)
     with tempfile.TemporaryDirectory() as directory:
-        results.extend(check_claims(entry, Path(directory)))
-    print(f"{entry}-test: {sum(results)} passed, {results.count(False)} failed")
+        results.extend(check_claims(Path(directory)))
+    print(f"answer-guard-test: {sum(results)} passed, {results.count(False)} failed")
     return int(not all(results))
 
 

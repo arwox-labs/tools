@@ -1,61 +1,198 @@
 #!/usr/bin/env bash
+# A2b/Y1 candidate fixtures. No live tools, runtime sentinel, or host state changes.
+# Y1 baseline: 42 cases / 161 assertions; retain every original scenario.
+# F1: 0 permits local closing checks, 1 emits DENY, 2 emits ERROR on stderr.
+# Receipts bind provider/session/task/revision/item/target/check/result/outcome;
+# only the host ledger and sealed plan can attest them, never caller fd 3.
 set -u
+candidate_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
+exec python3 - "$candidate_root" <<'PY'
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 
-guard="$(dirname "${BASH_SOURCE[0]}")/tail-guard"
-passed=0
-failed=0
-unset TODO_COMPLETION_INTENT
+root = Path(sys.argv[1])
+passed = failed = cases = 0
 
-check() {
-  local name=$1 expected_rc=$2 expected_text=$3 rc output
-  local -a lines
-  shift 3
-  output=$(env -u TAIL_PERMISSIVE -u TAIL_STRICT "$@" 2>&1)
-  rc=$?
-  mapfile -t lines <<< "$output"
-  if [[ $rc -eq $expected_rc && $output == *"$expected_text"* ]] &&
-    (( ${#lines[@]} <= ${max_lines:-${#lines[@]}} )); then
-    passed=$((passed + 1))
-    printf 'PASS: %s\n' "$name"
-  else
-    failed=$((failed + 1))
-    printf 'FAIL: %s (rc=%s output=%s)\n' "$name" "$rc" "$output"
-  fi
-}
+def check(label, actual, expected):
+    global passed, failed
+    if actual == expected:
+        passed += 1
+        print('PASS: ' + label)
+    else:
+        failed += 1
+        print(f'FAIL: {label}: expected {expected!r}, got {actual!r}')
 
-check "runner metadata is rejected" 1 "ANSWER-GUARD: technical line" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
-  bash -c 'printf "RUNNER role=builder … rc=0\\n" | "$1" -' _ "$guard"
+scope = dict(provider='P', session='S', task='A', revision=17)
+item = dict(id='delivery', content='Deliver candidate', status='completed', evidence='E1')
+base = dict(scope, claim_revision=17, retained_ids=['delivery'], items=[item],
+            targets={'delivery': 'candidate@v1'}, checks={'E1': dict(scope, item='delivery',
+            target='candidate@v1', check='suite', result='exit 0', outcome='pass')})
 
-check "atom sha is rejected" 1 "ANSWER-GUARD: technical line" \
-  env -u OPENCODE_SESSION_ID TAIL_PERMISSIVE=1 TODO_GATE_TODOS_JSON='[]' \
-  bash -c 'printf "atom_sha=abc\\n" | "$1" -' _ "$guard"
+with tempfile.TemporaryDirectory(prefix='a2b-tail-') as tmp:
+    tmp = Path(tmp)
+    guard = tmp / 'tail-guard'
+    shutil.copy2(root / 'bin/tail-guard', guard)
+    passport = tmp / 'passport'
+    passport.write_text('PASSPORT: PASS\n')
+    calls = tmp / 'calls'
 
-check "valid Дальше" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
-  bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
+    def script(name, text):
+        path = tmp / name
+        path.write_text('#!/usr/bin/env bash\n' + text)
+        path.chmod(0o700)
 
-check "Дальше without numbered line" 1 "TAIL-BLOCK:" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_STRICT=1 \
-  bash -c 'printf "**Дальше**\n\nтекст\n" | "$1" -' _ "$guard"
+    # The wrapper counts invocations and preserves fd 3 for the real candidate gate.
+    script('todo-gate', '''printf 'call\\n' >> "$CALL_LOG"
+if [[ ${STUB_MODE-} == malformed ]]; then
+  printf '%s' "$STUB_OUTPUT"
+  printf '%s' "${STUB_STDERR-}" >&2
+  exit "$STUB_RC"
+fi
+exec "$CANDIDATE_TODO_GATE" "$@"
+''')
+    script('tails', '''[[ $# == 1 && $1 == check ]] || exit 2
+printf '%s\\n' "${TAILS_OUTPUT-TAILS: open=0 total=0}"
+exit "${TAILS_RC-0}"
+''')
+    # Text checks below exercise tail-guard itself, without another claim surface.
+    script('answer-guard', 'cat >/dev/null\n')
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('TODO_', 'TAIL_', 'TAILS_', 'STUB_'))
+           and k not in ('LIVE_PROCESSES', 'OPENCODE_SESSION_ID')}
+    env.update(TODO_PROVIDER='P', TODO_TASK_ID='A', CALL_LOG=str(calls),
+               CANDIDATE_TODO_GATE=str(root / 'bin/todo-gate'),
+               TODO_GATE_SENTINEL=str(tmp / 'absent-gate.off'))
 
-check "default blocks text without terminal block" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
-  bash -c 'output=$(printf "Обычный ответ\n" | "$1" - 2>&1) && [[ -z $output ]]' _ "$guard"
+    def run(record=base, extra=None, processes='0', text=None):
+        calls.write_text('')
+        args = [str(guard), '-'] if text is not None else [str(guard), '--complete', '--session', 'S', '--passport', str(passport)]
+        if text is None and processes is not None:
+            args += ['--processes', processes]
+        with tempfile.TemporaryFile() as source:
+            if record is not None:
+                source.write(json.dumps(record).encode())
+                source.seek(0)
+            fd = source.fileno()
+            launch = 'fd=$1; shift; exec "$@" 3<&"$fd"' if record is not None else 'shift; exec "$@" 3<&-'
+            result = subprocess.run(['bash', '-c', launch, '_', str(fd), *args],
+                                    pass_fds=(fd,), input=text or '', text=True,
+                                    capture_output=True, env=dict(env, **(extra or {})), timeout=5)
+        return result, len(calls.read_text().splitlines())
 
-check "permissive warns on text without terminal block" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' TAIL_PERMISSIVE=1 \
-  bash -c 'output=$(printf "Обычный ответ\n" | "$1" - 2>&1) && [[ -z $output ]]' _ "$guard"
+    def claim(label, record=base, code=1, reason='invalid_evidence', item_id='delivery', stderr=None, **kwargs):
+        global cases
+        cases += 1
+        result, count = run(record, **kwargs)
+        check(label + ' code', result.returncode, code)
+        check(label + ' stdout', result.stdout, 'WORK: COMPLETE\n' if code == 0 else '')
+        check(label + ' single sibling claim', count, 1)
+        if stderr is not None:
+            check(label + ' stderr', result.stderr, stderr)
+        elif code == 0:
+            check(label + ' stderr', result.stderr, '')
+        elif code == 1 and reason:
+            denied = next(entry for entry in record['items'] if entry['id'] == item_id)
+            expected = (f"TODO-GATE: DENY id={item_id} status={denied['status']} "
+                        f"reason={reason} item={json.dumps(denied['content'])}\n")
+            check(label + ' DENY item/reason', result.stderr, expected)
+        elif code == 2:
+            check(label + ' ERROR', result.stderr, f'TODO-GATE: ERROR reason={reason}\n')
+        else:
+            check(label + ' independent diagnostic', result.stderr.startswith('WORK: '), True)
 
-check "default accepts Дальше with numbered line" 0 "" \
-  env -u OPENCODE_SESSION_ID TODO_GATE_TODOS_JSON='[]' \
-  bash -c 'printf "**Дальше**\n\n1. шаг\n" | "$1" -' _ "$guard"
+    def independent_claim(label, **kwargs):
+        # A caller-issued receipt is denied before independent closing checks.
+        claim(label + ' caller receipt', **kwargs)
+        # A successful sibling status still must pass every existing local check.
+        extra = dict(kwargs.pop('extra', {}), STUB_MODE='malformed', STUB_RC='0', STUB_OUTPUT='')
+        claim(label, code=1, reason=None, extra=extra, **kwargs)
 
-for entry in tail-guard tail-complete; do
-  if ! "$(dirname "${BASH_SOURCE[0]}")/answer-guard-test" --claims "$entry"; then
-    failed=$((failed + 1))
-  fi
-done
+    # Existing terminal/text behavior remains independent of the roadmap reader.
+    for label, text, code, message in [
+        ('runner metadata', 'RUNNER role=builder rc=0\n', 1, 'ANSWER-GUARD: technical line'),
+        ('atom metadata', 'atom_sha=abc\n', 1, 'ANSWER-GUARD: technical line'),
+        ('valid next', '**Дальше**\n\n1. шаг\n', 0, ''),
+        ('empty next', '**Дальше**\n\nтекст\n', 1, 'TAIL-BLOCK:'),
+        ('ordinary output', 'Фактический результат инструмента\n', 0, ''),
+        ('status', 'Статус: проверено 2 файла, пункт A2b открыт\n', 0, ''),
+        ('valid final', '**Финализация**\n\n- Проверено\n', 0, ''),
+    ]:
+        cases += 1
+        result, count = run(record=None, text=text, extra={'TODO_GATE_OFF': '1'})
+        check(label + ' code', result.returncode, code)
+        check(label + ' message', message in result.stdout + result.stderr, True)
+        check(label + ' no roadmap read', count, 0)
 
-printf 'tail-guard-test (terminal): %s passed, %s failed\n' "$passed" "$failed"
-(( failed == 0 ))
+    # F6: each open state, including delivery and an unresolved replacement.
+    for status, reason in [('in_progress', 'open'), ('failed', 'failed'), ('pending', 'pending')]:
+        bad = copy.deepcopy(base)
+        bad['items'][0]['status'] = status
+        claim('F6 ' + status, bad, 1, reason)
+    replacement = copy.deepcopy(base)
+    replacement['items'].insert(0, dict(id='original', content='Original delivery', status='cancelled',
+                                      reason='Replacement', replacement_id='delivery'))
+    replacement['retained_ids'].insert(0, 'original')
+    replacement['targets']['original'] = 'candidate@v1'
+    replacement['items'][1]['status'] = 'in_progress'
+    claim('F6 open replacement', replacement, 1, 'replacement_open', item_id='original')
+
+    # F7: environment switch only; prohibition on sentinel creation is preserved.
+    claim('F7 disabled', None, 2, 'gate_off', extra={'TODO_GATE_OFF': '1'})
+    claim('F7 reenabled needs fd3', None, 2, 'source_unavailable')
+    claim('F7 reenabled fresh record', base)
+    claim('scope error propagated', dict(base, session='foreign'), 2, 'scope_mismatch')
+
+    # F10: a positive roadmap cannot override any independent closing check.
+    independent_claim('F10 open tail', extra={'TAILS_RC': '1', 'TAILS_OUTPUT': 'TAILS: open=1 total=1'})
+    independent_claim('F10 contradictory tails exit', extra={'TAILS_OUTPUT': 'TAILS: open=1 total=1'})
+    independent_claim('F10 failed tails despite zero', extra={'TAILS_RC': '1'})
+    independent_claim('F10 corrupt tails', extra={'TAILS_OUTPUT': 'invalid'})
+    for content in ('PASSPORT: FAIL\n', 'PASSPORT: PASS\nextra\n', ''):
+        passport.write_text(content)
+        independent_claim('F10 failing passport ' + repr(content))
+    passport.write_text('PASSPORT: PASS\n')
+    for count in ('1', '0001', '9999999999999999999999999999999999', '-1', 'invalid', ''):
+        independent_claim('F10 process ' + repr(count), processes=count)
+    independent_claim('F10 missing count', processes=None)
+    independent_claim('F10 conflicting counts', extra={'LIVE_PROCESSES': '1'})
+    independent_claim('F10 invalid environment count', extra={'LIVE_PROCESSES': 'bad'})
+
+    # F11: the candidate CLI rejects caller-issued receipts, including replacements.
+    claim('F11 positive', base)
+    replacement['items'][1]['status'] = 'completed'
+    claim('F11 verified replacement', replacement)
+    claim('F11 normalized zero', extra={'LIVE_PROCESSES': '000'}, processes='00')
+    claim('F11 environment zero', extra={'LIVE_PROCESSES': '0'}, processes=None)
+
+    # Keep successful local-check coverage after F1 made real fd3 claims deny.
+    approved = {'STUB_MODE': 'malformed', 'STUB_RC': '0', 'STUB_OUTPUT': ''}
+    claim('F11 sibling permits completion', code=0, extra=approved)
+    claim('F11 sibling normalized zero', code=0,
+          extra=dict(approved, LIVE_PROCESSES='000'), processes='00')
+    claim('F11 sibling environment zero', code=0,
+          extra=dict(approved, LIVE_PROCESSES='0'), processes=None)
+    for code, diagnostic in [(1, 'TODO-GATE: DENY id=x status=pending reason=pending item="x"\n'),
+                             (1, 'TODO-GATE: DENY unchanged\nextra\n\n'),
+                             (2, 'TODO-GATE: ERROR reason=source_unavailable')]:
+        claim('verbatim sibling stderr ' + repr((code, diagnostic)), code=code, stderr=diagnostic,
+              extra=dict(approved, STUB_RC=str(code), STUB_STDERR=diagnostic))
+
+    # Exit status is authoritative; stdout is not a second claim protocol.
+    for code, output in [(0, ''), (0, 'TODO-GATE: PASS revision=17 open=0'),
+                         (0, 'TODO-GATE: PASS revision=17 open=0\n\n'),
+                         (0, 'TODO-GATE: PASS revision=17 open=0\nnoise\n'),
+                         (1, 'TODO-GATE: PASS revision=17 open=0\n'),
+                         (2, 'broken\n'), (3, '')]:
+        claim('malformed child ' + repr((code, output)), code=code, stderr='',
+              extra={'STUB_MODE': 'malformed', 'STUB_RC': str(code), 'STUB_OUTPUT': output})
+
+print(f'tail-guard-test: {passed} passed, {failed} failed')
+print(f'tail-guard-test: {cases} cases')
+sys.exit(1 if failed else 0)
+PY
