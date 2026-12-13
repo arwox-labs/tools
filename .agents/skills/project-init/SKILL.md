@@ -108,6 +108,8 @@ For `AGENTS.md`, the checker uses `.agent/init.json` key `agents_max_lines`; if 
 
 Also check `.agent/init.off` and preserve existing `init-flag` semantics without correcting the flag on your own. If `init.off` exists, end the run without questions or changes. Run `/root/workspaces/tools/bin/init-flag check .` and consider both its code and `STATE`/`REASON`: `ready` means the contract is current; `needs` requires checking the passport and needs; `missing` (code `10`) in `FULL` leads to creating the first flag after stack confirmation; `resync` (code `11`) permits synchronization only in `FULL`; `invalid` preserves the flag and reason; a contract-version change allows proposing missing blocks while preserving the ready configuration; conflict code `12` preserves files and requires diagnosis. No code `0` alone proves readiness.
 
+When the verdict is `READY` and the recorded stack contains `pending-decision`, run `/root/workspaces/tools/bin/init-flag write . --contract <n> --stack <confirmed>` once, then repeat `/root/workspaces/tools/bin/init-flag check .`. Never change the state to `needs` by hand.
+
 ## Classification
 
 The cascade runs only over the gaps recorded in the previous run's `gaps.md`.
@@ -146,7 +148,11 @@ For an existing project, changes to contents are limited to the following baseli
 
 - Insert the managed block from `/root/workspaces/tools/templates/gitignore.baseline` into the project `.gitignore` when it is absent.
 
+When the project has a dev/prod pair, include `promote-dev` and the `RELEASE_SHA` update in the checklist, and record the pair in the passport.
+
 The runner creates an external `draft-<ts>/` containing `architecture.md`, `gaps.md`, `report.md`, `proposal.json`, and an empty `files/`. The runner currently produces no additional finished materials or destination map. Do not apply or copy proposals into the project. If the state is `READY`, still prepare the analysis; that status does not authorize additional writes.
+
+On `READY`, refresh passport stack lines only where the facts are measurable, and record the reason for the refresh in the run report.
 
 ## FULL: empty project
 
