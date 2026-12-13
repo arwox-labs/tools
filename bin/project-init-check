@@ -141,8 +141,12 @@ try:
         if init_path.exists():
             try:
                 init_data = load_json(init_path)
-                if not isinstance(init_data, dict) or not isinstance(init_data.get("files"), list) or any(not isinstance(x, str) for x in init_data["files"]):
+                if not isinstance(init_data, dict):
                     raise ValueError("corrupt init.json")
+                files = init_data.get("files")
+                if not isinstance(files, list) or any(not isinstance(name, str) for name in files):
+                    reasons.append("missing:files")
+                    init_data = None
             except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
                 reasons.append("corrupt_init_json")
         else:
@@ -178,6 +182,8 @@ try:
                 raise OSError("cannot read AGENTS.md") from exc
         if desired_error:
             verdict, code = "INVALID", rc_for("INVALID")
+        elif "missing:files" in reasons:
+            verdict, code = "NEEDS", rc_for("NEEDS")
         elif any(reason in reasons for reason in ("corrupt_init_json", "agents_too_long", "index_missing_rules", "contract_unreadable")):
             verdict, code = "CONFLICT", rc_for("CONFLICT")
         elif len(reasons) > (1 if "missing_init_json" in reasons else 0):

@@ -6,7 +6,7 @@ template=/root/workspaces/tools/templates/project-init-passport.md
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-total=44
+total=46
 
 pass() { printf 'ok %s\n' "$1"; ok=$((ok + 1)); }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2"; }
@@ -148,14 +148,29 @@ if [[ $json_rc -ne 0 && $legacy_rc -ne 0 && $(python3 -c 'import json,sys; print
   pass readiness_parity_missing_agents
 else fail readiness_parity_missing_agents 'оба режима должны отклонить files=[] без обязательных полей и AGENTS.md'; fi
 
-empty_init="$tmp/empty_init_json"
-mkdir -p "$empty_init/.agent" "$empty_init/docs/passport"
-printf '{}\n' > "$empty_init/.agent/init.json"
-printf 'passport\n' > "$empty_init/docs/passport/init.md"
-output=$($checker --status-json "$empty_init" 2>&1); rc=$?
+incomplete_init="$tmp/incomplete_init_json"
+mkdir -p "$incomplete_init/.agent" "$incomplete_init/docs/passport"
+printf '{"files":[]}\n' > "$incomplete_init/.agent/init.json"
+printf 'passport\n' > "$incomplete_init/docs/passport/init.md"
+output=$($checker --status-json "$incomplete_init" 2>&1); rc=$?
 if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"]+" "+",".join(d["reasons"]))' <<< "$output") == *'CONFLICT corrupt_init_json'* ]]; then
-  pass empty_init_json_conflict
-else fail empty_init_json_conflict 'ожидались валидный JSON, corrupt_init_json и код 3'; fi
+  pass incomplete_init_json_conflict
+else fail incomplete_init_json_conflict 'ожидались валидный JSON, corrupt_init_json и код 3'; fi
+
+files_case="$tmp/init_json_files"
+mkdir -p "$files_case/.agent" "$files_case/docs/passport"
+printf 'passport\n' > "$files_case/docs/passport/init.md"
+: > "$files_case/AGENTS.md"
+printf '{"version":1,"stack":"test","hash":"x","init_at":"2026-01-01T00:00:00+00:00","by":"test"}\n' > "$files_case/.agent/init.json"
+output=$("$checker" --status-json "$files_case" 2>&1); rc=$?
+if [[ $rc -eq 1 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], ",".join(d["reasons"]))' <<< "$output") == 'NEEDS missing:files' ]]; then
+  pass missing_files_json_needs
+else fail missing_files_json_needs "expected NEEDS missing:files and rc 1, got rc=$rc output=$output"; fi
+printf '{' > "$files_case/.agent/init.json"
+output=$("$checker" --status-json "$files_case" 2>&1); rc=$?
+if [[ $rc -eq 3 && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], ",".join(d["reasons"]))' <<< "$output") == 'CONFLICT corrupt_init_json' ]]; then
+  pass broken_init_json_conflict
+else fail broken_init_json_conflict "expected CONFLICT corrupt_init_json and rc 3, got rc=$rc output=$output"; fi
 
 listed="$tmp/listed_file_type"
 mkdir -p "$listed/.agent" "$listed/docs/passport"
@@ -164,19 +179,19 @@ printf 'passport\n' > "$listed/docs/passport/init.md"
 : > "$listed/AGENTS.md"
 "$checker" --status-json "$listed" > "$tmp/listed-json.out" 2> "$tmp/listed-json.err"; rc=$?
 json_stdout=$(cat "$tmp/listed-json.out"); json_stderr=$(cat "$tmp/listed-json.err")
-if [[ -z $json_stdout && $json_stderr == "project-init-check: unsupported operand type(s) for /: 'PosixPath' and 'int'" && $rc -eq 5 ]]; then pass listed_file_type_json; else fail listed_file_type_json "unexpected stdout/stderr/rc: stdout=$json_stdout stderr=$json_stderr rc=$rc"; fi
+if [[ $rc -eq 1 && -z $json_stderr && $(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], ",".join(d["reasons"]))' <<< "$json_stdout") == 'NEEDS missing:files' ]]; then pass listed_file_type_json; else fail listed_file_type_json "unexpected stdout/stderr/rc: stdout=$json_stdout stderr=$json_stderr rc=$rc"; fi
 "$checker" "$listed" > "$tmp/listed-text.out" 2> "$tmp/listed-text.err"; rc=$?
 text_stdout=$(cat "$tmp/listed-text.out"); text_stderr=$(cat "$tmp/listed-text.err")
 if [[ $text_stdout == "FAIL $listed: listed file does not exist: 1" && -z $text_stderr && $rc -eq 1 ]]; then pass listed_file_type_text; else fail listed_file_type_text "unexpected stdout/stderr/rc: stdout=$text_stdout stderr=$text_stderr rc=$rc"; fi
 
-duplicate="$tmp/duplicate_corrupt_init_reason"
-mkdir -p "$duplicate/.agent" "$duplicate/docs/passport"
-printf '{}\n' > "$duplicate/.agent/init.json"
-printf 'passport\n' > "$duplicate/docs/passport/init.md"
-: > "$duplicate/AGENTS.md"
-output=$("$checker" --status-json "$duplicate" 2>&1); rc=$?
+empty_init="$tmp/empty_init_json"
+mkdir -p "$empty_init/.agent" "$empty_init/docs/passport"
+printf '{}\n' > "$empty_init/.agent/init.json"
+printf 'passport\n' > "$empty_init/docs/passport/init.md"
+: > "$empty_init/AGENTS.md"
+output=$("$checker" --status-json "$empty_init" 2>&1); rc=$?
 reasons=$(python3 -c 'import json,sys; print(",".join(json.load(sys.stdin)["reasons"]))' <<< "$output")
-if [[ $rc -eq 3 && $reasons == corrupt_init_json,corrupt_init_json ]]; then pass duplicate_corrupt_init_reason; else fail duplicate_corrupt_init_reason "expected duplicated reason and rc 3, got rc=$rc reasons=$reasons"; fi
+if [[ $rc -eq 1 && $reasons == missing:files ]]; then pass empty_init_json_reason; else fail empty_init_json_reason "expected missing:files and rc 1, got rc=$rc reasons=$reasons"; fi
 
 unicode_agents="$tmp/agents_unicode_separator"
 mkdir -p "$unicode_agents/.agent" "$unicode_agents/docs/passport"
@@ -241,6 +256,10 @@ if [[ $rc -eq 3 && "$output" == *'contract_unreadable'* && $legacy_rc -eq 3 && "
   pass contract_unreadable_both_modes
 else fail contract_unreadable_both_modes 'оба режима должны сообщить contract_unreadable и не READY'; fi
 
+error_init="$tmp/error_agents_encoding"
+mkdir -p "$error_init/.agent"
+cp "$incomplete_init/.agent/init.json" "$error_init/.agent/init.json"
+printf '\377' > "$error_init/AGENTS.md"
 if python3 - "$checker" "$tmp" <<'PY'
 import importlib.util
 import json
@@ -257,9 +276,9 @@ fixtures = {
     "READY": tmp / "status_status_json_ready",
     "NEEDS": tmp / "status_status_json_needs",
     "INVALID": tmp / "status_status_json_invalid_unknown_key",
-    "CONFLICT": tmp / "empty_init_json",
+    "CONFLICT": tmp / "incomplete_init_json",
     "OFF": tmp / "status_status_json_off",
-    "ERROR": tmp / "listed_file_type",
+    "ERROR": tmp / "error_agents_encoding",
 }
 if list(module.VERDICTS) != list(fixtures):
     raise SystemExit(1)
