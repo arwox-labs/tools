@@ -31,7 +31,7 @@ function fixture(records = new Map(), events = []) {
     },
   }
   return {
-    ctx, prompts, storage, eventsDone,
+    ctx, hooks, prompts, storage, eventsDone,
     answer(value) { text = value },
     context(binding) {
       const event = { binding, system: [] }
@@ -87,6 +87,35 @@ test("failed, stripped and mismatched tool executions cannot clear blockers", as
   f.commit(scope, 2, [completed])
   assert.throws(() => f.after(scope, "todo-write", { todos: [{ ...completed, evidence: undefined }] }), /write_unconfirmed/)
   assert.match(f.context(scope), /write_unconfirmed/)
+})
+
+test("OpenCode 2.5.1 correlates native todo writes by id and keeps errors blocked", async (t) => {
+  const f = fixture()
+  f.commit(scope, 0, [])
+  t.after(await setup(f.ctx))
+  const before = f.hooks.get("execute.before")
+  const after = f.hooks.get("execute.after")
+  const event = {
+    binding: scope,
+    tool: "todowrite",
+    sessionID: scope.session,
+    agent: "build",
+    messageID: "message",
+    id: "native-initial",
+    input: { todos: [active] },
+  }
+
+  before(event)
+  f.commit(scope, 1, [active])
+  assert.throws(() => after({ ...event, id: "foreign-call", status: "completed", result: {} }), /write_unconfirmed/)
+  assert.match(f.context(scope), /write_unconfirmed/)
+  after({ ...event, status: "completed", result: {} })
+  assert.doesNotThrow(() => before({ ...event, tool: "shell", input: { command: "pwd" } }))
+
+  const next = { ...event, id: "native-complete", input: { todos: [completed] } }
+  before(next)
+  assert.throws(() => after({ ...next, status: "error", error: { message: "tool failed" } }), /write_failed/)
+  assert.match(f.context(scope), /write_failed/)
 })
 
 test("restart restores the matching committed revision and isolates sessions, providers and tasks", async (t) => {

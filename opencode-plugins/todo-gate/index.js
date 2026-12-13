@@ -118,8 +118,9 @@ export async function setup(ctx) {
       if (state.write) throw gateError("write_unconfirmed")
       if (key) sessions.set(key, state)
       try {
-        if (!nonblank(input.callID)) throw gateError("source_unavailable")
-        state.write = { ...gateTool(scope, tool, args, read), callID: input.callID, tool }
+        const callID = input.id ?? input.callID
+        if (!nonblank(callID)) throw gateError("source_unavailable")
+        state.write = { ...gateTool(scope, tool, args, read), callID, tool }
       } catch (error) {
         state.problem = error.message
         throw error
@@ -132,10 +133,12 @@ export async function setup(ctx) {
       const scope = scopeOf(input)
       const state = sessions.get(scopeKey(scope))
       const write = state?.write
-      if (!write || write.callID !== input.callID || write.tool !== tool) throw gateError("write_unconfirmed")
+      const callID = input.id ?? input.callID
+      if (!write || write.callID !== callID || write.tool !== tool) throw gateError("write_unconfirmed")
       delete state.write
       try {
-        if (input.error || output?.error || ["error", "failed", "cancelled"].includes(output?.status)) {
+        if (input.status === "error" || input.error || output?.error ||
+            ["error", "failed", "cancelled"].includes(output?.status)) {
           throw gateError("write_failed")
         }
         const record = readRecord(read, scope)
