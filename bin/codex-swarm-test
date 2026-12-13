@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+swarm=$here/codex-swarm
+tmp=$(mktemp -d /tmp/codex-swarm-test.XXXXXXXX)
+trap 'rm -r -- "$tmp"' EXIT
+
+unset CODEX_SWARM_MAX
+export CODEX_SWARM_TIMEOUT_SECONDS=10
+export CODEX_SWARM_ROLE_BIN=$tmp/role
+export SWARM_TEST_DELAY=0.3 SWARM_TEST_GATE=0
+
+cat >"$CODEX_SWARM_ROLE_BIN" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+id=${2##*/}
+printf 'start %s\n' "$id" >>"$SWARM_TEST_EVENTS"
+if (( SWARM_TEST_GATE > 0 )); then
+    deadline=$((SECONDS + 5))
+    while (( $(wc -l <"$SWARM_TEST_EVENTS") < SWARM_TEST_GATE )); do
+        (( SECONDS < deadline )) || exit 70
+        sleep 0.02
+    done
+fi
+case "$id" in
+    01-hold.md) sleep 0.6 ;;
+    01-timeout.md) sleep 5 ;;
+    *) sleep "$SWARM_TEST_DELAY" ;;
+esac
+printf 'end %s\n' "$id" >>"$SWARM_TEST_EVENTS"
+[[ "$id" != 01-quota.md ]] || exit 29
+STUB
+chmod +x "$CODEX_SWARM_ROLE_BIN"
+
+passed=0
+fixture() {
+    name=$1
+    base=$tmp/$name
+    mkdir -p "$base/atoms"
+    export SWARM_TEST_EVENTS=$base/events
+    : >"$SWARM_TEST_EVENTS"
+}
+
+run_swarm() {
+    rc=0
+    "$swarm" "$base/atoms" --role builder --project "$base" --out "$base/out" "$@" \
+        >"$base/stdout" 2>"$base/stderr" || rc=$?
+}
+
+fail() {
+    printf 'swarm-test: %s: %s\n' "$name" "$1" >&2
+    cat "$base/stdout" "$base/stderr" "$SWARM_TEST_EVENTS" >&2
+    exit 1
+}
+
+expect() {
+    [[ "$rc" == "$1" ]] || fail "expected rc=$1, got $rc"
+    if [[ -n ${2-} ]]; then
+        [[ $(<"$base/stdout") == "$2" ]] || fail "unexpected summary"
+    fi
+}
+
+make_disjoint_cards() {
+    local index
+    for ((index = 1; index <= $1; index++)); do
+        printf '## Files\n- file-%s (edit)\n' "$index" >"$base/atoms/$index.md"
+    done
+}
+
+expect_peak() {
+    local event id active=0 peak=0
+    while read -r event id; do
+        if [[ "$event" == start ]]; then
+            active=$((active + 1))
+            if (( active > peak )); then peak=$active; fi
+        else
+            active=$((active - 1))
+        fi
+    done <"$SWARM_TEST_EVENTS"
+    (( active == 0 && peak == $1 )) || fail "expected peak $1, got $peak with $active active at exit"
+}
+
+fixture default
+make_disjoint_cards 12
+SWARM_TEST_GATE=10 run_swarm
+expect 0 'SWARM total=12 ok=12 failed=0 lock=0 queued=0 stopped=done'
+expect_peak 10
+passed=$((passed + 1))
+
+fixture overlap
+printf '## Files\n- `shared file` (create)\n' >"$base/atoms/01-hold.md"
+printf '## Files\n- ./shared file (edit)\n' >"$base/atoms/02-wait.md"
+printf '## Other\n- shared file (edit)\n' >"$base/atoms/03-empty.md"
+SWARM_TEST_GATE=2 run_swarm --parallel 2
+expect 0 'SWARM total=3 ok=3 failed=0 lock=0 queued=0 stopped=done'
+active=0
+while read -r event id; do
+    case "$event $id" in
+        'start 01-hold.md') active=1 ;;
+        'start 02-wait.md') (( active == 2 )) || fail "overlapping atom started early" ;;
+        'start 03-empty.md') (( active != 2 )) || fail "disjoint atom waited behind the overlap" ;;
+        'end 01-hold.md') active=2 ;;
+    esac
+done <"$SWARM_TEST_EVENTS"
+expect_peak 2
+passed=$((passed + 1))
+
+fixture invalid
+run_swarm --parallel 19
+expect 2
+[[ $(<"$base/stderr") == *'--parallel must be between 1 and 18'* ]] || fail "missing cap diagnostic"
+passed=$((passed + 1))
+
+fixture quota
+printf '## Files\n- shared (edit)\n' >"$base/atoms/01-quota.md"
+printf '## Files\n- shared (edit)\n' >"$base/atoms/02-wait.md"
+run_swarm --parallel 2
+expect 1 'SWARM total=2 ok=0 failed=1 lock=0 queued=1 stopped=quota'
+[[ $(<"$SWARM_TEST_EVENTS") == $'start 01-quota.md\nend 01-quota.md' ]] || fail "queue started after quota"
+[[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-quota.md 29' ]] || fail "missing quota result"
+passed=$((passed + 1))
+
+fixture ceiling
+make_disjoint_cards 20
+SWARM_TEST_GATE=18 run_swarm --parallel 18
+expect 0 'SWARM total=20 ok=20 failed=0 lock=0 queued=0 stopped=done'
+expect_peak 18
+passed=$((passed + 1))
+
+fixture env_cap
+make_disjoint_cards 6
+CODEX_SWARM_MAX=3 SWARM_TEST_GATE=3 run_swarm --parallel 18
+expect 0 'SWARM total=6 ok=6 failed=0 lock=0 queued=0 stopped=done'
+expect_peak 3
+passed=$((passed + 1))
+
+fixture dry_and_empty
+run_swarm --dry-run
+expect 2
+make_disjoint_cards 1
+run_swarm --dry-run
+expect 0
+[[ $(<"$base/stdout") == "SWARM dry-run total=1 role=builder parallel=10 project=$base"$'\n'"$base/atoms/1.md" ]] ||
+    fail "unexpected dry-run output"
+[[ ! -s "$SWARM_TEST_EVENTS" && ! -e "$base/out" ]] || fail "dry-run had side effects"
+passed=$((passed + 1))
+
+fixture timeout
+: >"$base/atoms/01-timeout.md"
+CODEX_SWARM_TIMEOUT_SECONDS=1 run_swarm
+expect 1 'SWARM total=1 ok=0 failed=1 lock=0 queued=0 stopped=done'
+[[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-timeout.md 124' ]] || fail "missing timeout result"
+passed=$((passed + 1))
+
+printf 'swarm-test: %s passed\n' "$passed"

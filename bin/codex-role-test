@@ -2,7 +2,8 @@
 set -u
 
 runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
-tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/codex-role-test.XXXXXX") || exit 2
+tmp_root=${TMPDIR:-$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work}
+tmp=$(mktemp -d "$tmp_root/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
 unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID
 export ATOM_ATTEMPTS_DIR="$tmp/attempts"
@@ -332,10 +333,6 @@ output=$(run_builder overlap CODEX_LOCK_SCOPE=third CODEX_LOCK_WAIT=0 2>&1); rc=
 check "$( [[ $rc -eq 3 && "$output" == *'lock overlap with first: first.txt'* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
     'overlapping scopes are rejected before launch'
 
-output=$(run_builder empty CODEX_LOCK_SCOPE=empty CODEX_LOCK_WAIT=0 2>&1); rc=$?
-check "$( [[ $rc -eq 3 && "$output" == *'lock exclusive: card declares no files'* && ! -e "$tmp/empty.args" ]] && echo 1 || echo 0 )" \
-    'scoped card without files is rejected before launch'
-
 output=$(run_builder overlap CODEX_LOCK_SCOPE=first CODEX_LOCK_WAIT=0 2>&1); rc=$?
 check "$( [[ $rc -eq 3 && "$output" == *'lock busy (pid '* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
     'occupied scope honors CODEX_LOCK_WAIT=0'
@@ -354,6 +351,23 @@ check "$( [[ $parallel -eq 1 && $first_rc -eq 0 && $second_rc -eq 0 &&
              ! -e "$lock_dir/first.lock" && ! -e "$lock_dir/first.files" &&
              ! -e "$lock_dir/second.lock" && ! -e "$lock_dir/second.files" ]] && echo 1 || echo 0 )" \
     'disjoint scopes run concurrently and release both locks'
+
+run_builder empty CODEX_LOCK_SCOPE=empty CODEX_TEST_FILE="$tmp/project/empty.txt" \
+    CODEX_TEST_RELEASE="$tmp/empty.release" >"$tmp/empty.log" 2>&1 &
+empty_run=$!
+deadline=$((SECONDS + 10))
+while [[ ! -f "$tmp/project/empty.txt" ]]; do
+    (( SECONDS < deadline )) || break
+    sleep 0.05
+done
+held=0
+if [[ -f "$tmp/project/empty.txt" && -s "$legacy_lock" && ! -e "$lock_dir/empty.lock" ]]; then
+    held=1
+fi
+touch "$tmp/empty.release"
+wait "$empty_run"; rc=$?
+check "$( [[ $held -eq 1 && $rc -eq 0 && ! -e "$legacy_lock" ]] && echo 1 || echo 0 )" \
+    'card without files runs under the project-wide lock even with CODEX_LOCK_SCOPE'
 
 first_output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=FAIL \
     CODEX_ARGS_LOG="$tmp/launch-first.args" PATH="$tmp/bin:$PATH" \

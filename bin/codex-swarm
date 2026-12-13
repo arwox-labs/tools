@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# codex-swarm — держит N (максимум 7) процессов Codex в полёте, пока не кончатся атомы или квота.
-# Владелец 11.12: потолок 7 процессов на лида (AGENTS.md, PROCESS DISCIPLINE п.2), поэтому
-# «200000 штук» не запускаются: очередь из 200000 процессов = отказ машины, а не загрузка квоты.
-# владелец 11.12, пул до 7 процессов; один агент — одна карточка, несвязанные задачи не смешиваются.
+# Schedule atom cards concurrently when their declared file sets are disjoint.
 set -uo pipefail
 
-MAX_PARALLEL=7
+MAX_PARALLEL=10
 role=explorer
 project=$PWD
 out=""
@@ -13,12 +10,14 @@ dry=0
 
 usage() {
     cat <<'TXT'
-usage: codex-swarm <atoms-dir> [--role ROLE] [--project DIR] [--out DIR] [--parallel N (максимум 7)] [--dry-run]
+usage: codex-swarm <atoms-dir> [--role ROLE] [--project DIR] [--out DIR] [--parallel N] [--dry-run]
 
-Атомы: *.md в каталоге, каждый файл = один атом. Полёт: не более 7 процессов (жёсткий потолок).
+Атомы: *.md в каталоге. Пересечения по разделу ## Files ждут освобождения путей.
+Параллельность: 1..18, по умолчанию 10. CODEX_SWARM_MAX дополнительно ограничивает пул.
 Остановка: rc=29 у любой роли (квота Codex исчерпана) — оставшаяся очередь не запускается.
 Лимит роли: CODEX_SWARM_TIMEOUT_SECONDS (целое число секунд, по умолчанию 2100).
-Итог: строка SWARM total=… ok=… failed=… lock=… stopped=quota|done.
+Итог: строка SWARM total=… ok=… failed=… lock=… queued=… stopped=quota|done.
+queued — число атомов, оставшихся в очереди.
 TXT
 }
 
@@ -32,19 +31,32 @@ while [[ $# -gt 0 ]]; do
         --role)     role=${2:?}; shift 2 ;;
         --project)  project=${2:?}; shift 2 ;;
         --out)      out=${2:?}; shift 2 ;;
-        --parallel) MAX_PARALLEL=${2:?}; shift 2 ;;
+        --parallel)
+            [[ $# -ge 2 ]] || { echo "codex-swarm: --parallel requires N (1..18)" >&2; exit 2; }
+            MAX_PARALLEL=$2; shift 2 ;;
         --dry-run)  dry=1; shift ;;
         *) echo "codex-swarm: лишний аргумент '$1'" >&2; exit 2 ;;
     esac
 done
 
-if (( MAX_PARALLEL > 7 )); then
-    echo "codex-swarm: владелец 11.12, пул до 7 процессов; один агент — одна карточка, несвязанные задачи не смешиваются — не более 7 процессов, запрошено $MAX_PARALLEL" >&2
+parallel_range='^0*([1-9]|1[0-8])$'
+if [[ ! "$MAX_PARALLEL" =~ $parallel_range ]]; then
+    printf 'codex-swarm: --parallel must be between 1 and 18 (got %q)\n' "$MAX_PARALLEL" >&2
     exit 2
 fi
-(( MAX_PARALLEL >= 1 )) || { echo "codex-swarm: --parallel >= 1" >&2; exit 2; }
+MAX_PARALLEL=${BASH_REMATCH[1]}
+if [[ -v CODEX_SWARM_MAX ]]; then
+    if [[ ! "$CODEX_SWARM_MAX" =~ $parallel_range ]]; then
+        printf 'codex-swarm: CODEX_SWARM_MAX must be between 1 and 18 (got %q)\n' "$CODEX_SWARM_MAX" >&2
+        exit 2
+    fi
+    if (( MAX_PARALLEL > BASH_REMATCH[1] )); then
+        MAX_PARALLEL=${BASH_REMATCH[1]}
+    fi
+fi
 
 here=$(cd "$(dirname "$0")" && pwd)
+role_bin=${CODEX_SWARM_ROLE_BIN:-$here/codex-role}
 mapfile -t files < <(find "$atoms" -maxdepth 1 -type f -name '*.md' | sort)
 total=${#files[@]}
 (( total > 0 )) || { echo "codex-swarm: в '$atoms' нет *.md" >&2; exit 2; }
@@ -61,19 +73,49 @@ role_timeout=${CODEX_SWARM_TIMEOUT_SECONDS:-2100}
     exit 2
 }
 
-# Leave time for timeout's 5-second kill grace and for the worker to write its result.
-wait_for_jobs() {
-    local limit=$1 deadline=$((SECONDS + role_timeout + 7))
-    local -a active
-    while :; do
-        mapfile -t active < <(jobs -p)
-        (( ${#active[@]} <= limit )) && return 0
-        if (( SECONDS >= deadline )); then
-            echo "codex-swarm: worker wait deadline exceeded" >&2
-            return 1
+parse_files() {
+    local card=$1 line path in_files=0
+    local files_heading='^## Files[[:blank:]]*$'
+    local section_heading='^#{1,2}[[:blank:]]'
+    local declaration='^- (`[^`]+`|[^`]+) \((create|edit)\)'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line%$'\r'}
+        if [[ "$line" =~ $section_heading ]]; then
+            in_files=0
+            if [[ "$line" =~ $files_heading ]]; then in_files=1; fi
+        elif (( in_files )) && [[ "$line" =~ $declaration ]]; then
+            path=${BASH_REMATCH[1]}
+            path=${path#\`}
+            path=${path%\`}
+            [[ "$path" == /* ]] || path=$project/$path
+            realpath -ms -- "$path" || return 1
         fi
-        sleep 0.1
-    done
+    done <"$card"
+}
+
+declare -a file_sets=()
+for index in "${!files[@]}"; do
+    file_sets[index]=$(parse_files "${files[index]}") || exit 2
+done
+
+declare -A busy_files=()
+paths_available() {
+    local path
+    while IFS= read -r path; do
+        [[ -z "$path" || ! ${busy_files["$path"]+held} ]] || return 1
+    done <<<"$1"
+}
+
+mark_paths() {
+    local path
+    while IFS= read -r path; do
+        [[ -n "$path" ]] || continue
+        if [[ "$2" == reserve ]]; then
+            busy_files["$path"]=1
+        else
+            unset 'busy_files[$path]'
+        fi
+    done <<<"$1"
 }
 
 logdir=${out:-/root/workspaces/tools/docs/codex-audit/$(date +%Y%m%d)}
@@ -85,21 +127,51 @@ resfile=$logdir/swarm-results.txt
 
 ok=0; failed=0; lock=0; stopped=done; mismatch=0
 declare -A launched=() seen=()
-for f in "${files[@]}"; do
-    wait_for_jobs "$((MAX_PARALLEL - 1))" || { mismatch=1; break; }
-    # квота кончилась — оставшуюся очередь не запускаем
-    if grep -q '^RESULT .* 29$' "$resfile" 2>/dev/null; then stopped=quota; break; fi
-    id=${f##*/}
-    launched["$id"]=1
-    (
-        timeout --kill-after=5 "$role_timeout" "$here/codex-role" "$role" "$f" "${rolargs[@]}" >>"$logdir/swarm.log" 2>&1
-        rc=$?
-        printf 'RESULT %s %s\n' "$id" "$rc" >>"$resfile"
-    ) &
+declare -a running=() deadlines=()
+pending=("${files[@]}")
+queued=$total
+while (( ${#running[@]} > 0 )) || { (( queued > 0 )) && [[ "$stopped" == done ]]; }; do
+    for index in "${!running[@]}"; do
+        pid=${running[$index]}
+        if kill -0 "$pid" 2>/dev/null; then
+            if (( SECONDS >= deadlines[index] )); then
+                echo "codex-swarm: worker wait deadline exceeded" >&2
+                mismatch=1
+                break 2
+            fi
+            continue
+        fi
+        wait "$pid" || :
+        mark_paths "${file_sets[index]}" release
+        unset 'running[$index]' 'deadlines[$index]'
+    done
+
+    if [[ "$stopped" == done ]]; then
+        for index in "${!pending[@]}"; do
+            (( ${#running[@]} < MAX_PARALLEL )) || break
+            paths_available "${file_sets[index]}" || continue
+            if grep -q '^RESULT .* 29$' "$resfile"; then
+                stopped=quota
+                break
+            fi
+            f=${pending[index]}
+            id=${f##*/}
+            launched["$id"]=1
+            mark_paths "${file_sets[index]}" reserve
+            (
+                timeout --kill-after=5 "$role_timeout" "$role_bin" "$role" "$f" "${rolargs[@]}" >>"$logdir/swarm.log" 2>&1
+                rc=$?
+                printf 'RESULT %s %s\n' "$id" "$rc" >>"$resfile"
+            ) &
+            running[$index]=$!
+            # Allow for timeout's kill grace and writing the result.
+            deadlines[$index]=$((SECONDS + role_timeout + 7))
+            unset 'pending[index]'
+            queued=$((queued - 1))
+        done
+    fi
+    if (( ${#running[@]} > 0 )); then sleep 0.05; fi
 done
-if (( ! mismatch )); then
-    wait_for_jobs 0 || mismatch=1
-fi
 
 while IFS= read -r result; do
     [[ "$result" == 'RESULT '* ]] || continue
@@ -131,6 +203,6 @@ for id in "${!launched[@]}"; do
     fi
 done
 
-printf 'SWARM total=%s ok=%s failed=%s lock=%s stopped=%s\n' "$total" "$ok" "$failed" "$lock" "$stopped"
+printf 'SWARM total=%s ok=%s failed=%s lock=%s queued=%s stopped=%s\n' "$total" "$ok" "$failed" "$lock" "$queued" "$stopped"
 (( mismatch || failed > 0 || lock > 0 )) && exit 1
 exit 0

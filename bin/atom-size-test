@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+exec python3 - "$0" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+bin_dir = Path(sys.argv[1]).resolve().parent
+gate = bin_dir / "atom-size"
+fixture_root = bin_dir.parents[1] / "projects" / ".agent-work"
+header = "id: 1.2.3\n## Goal\nCreate a size gate.\n"
+files = "## Files\n- `sample file.txt` (edit)\n- untracked.txt (create)\n"
+checks = "## Checks\n1. `true` and `true`\n2. `true`\n3. `true`\n   `true`\n   `true`\n   `true`\n"
+valid = (header + files + checks + "## Roadmap\n- Test and review `other`.\n").encode("utf-8")
+no_verb = valid.replace(b"Create a size gate", b"A size gate")
+boundary = no_verb + "é".encode("utf-8") * ((2500 - len(no_verb)) // 2)
+boundary += b" " * (2500 - len(boundary))
+
+with TemporaryDirectory(prefix="atom-size-test.", dir=fixture_root) as scratch:
+    fixture_dir = Path(scratch)
+    repo = fixture_dir / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "--template=", repo], check=True)
+    tracked = repo / "sample file.txt"
+    tracked.write_bytes(b"old\n" * 40)
+    subprocess.run(["git", "-C", repo, "add", "--", tracked.name], check=True)
+    tree = subprocess.check_output(["git", "-C", repo, "write-tree"], text=True).strip()
+    head = subprocess.check_output(
+        ["git", "-C", repo, "-c", "user.name=Atom Size Test", "-c", "user.email=test@example.invalid",
+         "commit-tree", tree, "-m", "Fixture baseline"], text=True,
+    ).strip()
+    subprocess.run(["git", "-C", repo, "update-ref", "HEAD", head], check=True)
+    tracked.write_bytes(b"new\n" * 40)
+    (repo / ".gitattributes").write_text("*.txt filter=check\n", encoding="utf-8")
+    subprocess.run(["git", "-C", repo, "config", "filter.check.clean", "touch filter-ran; cat"], check=True)
+
+    cases = [
+        ("PASS", valid, 0, f"PASS bytes={len(valid)} files=2 checks=3 cmds=6 lines=80 id=1.2.3"),
+        ("GOAL-WITHOUT-VERB", no_verb, 0,
+         f"PASS bytes={len(no_verb)} files=2 checks=3 cmds=6 lines=80 id=1.2.3"),
+        ("BOUNDARY", boundary, 0, "PASS bytes=2500 files=2 checks=3 cmds=6 lines=80 id=1.2.3"),
+        ("BYTES", boundary + b" ", 1, "FAIL: BYTES"),
+        ("FILES", (header + files + "- a (create)\n- b (edit)\n").encode(), 1, "FAIL: FILES"),
+        ("CHECKS", (header + checks + "4. Extra check\n").encode(), 1, "FAIL: CHECKS"),
+        ("CMDS", (header + checks + "   `true`\n").encode(), 1, "FAIL: CMDS"),
+        ("ID", valid.replace(b"1.2.3", b"1..3"), 1, "FAIL: ID"),
+        ("ID-SINGLE-LEVEL", valid.replace(b"1.2.3", b"1"), 1, "FAIL: ID"),
+        ("INPUT", None, 1, "FAIL: INPUT"),
+        ("LINES", valid.replace(b"- `sample file.txt` (edit)\n", b""), 1, "FAIL: LINES"),
+        ("UNCHECKED", valid, 0, f"PASS bytes={len(valid)} files=2 checks=3 cmds=6 lines=unchecked id=1.2.3"),
+        ("REQUIRE-LINES", valid, 1, "FAIL: LINES-UNCHECKED"),
+    ]
+    passed = 0
+    for name, card, status, expected in cases:
+        card_path = fixture_dir / f"{name}.md"
+        if card is not None:
+            card_path.write_bytes(card)
+        if name == "LINES":
+            (repo / "untracked.txt").write_bytes(b"new\n" * 81)
+        if name == "UNCHECKED":
+            args = [card_path]
+        elif name == "REQUIRE-LINES":
+            args = ["--require-lines", card_path]
+        else:
+            args = [card_path, "--repo", repo]
+        result = subprocess.run([gate, *args], capture_output=True, text=True)
+        expected_line = f"ATOM-SIZE: {expected}\n"
+        if (repo / "filter-ran").exists():
+            print(f"{name}: git ran an external clean filter", file=sys.stderr)
+        elif (result.returncode, result.stdout, result.stderr) != (status, expected_line, ""):
+            print(f"{name}: expected rc={status} {expected_line!r}, got "
+                  f"rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}",
+                  file=sys.stderr)
+        else:
+            passed += 1
+
+print(f"atom-size-test: {passed} passed")
+sys.exit(passed != len(cases))
+PY
