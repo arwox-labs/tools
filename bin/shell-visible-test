@@ -1,0 +1,167 @@
+#!/usr/bin/env node
+
+async function main() {
+  const { default: assert } = await import("node:assert/strict");
+  const { default: fs } = await import("node:fs");
+  const { mock } = await import("node:test");
+  const { default: plugin } = await import("../opencode-plugins/shell-visible/index.js");
+
+  assert.equal(plugin.id, "shell-visible");
+  let handler;
+  plugin.setup({
+    tool: {
+      hook(event, callback) {
+        assert.equal(event, "execute.before");
+        handler = callback;
+      },
+    },
+  });
+  assert.equal(typeof handler, "function");
+
+  const shell = (command, background) => handler({ tool: "bash", args: { command, background } });
+  const repositoryRedirect = "echo hi > /root/workspaces/tools/out.txt";
+  const repositoryCopy = "cp /tmp/a /root/workspaces/projects/b.md";
+  const deny = (code, run, reason) => {
+    assert.throws(run, (error) =>
+      error instanceof Error &&
+      error.code === code &&
+      error.message.startsWith(`VISIBLE[DENY] ${code}: `) &&
+      (!reason || error.message.includes(reason))
+    );
+  };
+
+  const originalSwitch = process.env.SHELL_VISIBLE_OFF;
+  delete process.env.SHELL_VISIBLE_OFF;
+  let fileSwitch = false;
+  let failSwitchCheck = false;
+  const exists = mock.method(fs, "existsSync", (path) => {
+    if (failSwitchCheck) throw new Error("test switch lookup failure");
+    return fileSwitch && path === "/root/workspaces/tools/state/shell-visible.off";
+  });
+
+  const cases = [
+    ["detach", () => {
+      for (const command of ["setsid", "nohup", "daemonize", "systemd-run", "disown"]) {
+        deny("detach", () => shell(`echo start; ${command} task`));
+      }
+    }],
+    ["foreground Codex", () => {
+      for (const command of ["codex-role", "codex-swarm", "codex-atom", "codex exec"]) {
+        deny("codex_foreground", () => shell(`/tmp/${command} task`, "true"), "retry with background: true");
+      }
+      deny("codex_foreground", () => handler(
+        { name: "shell", input: { command: "echo ignored" } },
+        { args: { command: "codex exec task", background: false } },
+      ));
+    }],
+    ["background chain", () => {
+      deny("background_chain", () => shell("sleep 1 &"));
+      deny("background_chain", () => shell("sleep 1 & echo queued", true));
+    }],
+    ["lead write", () => {
+      for (const command of [
+        "echo text >/root/workspaces/tools/file",
+        "echo text >> '/root/workspaces/projects/file with spaces'",
+        "sed -i s/a/b/ /root/workspaces/tools/file",
+        "echo text | tee /root/workspaces/tools/file",
+        "cp source /root/workspaces/projects/file",
+        "mv source /root/workspaces/projects/file",
+        "install source /root/workspaces/tools/file",
+      ]) {
+        deny("lead_write", () => shell(command));
+      }
+    }],
+    ["background Codex", () => assert.doesNotThrow(() => shell("codex exec task", true))],
+    ["scratch writes", () => assert.doesNotThrow(() => {
+      shell("cp /tmp/source /root/workspaces/tools/.agent-work/task/file");
+      shell("echo text > /root/workspaces/projects/.agent-work/task/file");
+      shell("echo text &>/tmp/build.log");
+    })],
+    ["read-only atom commands", () => assert.doesNotThrow(() => {
+      shell("node /root/workspaces/tools/bin/shell-visible-test");
+      shell(`node -e "import('/root/workspaces/tools/opencode-plugins/shell-visible/index.js').then(m=>console.log(typeof m.default.setup))"`);
+      handler({ name: "shell", input: { command: "readlink /root/.config/opencode/plugins/shell-visible" } });
+      shell("cat /root/workspaces/tools/README.md && echo ' & '");
+    })],
+    ["other tools", () => assert.doesNotThrow(() => handler(
+      { tool: "other", name: "bash", args: { command: "nohup codex exec task &" } },
+    ))],
+    ["stderr to /dev/null", () => assert.doesNotThrow(() => {
+      shell("grep -c x /root/workspaces/tools/state/none 2>/dev/null");
+      shell("cat /root/workspaces/tools/a 2>&1");
+      shell("cat < /root/workspaces/tools/a 2>/dev/null");
+    })],
+    ["copy from repository", () => assert.doesNotThrow(() => {
+      shell("cp /root/workspaces/tools/a /tmp/b");
+      shell("mv /root/workspaces/tools/a /tmp/b 2>/dev/null");
+      shell("install /root/workspaces/tools/a /tmp/b");
+    })],
+    ["stdout to /dev/null", () => assert.doesNotThrow(() => {
+      shell("echo hi > /dev/null");
+      shell("echo hi /root/workspaces/tools/a > /dev/null");
+      shell("echo hi # > /root/workspaces/tools/out.txt");
+    })],
+    ["redirect to repository", () => {
+      deny("lead_write", () => shell(repositoryRedirect));
+      deny("lead_write", () => shell("echo hi 2>>'/root/workspaces/tools/error log'"));
+    }],
+    ["copy to repository", () => {
+      deny("lead_write", () => shell(repositoryCopy));
+      deny("lead_write", () => shell(repositoryCopy + " 2>/dev/null; echo done"));
+    }],
+    ["kill switch", () => {
+      const commands = ["nohup task", "codex exec task", "task &", repositoryRedirect, repositoryCopy];
+      process.env.SHELL_VISIBLE_OFF = "1";
+      try {
+        for (const command of commands) assert.doesNotThrow(() => shell(command));
+      } finally {
+        delete process.env.SHELL_VISIBLE_OFF;
+      }
+      fileSwitch = true;
+      try {
+        for (const command of commands) assert.doesNotThrow(() => shell(command));
+      } finally {
+        fileSwitch = false;
+      }
+      deny("detach", () => shell(commands[0]));
+    }],
+    ["fail-open", () => {
+      assert.doesNotThrow(() => plugin.setup({}));
+      assert.doesNotThrow(() => plugin.setup({
+        tool: { hook() { throw new Error("test registration failure"); } },
+      }));
+      assert.doesNotThrow(() => handler({ tool: "bash" }, {
+        get args() { throw new Error("test argument failure"); },
+      }));
+      failSwitchCheck = true;
+      try {
+        assert.doesNotThrow(() => shell("nohup task"));
+      } finally {
+        failSwitchCheck = false;
+      }
+    }],
+  ];
+
+  let failed = 0;
+  try {
+    for (const [name, run] of cases) {
+      try {
+        run();
+      } catch (error) {
+        failed += 1;
+        console.error(`${name}: ${error.message}`);
+      }
+    }
+  } finally {
+    exists.mock.restore();
+    if (originalSwitch === undefined) delete process.env.SHELL_VISIBLE_OFF;
+    else process.env.SHELL_VISIBLE_OFF = originalSwitch;
+  }
+  console.log(`shell-visible-test: ${cases.length - failed} passed, ${failed} failed`);
+  process.exitCode = failed === 0 ? 0 : 1;
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

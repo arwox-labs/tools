@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict"
+import { registerHooks } from "node:module"
+import { DatabaseSync } from "node:sqlite"
+
+const pluginURL = new URL("../opencode-plugins/todo-required/index.js", import.meta.url)
+const fixtureURL = "data:text/javascript," + encodeURIComponent(`
+  export const fixture = {}
+  export const statSync = (...args) => fixture.stat(...args)
+  export const DatabaseSync = function (...args) { return fixture.open(...args) }
+`)
+
+const loader = registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL === pluginURL.href && ["node:fs", "node:sqlite"].includes(specifier)) {
+      return { url: fixtureURL, shortCircuit: true }
+    }
+    return next(specifier, context)
+  },
+})
+
+const { fixture } = await import(fixtureURL)
+const { default: plugin, decide } = await import(pluginURL.href)
+const db = new DatabaseSync(":memory:")
+db.exec(`
+  CREATE TABLE session_part (session_id, type, time_created, ordinal, data);
+`)
+
+const opens = []
+let switchPresent = false
+fixture.stat = () => switchPresent ? {} : undefined
+fixture.open = (...args) => {
+  opens.push(args)
+  return { prepare: (sql) => db.prepare(sql), close() {} }
+}
+
+const originalSwitch = process.env.TODO_REQUIRED_OFF
+delete process.env.TODO_REQUIRED_OFF
+
+const callbacks = new Map()
+await plugin.setup({ tool: { hook: (name, callback) => callbacks.set(name, callback) } })
+const before = (tool, sessionID) => callbacks.get("execute.before")({ tool, sessionID })
+const after = (sessionID, status, todos) =>
+  callbacks.get("execute.after")({ tool: "todowrite", sessionID, status, input: { todos } })
+
+const inactive = [{ status: "pending" }, { status: "completed" }]
+const active = [{ status: "in_progress" }]
+const noList = {
+  code: "no_list",
+  message: "TODO-REQUIRED[DENY]: no_list: create the roadmap with todowrite first",
+}
+const noActive = {
+  code: "no_active",
+  message: "TODO-REQUIRED[DENY]: no_active: mark the current item in_progress",
+}
+
+function seed(sessionID, time, status, todos, name = "todowrite", type = "tool") {
+  db.prepare("INSERT INTO session_part VALUES (?, ?, ?, 0, ?)").run(
+    sessionID, type, time, JSON.stringify({ name, state: { status, input: { todos } } }),
+  )
+}
+
+let passed = 0
+let failed = 0
+async function check(name, run) {
+  try {
+    await run()
+    passed += 1
+  } catch (error) {
+    failed += 1
+    console.error(`${name}: ${error.stack}`)
+  }
+}
+
+for (const tool of ["shell", "bash", "execute", "write", "edit", "subagent", "task"]) {
+  await check(`${tool} requires a list`, async () => {
+    assert.deepEqual(decide({ tool }), { code: "no_list" })
+    assert.deepEqual(decide({ tool, todos: [] }), { code: "no_active" })
+    await assert.rejects(before(tool, "missing"), noList)
+    assert.deepEqual(opens, [["/root/.local/share/opencode/opencode.db", { readOnly: true }]])
+  })
+}
+
+await check("other tools are always allowed", async () => {
+  const openCount = opens.length
+  for (const tool of ["read", "todowrite", "webfetch"]) {
+    assert.equal(decide({ tool }), null)
+    await before(tool, "unseen")
+  }
+  assert.equal(opens.length, openCount)
+})
+
+await check("a list without an active item is denied", async () => {
+  assert.deepEqual(decide({ tool: "write", todos: inactive }), { code: "no_active" })
+  seed("inactive", 1, "completed", active)
+  seed("inactive", 2, "completed", inactive)
+  seed("inactive", 3, "error", active)
+  seed("inactive", 4, "completed", active, "write")
+  seed("inactive", 5, "completed", active, "todowrite", "text")
+  seed("other", 6, "completed", active)
+  await assert.rejects(before("write", "inactive"), noActive)
+})
+
+await check("an active item allows work", async () => {
+  assert.equal(decide({ tool: "shell", todos: active }), null)
+  seed("active", 1, "completed", active)
+  await before("shell", "active")
+  after("active", "error", [])
+  await before("shell", "active")
+  after("active", "completed", [])
+  await assert.rejects(before("shell", "active"), noActive)
+  after("active", "completed", active)
+  await before("shell", "active")
+  await assert.rejects(before("shell", "missing"), noList)
+})
+
+await check("either kill switch allows work", async () => {
+  await assert.rejects(before("shell", "missing"), noList)
+  process.env.TODO_REQUIRED_OFF = "1"
+  try {
+    await before("shell", "missing")
+  } finally {
+    delete process.env.TODO_REQUIRED_OFF
+  }
+  switchPresent = true
+  try {
+    await before("shell", "missing")
+  } finally {
+    switchPresent = false
+  }
+  await assert.rejects(before("shell", "missing"), noList)
+})
+
+await check("a SQLite error allows work", async () => {
+  db.exec("DROP TABLE session_part")
+  const openCount = opens.length
+  await before("shell", "db-error")
+  assert.equal(opens.length, openCount + 1)
+  after("db-error", "completed", [])
+  await assert.rejects(before("shell", "db-error"), noActive)
+})
+
+db.close()
+loader.deregister()
+if (originalSwitch !== undefined) process.env.TODO_REQUIRED_OFF = originalSwitch
+console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
+process.exitCode = failed === 0 && passed === 12 ? 0 : 1
