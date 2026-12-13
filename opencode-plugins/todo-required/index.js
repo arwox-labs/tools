@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process"
 import { statSync } from "node:fs"
 import { isDeepStrictEqual } from "node:util"
 
+const gatePath = "/root/workspaces/tools/bin/todo-gate"
 const database = "/root/.local/share/opencode/opencode.db"
 const switchFile = "/root/workspaces/tools/state/todo-required.off"
 const workTools = new Set(["shell", "bash", "execute", "write", "edit", "subagent", "task"])
@@ -13,42 +15,23 @@ const instructions = {
 const recovery = '1. Use todowrite with an item whose status is "in_progress". ' +
   '2. If the list is missing or empty, use todowrite with a single "in_progress" item to restore it.'
 
-function normalizeContent(content) {
-  return content.trim().replace(/\s+/g, " ").toLowerCase()
+function checkWrite(sessionID, proposed) {
+  return new Promise((resolve) => {
+    const child = execFile(gatePath, ["--check-writes", "--session", sessionID],
+      { timeout: 2000, killSignal: "SIGKILL" }, (error, _stdout, stderr) => {
+        if (!error) return resolve(null)
+        const detail = error.killed && error.signal === "SIGKILL"
+          ? "TODO-GATE: DENY reason=gate_timeout"
+          : stderr.trim() || "TODO-GATE: ERROR reason=gate_unavailable"
+        const code = /^TODO-GATE: (?:DENY|ERROR) reason=(\w+)/m.exec(detail)?.[1] ?? "gate_unavailable"
+        resolve({ code, detail })
+      })
+    child.stdin.on("error", () => {})
+    child.stdin.end(JSON.stringify(proposed ?? null))
+  })
 }
 
-export function decide({ tool, todos, proposed }) {
-  if (tool === "todowrite" && Array.isArray(todos) && Array.isArray(proposed)) {
-    const open = todos.filter((item) => {
-      if (item?.status === "completed" || item?.status === "failed") return false
-      return !(item?.status === "cancelled" && item.reason && (item.replacement_id || item.replacementId))
-    })
-    const openIds = new Set(open.map((item) => item?.id).filter((id) => id != null))
-    const ids = new Set()
-    const contents = new Set()
-    for (const item of proposed) {
-      if (item?.id != null) ids.add(item.id)
-      // A proposal matched by ID cannot also stand in for a different open item.
-      if (typeof item?.content === "string" && !openIds.has(item.id)) {
-        contents.add(normalizeContent(item.content))
-      }
-    }
-
-    const dropped = open.some((item) => {
-      const hasId = item?.id != null
-      if (hasId && ids.has(item.id)) return false
-      if (typeof item?.content !== "string") return hasId
-
-      const content = normalizeContent(item.content)
-      if (contents.has(content)) return false
-      for (const candidate of contents) {
-        if (Math.min(content.length, candidate.length) >= 12 &&
-            (content.includes(candidate) || candidate.includes(content))) return false
-      }
-      return true
-    })
-    return dropped ? { code: "dropped_item" } : null
-  }
+export function decide({ tool, todos }) {
   if (!workTools.has(tool)) return null
   if (!Array.isArray(todos)) return { code: "no_list" }
   return todos.some((item) => item?.status === "in_progress") ? null : { code: "no_active" }
@@ -113,27 +96,28 @@ export function createHooks({ readParentID, readTodos }) {
   }
 
   async function beforeExecute(input, output) {
+    const tool = input?.tool ?? input?.name
+    const sessionID = input?.sessionID
+    if (!sessionID) return
+
+    if (tool === "todowrite") {
+      const args = output?.args ?? input?.args ?? input?.input
+      const proposed = Array.isArray(args?.todos) ? structuredClone(args.todos) : undefined
+      const denial = await checkWrite(sessionID, proposed)
+      if (denial) {
+        const { code, detail } = denial
+        const instruction = instructions[code]
+        const message = instruction ? `${instruction}\n${detail}` : detail
+        throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
+      }
+      if (!pending.has(sessionID)) pending.set(sessionID, new Map())
+      pending.get(sessionID).set(input.id ?? input.callID, proposed)
+      return
+    }
+
     let denial
     try {
-      const tool = input?.tool ?? input?.name
-      const sessionID = input?.sessionID
-      const args = output?.args ?? input?.args ?? input?.input
-      if (!sessionID) return
-      if (tool === "todowrite") {
-        const callID = input.id ?? input.callID
-        const proposed = Array.isArray(args?.todos) ? structuredClone(args.todos) : undefined
-        try {
-          if (proposed && !isDisabled()) {
-            denial = decide({ tool, todos: await confirmedTodos(sessionID), proposed })
-          }
-        } catch {
-          // A failed check still allows the write and its subsequent confirmation.
-        }
-        if (!denial) {
-          if (!pending.has(sessionID)) pending.set(sessionID, new Map())
-          pending.get(sessionID).set(callID, proposed)
-        }
-      } else if (workTools.has(tool) && !isDisabled()) {
+      if (workTools.has(tool) && !isDisabled()) {
         if (!parents.has(sessionID)) {
           // Concurrent calls share the lookup. A cached DB error keeps this session fail-open.
           parents.set(sessionID, Promise.resolve().then(() => readParentID(sessionID)))
@@ -150,8 +134,7 @@ export function createHooks({ readParentID, readTodos }) {
 
     if (denial) {
       const { code } = denial
-      const suffix = code === "dropped_item" ? "" : `. ${recovery}`
-      throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${instructions[code]}${suffix}`), { code })
+      throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${instructions[code]}. ${recovery}`), { code })
     }
   }
 

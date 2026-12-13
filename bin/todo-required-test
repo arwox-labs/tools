@@ -28,14 +28,15 @@ const loader = registerHooks({
 const { fixture } = await import(fixtureURL)
 const { default: plugin, decide, createHooks } = await import(pluginURL.href)
 const { default: gate } = await import(gateURL.href)
-const db = new DatabaseSync(":memory:")
+const temp = mkdtempSync(join(tmpdir(), "todo-required-test-"))
+const database = join(temp, "opencode.db")
+const db = new DatabaseSync(database)
 db.exec(`
   CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT);
-  CREATE TABLE session_part (session_id, type, time_created, ordinal, data);
+  CREATE TABLE session_part (session_id, type, time_created, time_updated, ordinal, data);
 `)
 
 const opens = []
-const temp = mkdtempSync(join(tmpdir(), "todo-required-test-"))
 const switchFile = join(temp, "todo-required.off")
 fixture.stat = (path, options) => {
   if (path === "/root/workspaces/tools/state/gate.off") {
@@ -51,6 +52,8 @@ fixture.open = (...args) => {
 
 const originalSwitch = process.env.TODO_REQUIRED_OFF
 delete process.env.TODO_REQUIRED_OFF
+process.env.TODO_GATE_DB = database
+delete process.env.TODO_GATE_TODOS_JSON
 
 const callbacks = new Map()
 await plugin.setup({ tool: { hook: (name, callback) => callbacks.set(name, callback) } })
@@ -76,12 +79,12 @@ const noActive = {
 }
 const droppedItem = {
   code: "dropped_item",
-  message: "TODO-REQUIRED[DENY]: dropped_item: keep every open item; mark completed or cancelled with reason",
+  message: /\nTODO-GATE: DENY reason=dropped_item\b/,
 }
 
 function seed(sessionID, time, status, todos, name = "todowrite", type = "tool") {
-  db.prepare("INSERT INTO session_part VALUES (?, ?, ?, 0, ?)").run(
-    sessionID, type, time, JSON.stringify({ name, state: { status, input: { todos } } }),
+  db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, 0, ?)").run(
+    sessionID, type, time, time, JSON.stringify({ name, state: { status, input: { todos } } }),
   )
 }
 
@@ -252,13 +255,13 @@ await check("todowrite refuses to drop an open item", async () => {
 
   process.env.TODO_REQUIRED_OFF = "1"
   try {
-    await before("todowrite", sessionID, [], "env-bypass")
+    await assert.rejects(before("todowrite", sessionID, [], "env-bypass"), droppedItem)
   } finally {
     delete process.env.TODO_REQUIRED_OFF
   }
   writeFileSync(switchFile, "")
   try {
-    await before("todowrite", sessionID, [], "file-bypass")
+    await assert.rejects(before("todowrite", sessionID, [], "file-bypass"), droppedItem)
   } finally {
     unlinkSync(switchFile)
   }
@@ -278,6 +281,7 @@ await check("todowrite allows dropping a failed item", async () => {
   seed(sessionID, 1, "completed", [open])
   const failed = [{ ...open, status: "failed" }]
   await before("todowrite", sessionID, failed, "mark-failed")
+  seed(sessionID, 2, "completed", failed)
   after(sessionID, { status: "completed", todos: failed }, "mark-failed")
   const openCount = opens.length
   await before("todowrite", sessionID, [])
@@ -348,6 +352,7 @@ await check("todowrite allows cancellation with a reason and a replacement", asy
     seed(sessionID, 1, "completed", [original])
     const proposed = [{ ...cancelled, ...metadata }, replacement]
     await before("todowrite", sessionID, proposed, "cancel")
+    seed(sessionID, 2, "completed", proposed)
     after(sessionID, { status: "completed", todos: proposed }, "cancel")
     await before("todowrite", sessionID, [replacement])
   }
@@ -451,13 +456,17 @@ await check("a SQLite error reading the parent allows work", async () => {
   }
 })
 
-await check("a SQLite error allows work", async () => {
-  db.exec("DROP TABLE session_part")
+await check("a plugin SQLite error allows work until a write is confirmed", async () => {
   const openCount = opens.length
-  await before("shell", "db-error")
+  db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
+  try {
+    await before("shell", "db-error")
+  } finally {
+    db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part")
+  }
   assert.equal(opens.length, openCount + 2)
   await before("todowrite", "db-error", [])
-  assert.equal(opens.length, openCount + 3)
+  assert.equal(opens.length, openCount + 2)
   after("db-error", { status: "completed", todos: [] })
   await assert.rejects(before("shell", "db-error"), noActive)
 })
