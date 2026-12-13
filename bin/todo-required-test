@@ -304,6 +304,27 @@ await check("todowrite allows renaming an item with the same id", async () => {
   await before("todowrite", sessionID, [{ ...item, content: "New text" }])
 })
 
+await check("todowrite allows extending content while assigning an id", async () => {
+  const sessionID = "extend-with-id"
+  const item = { content: "Проверить процессы", status: "pending" }
+  seed(sessionID, 1, "completed", [item])
+  await before("todowrite", sessionID, [{ ...item, id: "t1", content: "Проверить процессы 2843550/2844066" }])
+})
+
+await check("todowrite allows assigning ids to existing items", async () => {
+  const sessionID = "assign-ids"
+  const items = [{ content: "First", status: "in_progress" }, { content: "Second", status: "pending" }]
+  seed(sessionID, 1, "completed", items)
+  await before("todowrite", sessionID, items.map((item, index) => ({ ...item, id: `t${index + 1}` })))
+})
+
+await check("todowrite allows whitespace changes in content", async () => {
+  const sessionID = "normalize-whitespace"
+  const item = { content: "Проверить процессы", status: "pending" }
+  seed(sessionID, 1, "completed", [item])
+  await before("todowrite", sessionID, [{ ...item, content: "Проверить  процессы " }])
+})
+
 await check("todowrite allows additions while retaining every open item", async () => {
   const sessionID = "add-items"
   const first = { content: "First", status: "in_progress" }
@@ -446,4 +467,4 @@ loader.deregister()
 rmSync(temp, { recursive: true, force: true })
 if (originalSwitch !== undefined) process.env.TODO_REQUIRED_OFF = originalSwitch
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
-process.exitCode = failed === 0 && passed === 32 ? 0 : 1
+process.exitCode = failed === 0 && passed === 35 ? 0 : 1

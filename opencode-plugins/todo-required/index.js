@@ -13,22 +13,39 @@ const instructions = {
 const recovery = '1. Use todowrite with an item whose status is "in_progress". ' +
   '2. If the list is missing or empty, use todowrite with a single "in_progress" item to restore it.'
 
+function normalizeContent(content) {
+  return content.trim().replace(/\s+/g, " ").toLowerCase()
+}
+
 export function decide({ tool, todos, proposed }) {
   if (tool === "todowrite" && Array.isArray(todos) && Array.isArray(proposed)) {
+    const open = todos.filter((item) => {
+      if (item?.status === "completed" || item?.status === "failed") return false
+      return !(item?.status === "cancelled" && item.reason && (item.replacement_id || item.replacementId))
+    })
+    const openIds = new Set(open.map((item) => item?.id).filter((id) => id != null))
     const ids = new Set()
     const contents = new Set()
     for (const item of proposed) {
       if (item?.id != null) ids.add(item.id)
-      else if (typeof item?.content === "string") contents.add(item.content)
+      // A proposal matched by ID cannot also stand in for a different open item.
+      if (typeof item?.content === "string" && !openIds.has(item.id)) {
+        contents.add(normalizeContent(item.content))
+      }
     }
 
-    const dropped = todos.some((item) => {
-      if (item?.status === "completed" || item?.status === "failed") return false
-      if (item?.status === "cancelled" && item.reason && (item.replacement_id || item.replacementId)) {
-        return false
+    const dropped = open.some((item) => {
+      const hasId = item?.id != null
+      if (hasId && ids.has(item.id)) return false
+      if (typeof item?.content !== "string") return hasId
+
+      const content = normalizeContent(item.content)
+      if (contents.has(content)) return false
+      for (const candidate of contents) {
+        if (Math.min(content.length, candidate.length) >= 12 &&
+            (content.includes(candidate) || candidate.includes(content))) return false
       }
-      if (item?.id != null) return !ids.has(item.id)
-      return typeof item?.content === "string" && !contents.has(item.content)
+      return true
     })
     return dropped ? { code: "dropped_item" } : null
   }

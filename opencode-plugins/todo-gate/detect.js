@@ -40,11 +40,21 @@ function replacementProblem(item, byID, record, claim) {
 
 export function inspectTodos(items, { previous = [], retained = [], record, claim = false } = {}) {
   if (!Array.isArray(items) || items.length === 0) return [violation("empty_list")]
-  const byID = new Map(items.map((item) => [item?.id, item]))
   const prior = new Map(previous.map((item) => [item.id, item]))
+  const usedIDs = new Set(items.map((item) => item?.id))
+  const normalized = items.map((item) => {
+    if (item?.id != null || !nonblank(item?.content)) return item
+    for (const [id, old] of prior) {
+      if (old.content !== item.content || !nonblank(id) || usedIDs.has(id)) continue
+      usedIDs.add(id)
+      return { ...item, id }
+    }
+    return item
+  })
+  const byID = new Map(normalized.map((item) => [item?.id, item]))
   const seen = new Set()
   const blockers = []
-  for (const item of items) {
+  for (const item of normalized) {
     const old = prior.get(item?.id)
     const code = itemProblem(item, old, seen, byID, record, claim)
     if (code) blockers.push(violation(code, item))
@@ -53,7 +63,7 @@ export function inspectTodos(items, { previous = [], retained = [], record, clai
   for (const id of new Set([...prior.keys(), ...retained])) {
     if (!byID.has(id)) blockers.push(violation("dropped_item", prior.get(id) ?? { id, content: id }))
   }
-  if (claim && blockers.length === 0 && !items.some((item) => item.status === "completed")) {
+  if (claim && blockers.length === 0 && !normalized.some((item) => item.status === "completed")) {
     blockers.push(violation("no_completed_item"))
   }
   return blockers
