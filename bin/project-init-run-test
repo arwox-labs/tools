@@ -171,7 +171,7 @@ EOF
 chmod +x "$unknown_checker"
 unknown_root="$tmp/checker-unknown-root"; mkdir -p "$unknown_root"
 out=$(PROJECT_INIT_CHECK="$unknown_checker" "$runner" --root "$unknown_root" --state-root "$tmp/unknown-state" 2>&1); rc=$?
-expected_unknown=$(printf 'PROJECT-INIT mode=FULL verdict=ERROR class=EMPTY artifacts=-\nREUSED from=-\nPASSPORT: FAIL: checker-error')
+expected_unknown=$(printf 'PROJECT-INIT mode=FULL verdict=ERROR class=EMPTY artifacts=-\nGITIGNORE: MISSING\nREUSED from=-\nPASSPORT: FAIL: checker-error')
 if ((rc==5)) && [[ $out == "$expected_unknown" ]] && [[ ! -e $tmp/unknown-state ]]; then pass checker_unknown_verdict_contract; else fail checker_unknown_verdict_contract "unexpected rc/output: rc=$rc $out"; fi
 
 same="$tmp/same-size"; mkdir -p "$same"; printf aa > "$same/a"; same_state="$tmp/same-state"
