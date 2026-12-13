@@ -4,7 +4,6 @@
 # Постоянное место артефактов: /root/workspaces/tools/docs/codex-audit/<date>/ (не /tmp).
 set -uo pipefail
 
-ELIGIBLE_ERR=29
 OUT_ROOT=/root/workspaces/tools/docs/codex-audit/$(date +%Y%m%d)
 
 usage() {
@@ -197,14 +196,11 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
         timeout --signal=KILL "$timeout_s" bash "$snapshot" "${snapshot_args[@]}"
     rc=$?
     if [[ $rc -eq 137 ]]; then
-        if [[ -s "$snapshot.model" ]]; then
-            model=$(<"$snapshot.model")
-        fi
         printf 'RUNNER role=%s model=%s sandbox=%s rc=124 reason=timeout atom_sha=%s runner_sha=%s out=%s\n' \
             "$role" "$model" "$launch_sandbox" "$atom_sha" "$runner_sha" "$artifact"
         rc=124
     fi
-    rm -f -- "$snapshot" "$snapshot.sessions" "$snapshot.model"
+    rm -f -- "$snapshot" "$snapshot.sessions"
     exit "$rc"
 fi
 snapshot=$0
@@ -381,84 +377,26 @@ elif [[ "$sandbox" == "workspace-write" ]]; then
     }
     trap release_codex_role_lock EXIT
 fi
-escalation_slot() {
-    python3 - "$attempts_dir" "$attempt_key" "$1" <<'PY'
-import fcntl
-import json
-import os
-import sys
-import tempfile
-from datetime import datetime, timezone
-from pathlib import Path
-
-directory = Path(sys.argv[1])
-atom, failure = sys.argv[2:]
-path = directory / "ledger.json"
-try:
-    with (directory / "ledger.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists():
-            state = json.loads(path.read_text(encoding="utf-8"))
-        else:
-            state = {"failed62": {}, "escalations63": {}}
-        failures = state["failed62"]
-        escalations = state["escalations63"]
-        if atom in escalations:
-            sys.exit("codex-role: escalation already reserved for this atom")
-
-        count, last_failure = failures.get(atom, (0, ""))
-        if failure and count < 2:
-            count += 1
-            last_failure = failure
-            failures[atom] = [count, last_failure]
-
-        day = datetime.now(timezone.utc).date().isoformat()
-        reserve = count == 2 and sum(value == day for value in escalations.values()) < 3
-        if reserve:
-            escalations[atom] = day
-
-        if failure or reserve:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
-                                             prefix=".ledger-", delete=False) as target:
-                temporary = Path(target.name)
-                try:
-                    json.dump(state, target)
-                    target.flush()
-                    os.fsync(target.fileno())
-                    os.replace(temporary, path)
-                finally:
-                    temporary.unlink(missing_ok=True)
-
-        if reserve:
-            print(last_failure)
-        elif count == 2:
-            sys.exit("codex-role: daily escalation cap reached")
-except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-    print(f"codex-role: escalation state: {error}", file=sys.stderr)
-    sys.exit(2)
-PY
-}
-
-use_escalated_model() {
-    model=gpt-6.3-astra
-    printf '%s\n' "$model" >"$snapshot.model" || exit 2
-    printf 'ESCALATE atom=%q class=%s failed62=2 to=%s escalations63=1 cap=1\n' \
-        "$(basename -- "${atom%.md}")" "$1" "$model"
-}
-
-if [[ "$model" == gpt-6.2-* ]]; then
-    attempts_dir=${ATOM_ATTEMPTS_DIR:-/root/workspaces/tools/state/atom-attempts}/codex-role
-    mkdir -p -- "$attempts_dir" || exit 2
-    project_path=$(realpath -- "$project") || exit 2
-    atom_path=$(realpath -- "$atom") || exit 2
-    attempt_key=$(printf '%s\0%s' "$project_path" "$atom_path" | sha256sum | cut -d' ' -f1) || exit 2
-    # Keep simultaneous runs of this atom from launching after its escalation.
-    exec {attempt_lock}>"$attempts_dir/$attempt_key.lock" || exit 2
-    flock -n -x -E 3 "$attempt_lock" || { echo 'codex-role: atom attempt lock busy' >&2; exit 3; }
-    escalation_class=$(escalation_slot '') || exit $?
-    if [[ -n "$escalation_class" ]]; then
-        use_escalated_model "$escalation_class"
+if [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
+    attempts=$(dirname -- "$ROADMAP_CHECK")/atom-attempts
+    task=$(realpath -- "$atom") || exit 2
+    project_head=$(git -C "$project" rev-parse HEAD 2>/dev/null) || project_head=
+    fingerprint=$(
+        {
+            cat -- "$task" || exit 2
+            if [[ -n "$project_head" ]]; then
+                printf '%s\n' "$project_head"
+            fi
+        } | sha256sum | cut -d' ' -f1
+    ) || exit 2
+    attempt_args=(--op codex-role --task "$task" --fingerprint "$fingerprint")
+    reservation=$("$attempts" reserve "${attempt_args[@]}")
+    reserve_rc=$?
+    if [[ $reserve_rc -eq 3 ]]; then
+        printf 'codex-role: launch refused (%s); delegate to the OpenCode worker\n' \
+            "${reservation#RESERVE: refused }" >&2
     fi
+    (( reserve_rc == 0 )) || exit "$reserve_rc"
 fi
 
 list_codex_sessions() {
@@ -486,7 +424,6 @@ role_tree_fingerprint() {
 }
 
 run_attempt() {
-    failure_class=
     before=$(role_tree_fingerprint)
     transcript_path=${artifact%.md}.transcript.jsonl
     for previous in "$artifact" "$artifact.err" "$transcript_path"; do
@@ -578,13 +515,11 @@ PY
         return "$rc"
     fi
     if [[ $rc -eq 0 && $sandbox == workspace-write && -z "$write_passport" && $before == $after ]]; then
-        [[ $from_stderr -eq 1 ]] || failure_class=nochange
         printf -v runner_line 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s nochange=1 transcript=%s\n' \
             "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$transcript"
         return 1
     fi
     if [[ ! -s "$artifact" ]]; then
-        failure_class=empty
         printf -v runner_line 'RUNNER role=%s model=%s sandbox=%s rc=%s bytes=0 atom_sha=%s runner_sha=%s out=%s empty=1 transcript=%s\n' \
             "$role" "$model" "$launch_sandbox" 1 "$atom_sha" "$runner_sha" "$artifact" "$transcript"
         return 1
@@ -600,13 +535,11 @@ PY
         return 1
     fi
     if grep -qiE '^[[:space:]]*(PASSPORT|VERDICT|RESULT|OUTCOME)[[:space:]]*:[[:space:]]*FAIL|^[[:space:]]*FAIL[[:space:]]*$' "$artifact"; then
-        failure_class=fail
         printf -v runner_line 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s verdict=fail tree=%s transcript=%s\n' \
             "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
         return 1
     fi
     if ! grep -qiE '^[[:space:]]*((PASSPORT|VERDICT|RESULT|OUTCOME)[[:space:]]*:[[:space:]]*)?PASS[[:space:]]*$' "$artifact"; then
-        failure_class=missing-pass
         printf -v runner_line 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s verdict=missing-pass tree=%s transcript=%s\n' \
             "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
         return 1
@@ -617,11 +550,14 @@ PY
 
 run_attempt
 rc=$?
-if [[ "$model" == gpt-6.2-* && -n "$failure_class" ]]; then
-    if escalation_class=$(escalation_slot "$failure_class") && [[ -n "$escalation_class" ]]; then
-        use_escalated_model "$escalation_class"
-        run_attempt
-        rc=$?
+if [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
+    result=ok
+    (( rc == 0 )) || result=fail
+    "$attempts" record "${attempt_args[@]}" --result "$result"
+    record_rc=$?
+    if (( record_rc != 0 )); then
+        printf 'codex-role: failed to record launch result (rc=%s)\n' "$record_rc" >&2
+        (( rc != 0 )) || rc=$record_rc
     fi
 fi
 printf '%s' "$runner_line"
