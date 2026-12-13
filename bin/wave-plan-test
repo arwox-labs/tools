@@ -37,7 +37,27 @@ def todo(*items):
 
 
 def main():
-    six = todo(*(item(name, files=[name]) for name in "abcdef"))
+    six = todo(*(item(name, "in_progress", files=[name]) for name in "abcdef"))
+    mixed = todo(
+        item("a"),
+        item("b", "in_progress"),
+        item("c"),
+        item("d", "in_progress"),
+    )
+    running_conflicts = todo(
+        item("a", "in_progress", files=["shared.py"]),
+        item("b", "in_progress", files=["lib//../shared.py"]),
+        item("c", "in_progress", files=["other.py", "./other.py"]),
+    )
+    normalized_conflicts = todo(
+        item("a", files=["src/a.js"]),
+        item("b", files=["./src/a.js"]),
+    )
+    capped_conflicts = todo(
+        item("a", files=["shared.py"]),
+        item("b"),
+        item("c", "in_progress", files=["shared.py"]),
+    )
     conflicts = todo(
         item("busy-file", files=["busy.py"]),
         item("first", deps=["done"], files=["shared.py"]),
@@ -47,13 +67,19 @@ def main():
         item("missing", deps=["unknown"]),
         item("failed-dep", deps=["failed"]),
         item("cancelled-dep", deps=["cancelled"]),
-        item("running", "in_progress", files=["busy.py"]),
+        item("running", "in_progress", deps=["first"], files=["busy.py"]),
         item("done", "completed", files=["shared.py"]),
         item("failed", "failed"),
         item("cancelled", "cancelled"),
     )
     cases = [
-        check(six, "READY=6 ACTIVE=0 CAP=7 N=6\nWAVE=a,b,c,d,e,f\n"),
+        check(six, "READY=6 ACTIVE=0 CAP=7 N=6\nWAVE=a,b,c,d,e,f\n",
+              ("--active", "0")),
+        check(mixed, "READY=4 ACTIVE=0 CAP=7 N=4\nWAVE=a,b,c,d\n"),
+        check(running_conflicts, "READY=1 ACTIVE=0 CAP=7 N=1\nWAVE=c\n"),
+        check(normalized_conflicts, "READY=1 ACTIVE=0 CAP=7 N=1\nWAVE=a\n"),
+        check(capped_conflicts, "READY=2 ACTIVE=0 CAP=1 N=1\nWAVE=b\n",
+              ("--swarm-max", "1")),
         check(
             six,
             "READY=6 ACTIVE=2 CAP=4 N=3\nWAVE=a,b,c\n",

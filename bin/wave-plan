@@ -2,11 +2,14 @@
 """Select the next wave from a JSON todo list."""
 
 import argparse
+from collections import Counter
 import json
+from posixpath import normpath
 import sys
 
 
-STATUSES = {"pending", "in_progress", "completed", "failed", "cancelled"}
+RUNNABLE_STATUSES = {"in_progress", "pending"}
+STATUSES = RUNNABLE_STATUSES | {"completed", "failed", "cancelled"}
 
 
 def reject_json_constant(value):
@@ -37,22 +40,40 @@ def read_items(todo):
     return items
 
 
+def path_key(path):
+    # POSIX normpath can preserve two leading slashes. Collapse them as well.
+    if path.startswith("//"):
+        path = "/" + path.lstrip("/")
+    return normpath(path)
+
+
 def plan_wave(items, active, swarm_max, session_max, per_agent):
     completed = {item_id for item_id, item in items.items() if item["status"] == "completed"}
-    occupied = {
-        path
-        for item in items.values()
-        if item["status"] == "in_progress"
-        for path in item["files"]
+    file_keys = {
+        item_id: {path_key(path) for path in item["files"]}
+        for item_id, item in items.items()
     }
+    in_progress_files = Counter(
+        path
+        for item_id, item in items.items()
+        if item["status"] == "in_progress"
+        for path in file_keys[item_id]
+    )
 
     selected = []
+    selected_files = set()
     for item_id, item in items.items():
-        if item["status"] != "pending" or not completed.issuperset(item["deps"]):
+        if item["status"] not in RUNNABLE_STATUSES or not completed.issuperset(item["deps"]):
             continue
-        if occupied.isdisjoint(item["files"]):
-            selected.append(item_id)
-            occupied.update(item["files"])
+        keys = file_keys[item_id]
+        # Other in-progress items reserve their files whether or not they join this wave.
+        own_reservation = int(item["status"] == "in_progress")
+        if any(in_progress_files[path] > own_reservation for path in keys):
+            continue
+        if not selected_files.isdisjoint(keys):
+            continue
+        selected.append(item_id)
+        selected_files.update(keys)
 
     ready = len(selected)
     cap = min(swarm_max, session_max - active)
@@ -62,6 +83,7 @@ def plan_wave(items, active, swarm_max, session_max, per_agent):
 
 def selftest():
     pending = {"status": "pending", "deps": [], "files": ["shared.py"]}
+    in_progress = {**pending, "status": "in_progress"}
     independent = {**pending, "files": ["other.py"]}
     cases = [
         ("empty", {}, (0, 7, 15, 1), (0, 7, [])),
@@ -81,10 +103,41 @@ def selftest():
                 "blocked": pending,
                 "first": independent,
                 "second": independent,
-                "busy": {**pending, "status": "in_progress"},
+                "busy": {**in_progress, "deps": ["first"]},
             },
             (1, 7, 15, 1),
             (1, 7, ["first"]),
+        ),
+        (
+            "normalized file conflicts",
+            {
+                "a": {**pending, "files": ["src/a.js"]},
+                "b": {**pending, "files": ["./src/a.js"]},
+            },
+            (0, 7, 15, 1),
+            (1, 7, ["a"]),
+        ),
+        (
+            "independent in-progress items",
+            {name: {**in_progress, "files": [name]} for name in "abcdef"},
+            (0, 7, 15, 1),
+            (6, 7, list("abcdef")),
+        ),
+        (
+            "mixed statuses in input order",
+            {"a": independent, "b": in_progress, "c": {**pending, "files": []}},
+            (0, 7, 15, 1),
+            (3, 7, ["a", "b", "c"]),
+        ),
+        (
+            "overlapping in-progress items",
+            {
+                "a": in_progress,
+                "b": in_progress,
+                "c": {**in_progress, "files": ["other.py", "other.py"]},
+            },
+            (0, 7, 15, 1),
+            (1, 7, ["c"]),
         ),
         (
             "items per agent",
