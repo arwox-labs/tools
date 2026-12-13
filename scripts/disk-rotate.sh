@@ -181,6 +181,7 @@ set -- "${_args[@]+"${_args[@]}"}"
 MODE=run
 DRY_RUN_ONLY_GATEROSS=0
 GATE_RC=0
+GATE_CHECK_RC=
 CLEANUP_FAILED=0
 case "${1:-}" in
   '')               MODE=run ;;
@@ -664,10 +665,12 @@ gate_open() { # -> 0 если предусловие гейта выполнен
     GATE_REASON=restic-unreachable
     return 1
   fi
-  bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
-  rc=$?
-  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
-  if [ "$rc" -ne 0 ]; then
+  if [ -z "$GATE_CHECK_RC" ]; then
+    bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
+    GATE_CHECK_RC=$?
+  fi
+  [ "$GATE_CHECK_RC" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+  if [ "$GATE_CHECK_RC" -ne 0 ]; then
     GATE_REASON=restic-check-failed
     return 1
   fi
