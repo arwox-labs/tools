@@ -14,7 +14,7 @@ import sys
 from contextlib import closing
 from functools import partial
 from pathlib import Path
-from subprocess import SubprocessError, run as run_checker
+from subprocess import DEVNULL, PIPE, STDOUT, SubprocessError, run as run_checker
 from tempfile import NamedTemporaryFile
 from time import time
 from urllib.parse import quote
@@ -31,7 +31,7 @@ DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
 TERMINAL = frozenset(("completed", "cancelled", "failed"))
 ROADMAP_FORMAT = "todo-roadmap/v1"
-MANDATORY_MODES = ("--claim", "--check-writes", "--mandatory")
+MANDATORY_MODES = ("--claim", "--check-writes", "--mandatory", "--autoclose")
 MANDATORY = any(flag in sys.argv[1:] for flag in MANDATORY_MODES)
 APPEND = "--append" in sys.argv[1:]
 STALE_SECONDS = 45 * 60
@@ -164,17 +164,21 @@ def open_database(path):
     return sqlite3.connect("file:" + quote(path, safe="/") + "?mode=ro", uri=True, timeout=2)
 
 
-def database_roadmap(session):
+def database_roadmap(session, *, after=None):
+    order = "DESC" if after is None else "ASC"
+    parameters = (session,) if after is None else (session, after)
+    newer = "" if after is None else "AND time_updated > ?"
     with closing(open_database(os.environ.get("TODO_GATE_DB", DATABASE))) as db:
         row = db.execute(
-            """SELECT time_updated, json_extract(data, '$.state.input.todos')
+            f"""SELECT time_updated, json_extract(data, '$.state.input.todos')
                FROM session_part
                WHERE session_id = ? AND type = 'tool'
                  AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
                  AND coalesce(json_extract(data, '$.state.status'), 'completed') = 'completed'
                  AND json_type(data, '$.state.input.todos') IS NOT NULL
-               ORDER BY time_updated DESC, ordinal DESC
-               LIMIT 1""", (session,)).fetchone()
+                 {newer}
+               ORDER BY time_updated {order}, ordinal {order}
+               LIMIT 1""", parameters).fetchone()
     if row is None:
         return 0, []
     revision, raw = row
@@ -482,6 +486,55 @@ def store_evidence(db, session, artifacts):
                     for item, path, digest, reason in artifacts))
 
 
+def canonical_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def json_digest(value):
+    return hashlib.sha256(canonical_json(value).encode()).hexdigest()
+
+
+def autoclose_criterion(plan, position):
+    criterion = plan.criteria.get(plan.rows[position].get("criterion_id"))
+    return criterion.get("autoclose") if isinstance(criterion, dict) else None
+
+
+def autoclose_verdict(plan, revision, items, proposal):
+    positions = plan.validate_head(items, revision)
+    if not any(autoclose_criterion(plan, position) is not None for position in positions):
+        return False
+    next_positions = plan.positions(proposal, positions)
+    dropped = bool(set(positions) - set(next_positions))
+    reordered = next_positions[:len(positions)] != positions
+    rewrites = any(any(before.get(key) != after.get(key) for key in ("id", "content", "criterion_id"))
+                   for before, after in zip(items, proposal))
+    closures = [position for before, after, position in zip(items, proposal, positions)
+                if autoclose_criterion(plan, position) is not None
+                and before["status"] not in TERMINAL and after.get("status") in TERMINAL]
+    if not (dropped or reordered or rewrites or closures):
+        return False
+    session = plan.session
+    with closing(sqlite3.connect(str(CLAIMS_DATABASE), timeout=1)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        prepare_autoclose_journal(db)
+        if not (dropped or reordered or rewrites) and len(closures) == 1:
+            row = db.execute(
+                """SELECT event FROM autoclose_events WHERE session = ? AND parent = ?
+                   AND before_map = ? AND after_map = ? AND published IS NULL AND rejected IS NULL""",
+                (session, revision, canonical_json(items), canonical_json(proposal)),
+            ).fetchone()
+            if row and fresh_autoclose_proof(db, session, row[0],
+                                           autoclose_criterion(plan, closures[0])):
+                db.execute("UPDATE autoclose_events SET authorized = 1 WHERE event = ?", (row[0],))
+                return True
+        digest = json_digest(proposal)
+        store_evidence(db, session, [(plan.rows[position].get("id", ""), "autoclose:manual_write",
+                                      digest, "manual_write") for position in closures] or
+                       [("", "autoclose:manual_write", digest, "manual_write")])
+    raise RoadmapRefusal("dropped_item" if dropped else
+                         "order_changed" if reordered else "manual_write")
+
+
 def reserve_write(session, revision, artifacts):
     with closing(sqlite3.connect(str(CLAIMS_DATABASE), timeout=1)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -531,6 +584,7 @@ class AcceptedPlan:
                 record = dict(session=session, baseline=external_items, additions=[], criteria={})
             if record["session"] != session or not isinstance(record["criteria"], dict):
                 raise ValueError("invalid scope or criteria")
+            self.session = session
             baseline, additions = record["baseline"], record["additions"]
             if not isinstance(baseline, list) or not isinstance(additions, list):
                 raise ValueError("invalid plan rows")
@@ -770,7 +824,9 @@ def claim_accepted_plan(session, revision, items):
             return deny("failed_items", item)
     counts = dict.fromkeys(("completed", "cancelled", "failed"), 0)
     for item, position in zip(items, positions):
-        validate_closure(item, plan, position, positions)
+        if (item["status"] != "completed" or autoclose_criterion(plan, position) is None
+                or not claimed_autoclose(plan, position, item, revision)):
+            validate_closure(item, plan, position, positions)
         counts[item["status"]] += 1
     print("TODO-GATE: PASS " + " ".join(f"{key}={value}" for key, value in counts.items()))
     return 0
@@ -849,6 +905,8 @@ def check_writes():
         artifacts = []
         if uses_accepted_plan(items, proposal):
             plan = AcceptedPlan(session)
+            if autoclose_verdict(plan, revision, items, proposal):
+                return 0
             check_accepted_write(plan, items, proposal, artifacts, has_head=bool(revision))
             reserve_write(session, revision, artifacts)
             return 0
@@ -1024,6 +1082,237 @@ def append_cli():
         return error("source_unavailable")
 
 
+def prepare_autoclose_journal(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS autoclose_events (
+                   event TEXT PRIMARY KEY, session TEXT NOT NULL, item TEXT NOT NULL,
+                   parent INTEGER NOT NULL, before_map TEXT NOT NULL, after_map TEXT NOT NULL,
+                   published INTEGER, rejected TEXT, authorized INTEGER NOT NULL DEFAULT 0
+               )""")
+
+
+def code_digest(directory, files):
+    if not isinstance(files, list) or not files or not all(map(nonblank, files)):
+        raise ValueError("code files required")
+    hashes = {}
+    for name in files:
+        path = (directory / name).resolve(strict=True)
+        if not path.is_relative_to(directory) or name in hashes:
+            raise ValueError("invalid code file")
+        hashes[name] = hashlib.sha256(read_regular(path)).hexdigest()
+    return json_digest(hashes)
+
+
+def fresh_autoclose_proof(db, session, event, criterion):
+    rows = db.execute(
+        "SELECT path, sha256, reason FROM evidence_journal WHERE session = ? AND path LIKE ?",
+        (session, f"autoclose:{event}/%"),
+    ).fetchall()
+    checks = criterion["checks"]
+    if not checks or len(rows) != len(checks):
+        return False
+    revision = code_digest(Path(criterion["directory"]).resolve(), criterion["code_files"])
+    criterion_digest = json_digest(criterion)
+    receipts = {path: (digest, decode_record(raw)) for path, digest, raw in rows}
+    for index, check in enumerate(checks):
+        digest, receipt = receipts[f"autoclose:{event}/{index}"]
+        output = receipt["output"]
+        if (receipt["criterion_digest"] != criterion_digest or receipt["code_revision"] != revision
+                or receipt["command"] != check["command"] or receipt["rc"] != 0
+                or output.splitlines()[-1:] != [check["expected"]]
+                or hashlib.sha256(output.encode()).hexdigest() != digest):
+            return False
+    return True
+
+
+def claimed_autoclose(plan, position, item, revision):
+    try:
+        db = open_database(str(CLAIMS_DATABASE))
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN and not CLAIMS_DATABASE.exists():
+            return False
+        raise
+    with closing(db):
+        if not db.execute("PRAGMA table_info(autoclose_events)").fetchone():
+            return False
+        saved = db.execute(
+            """SELECT event, after_map FROM autoclose_events
+               WHERE session = ? AND item = ? AND published <= ?""",
+            (plan.session, plan.rows[position]["id"], revision),
+        )
+        return any(item in decode_record(proposal)
+                   and fresh_autoclose_proof(db, plan.session, event, autoclose_criterion(plan, position))
+                   for event, proposal in saved)
+
+
+def checked_item(plan, revision, items, item_id, criterion_id):
+    position = plan.by_id.get(item_id)
+    if position is None or plan.rows[position].get("criterion_id") != criterion_id:
+        raise RoadmapRefusal("evidence_unbound")
+    positions = plan.validate_head(items, revision)
+    if position not in positions:
+        raise RoadmapRefusal("evidence_unbound")
+    index = positions.index(position)
+    row = items[index]
+    if row["content"] != plan.rows[position]["content"]:
+        raise RoadmapRefusal("content_changed")
+    criterion = autoclose_criterion(plan, position)
+    if not isinstance(criterion, dict):
+        raise RoadmapRefusal("check_not_allowed")
+    return index, row, criterion
+
+
+def execute_autoclose_checks(criterion, request, event):
+    directory = Path(criterion["directory"]).resolve(strict=True)
+    files = criterion["code_files"]
+    revision = request["code_revision"]
+    if code_digest(directory, files) != revision:
+        raise RoadmapRefusal("stale_evidence")
+    checks = criterion["checks"]
+    timeout = criterion.get("timeout_seconds", 60)
+    if (not isinstance(checks, list) or not checks or type(timeout) is not int
+            or not 1 <= timeout <= 3600):
+        raise ValueError("invalid autoclose checks")
+    for check in checks:
+        command = check["command"]
+        if (not isinstance(command, list) or not command or not nonblank(command[0])
+                or not all(isinstance(arg, str) for arg in command)):
+            raise ValueError("invalid autoclose command")
+        if not nonblank(check["expected"]):
+            raise ValueError("expected final line required")
+    artifacts = []
+    successful = True
+    for index, check in enumerate(checks):
+        command = check["command"]
+        result = run_checker(command, cwd=directory, stdin=DEVNULL, stdout=PIPE, stderr=STDOUT,
+                             timeout=timeout)
+        output = result.stdout.decode("utf-8")
+        lines = output.splitlines()
+        matched = result.returncode == 0 and bool(lines) and lines[-1] == check["expected"]
+        successful &= matched
+        receipt = dict(request, event=event, command=command, rc=result.returncode, output=output,
+                       expected=check["expected"], matched=matched)
+        artifacts.append((request["item"], f"autoclose:{event}/{index}",
+                          hashlib.sha256(result.stdout).hexdigest(), canonical_json(receipt)))
+    return successful, artifacts, directory, files
+
+
+def confirm_autoclose(db, event, session, parent, proposal):
+    revision, items = database_roadmap(session, after=parent)
+    if not revision:
+        return False
+    if items != proposal:
+        raise RoadmapRefusal("write_unconfirmed")
+    with db:
+        confirmed = db.execute(
+            "UPDATE autoclose_events SET published = ? WHERE event = ? AND authorized = 1",
+            (revision, event),
+        )
+        if not confirmed.rowcount:
+            raise RoadmapRefusal("write_unconfirmed")
+    return True
+
+
+def publish_autoclose(db, event, session, parent, before, proposal, writer):
+    if not confirm_autoclose(db, event, session, parent, proposal):
+        if read_accepted_head(session) != (parent, before):
+            raise RoadmapRefusal("stale_parent")
+        # The host must submit the exact payload via native todowrite, with a
+        # compare-and-swap on both the accepted parent and its items. The CLI
+        # never writes the OpenCode database or its Markdown projection.
+        payload = dict(event=event, session=session, expected_revision=parent,
+                       expected_items=before, todos=proposal)
+        try:
+            run_checker([writer], input=canonical_json(payload).encode(),
+                        stdout=sys.stderr, timeout=30)
+        except (OSError, SubprocessError):
+            pass
+        if not confirm_autoclose(db, event, session, parent, proposal):
+            raise RoadmapRefusal("write_unconfirmed")
+
+
+def autoclose():
+    try:
+        parser = ClaimArguments(allow_abbrev=False, description=
+            "Run the accepted plan's autoclose checks and submit one verified update through "
+            "the TODO_GATE_TODOWRITE host executable. Read the bound check request from stdin.")
+        parser.add_argument("--autoclose", action="store_true", required=True)
+        parser.add_argument("--session", required=True)
+        args = parser.parse_args()
+        request = decode_record(bounded_input(sys.stdin.fileno()))
+        if (not isinstance(request, dict)
+                or set(request) != {"event_id", "session", "item", "criterion", "revision", "code_revision"}
+                or not all(nonblank(request[key]) for key in
+                           ("event_id", "session", "item", "criterion", "code_revision"))
+                or request["session"] != args.session
+                or type(request["revision"]) is not int or request["revision"] <= 0):
+            raise RoadmapRefusal("evidence_unbound")
+        writer = os.environ.get("TODO_GATE_TODOWRITE")
+        if not writer or not Path(writer).is_absolute() or not os.access(writer, os.X_OK):
+            raise RoadmapRefusal("todowrite_unavailable")
+        # Assigned checks can outlive the gate's ordinary input deadline.
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        session, item_id, criterion_id = (request[key] for key in ("session", "item", "criterion"))
+        event = json_digest(request)
+        with closing(sqlite3.connect(str(CLAIMS_DATABASE), timeout=1)) as db:
+            with db:
+                prepare_autoclose_journal(db)
+            saved = db.execute(
+                "SELECT parent, before_map, after_map, published, rejected FROM autoclose_events WHERE event = ?",
+                (event,),
+            ).fetchone()
+            if saved:
+                parent, old, new, published, rejected = saved
+                if rejected:
+                    raise RoadmapRefusal(rejected)
+                if published is None:
+                    before, proposal = decode_record(old), decode_record(new)
+                    if not confirm_autoclose(db, event, session, parent, proposal):
+                        plan = AcceptedPlan(session)
+                        _, _, criterion = checked_item(plan, parent, before, item_id, criterion_id)
+                        if not fresh_autoclose_proof(db, session, event, criterion):
+                            raise RoadmapRefusal("stale_evidence")
+                        publish_autoclose(db, event, session, parent, before, proposal, writer)
+                return 0
+
+            revision, items = read_accepted_head(session)
+            if revision != request["revision"]:
+                raise RoadmapRefusal("stale_evidence")
+            _, target, criterion = checked_item(AcceptedPlan(session), revision, items, item_id, criterion_id)
+            if target["status"] in TERMINAL:
+                raise RoadmapRefusal("invalid_transition")
+            criterion_digest = json_digest(criterion)
+            successful, artifacts, directory, files = execute_autoclose_checks(
+                criterion, dict(request, criterion_digest=criterion_digest), event)
+            parent, before = read_accepted_head(session)
+            index, current, current_criterion = checked_item(
+                AcceptedPlan(session), parent, before, item_id, criterion_id)
+            fresh = (current == target and json_digest(current_criterion) == criterion_digest
+                     and code_digest(directory, files) == request["code_revision"])
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM autoclose_events WHERE event = ?", (event,)).fetchone():
+                    # The other handler owns publication and subsequent recovery.
+                    raise RoadmapRefusal("write_unconfirmed")
+                store_evidence(db, session, artifacts)
+                rejection = "stale_evidence" if not fresh else None if successful else "check_failed"
+                proposal = before.copy()
+                if not rejection:
+                    proposal[index] = dict(current, status="completed")
+                db.execute("""INSERT INTO autoclose_events
+                              (event, session, item, parent, before_map, after_map, rejected)
+                              VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                           (event, session, item_id, parent, canonical_json(before),
+                            canonical_json(proposal), rejection))
+            if rejection:
+                raise RoadmapRefusal(rejection)
+            publish_autoclose(db, event, session, parent, before, proposal, writer)
+        return 0
+    except RoadmapRefusal as exc:
+        return deny(exc.code, exc.item)
+    except (OSError, KeyError, ValueError, TypeError, RecursionError, sqlite3.Error, SubprocessError):
+        return error("source_unavailable")
+
+
 def reconcile_items(items, directory, sync):
     seen, stale = set(), []
     changed = False
@@ -1099,6 +1388,10 @@ def reconcile():
     for item_id in stale:
         print(f"TODO: STALE {item_id}")
     return 3 if stale else 0
+
+
+if "--autoclose" in sys.argv[1:]:
+    sys.exit(autoclose())
 
 
 if RECONCILE:

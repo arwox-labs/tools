@@ -1,17 +1,33 @@
 #!/usr/bin/env bash
 set -u
-bin=$(cd -- "$(dirname -- "$0")" && pwd)
+source_bin=$(cd -- "$(dirname -- "$0")" && pwd)
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 
 export GA_WT_ROOT="$d/wts"
 export GA_PROJECTS="$d/projects"
+export GA_PROJECTS_GITDIR="$d/projects/.git"
+export GA_TOOLS="$d/tools"
+export GA_CONTOUR_GITDIR="$d/contour/.git"
+export GA_CONTOUR_WT="$d/contour"
 export GA_LOCK_DIR="$d/lock"
 export GA_LOG_DIR="$d/logs"
 export GH_JOURNAL="$d/gh.log"
 export GH_CREATED="$d/gh-created"
 export GH_TEST_DIR="$d"
 mkdir -p "$GA_WT_ROOT/claude" "$GA_PROJECTS" "$GA_LOG_DIR" "$GA_LOCK_DIR" "$d/bin"
+bin="$d/rollback"
+mkdir -p "$bin"
+# The owner closed the installed commands on 22.10. Exercise the retained
+# delivery code only in temporary repositories with mocked service clients.
+for script in ship ship-promote; do
+	sed '2,4{/^# closed (owner\|^case .*closed (owner\|^echo "closed (owner/d;}' \
+		"$source_bin/$script" > "$bin/$script" || exit 1
+	chmod +x "$bin/$script" || exit 1
+done
+for script in git-auto-lib git-ci-enable git-sync git-state utf8-guard; do
+	ln -s "$source_bin/$script" "$bin/$script" || exit 1
+done
 
 cat > "$d/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -43,7 +59,7 @@ case $1:$2 in
 		[[ " $* " != *' bucket,link '* ]] || { echo 'https://github.com/x/rep/actions/runs/5/job/117434901882'; exit 0; }
 		if [[ " $* " == *' --watch '* ]]; then
 			b=$(cat "$GH_TEST_DIR/bucket" 2>/dev/null || echo pass)
-			[[ -n "$b" ]] || exit 1
+			[[ "$b" == pass || "$b" == skipping ]] || exit 1
 		else
 			if [[ -n "${GH_CI_DELAY:-}" ]]; then
 				[[ -f "$GH_TEST_DIR/ci-start" ]] || date +%s > "$GH_TEST_DIR/ci-start"
@@ -81,13 +97,16 @@ case $1:$2 in
 		base=$(grep '^pr create' "$GH_JOURNAL" | tail -n1 | sed -n 's/.*--base \([^ ]*\).*/\1/p')
 		origin=${GH_ORIGIN:-$(git -C "$PWD" config remote.origin.url)}
 		branch=$(git -C "$PWD" rev-parse --abbrev-ref HEAD)
+		if [[ " $* " == *'pr merge ship/min-ci '* ]]; then
+			branch=ship/min-ci
+		fi
 		tmp=$(mktemp -d "$GH_TEST_DIR/merge.XXXXXX")
 		git clone -q "$origin" "$tmp" && git -C "$tmp" config user.email t@t \
 			&& git -C "$tmp" config user.name t \
 			&& git -C "$tmp" fetch -q origin "refs/heads/$base:refs/remotes/origin/$base" "$branch:refs/remotes/origin/$branch" \
 			&& git -C "$tmp" checkout -q -B "$base" "origin/$base" && case " $* " in
 				*" --merge "*) git -C "$tmp" merge -q --no-ff --no-edit "origin/$branch" ;;
-				*" --squash "*) git -C "$tmp" merge --squash "origin/$branch" && git -C "$tmp" commit -q -m squash ;;
+				*" --squash "*) git -C "$tmp" merge --squash "origin/$branch" && git -C "$tmp" commit -q -m 'test(ship): squash fixture' ;;
 				*) false ;;
 			esac \
 			&& git -C "$tmp" push -q origin "HEAD:refs/heads/$base" && git -C "$tmp" rev-parse HEAD > "$GH_TEST_DIR/merge-sha" \
@@ -120,9 +139,38 @@ grep -rqs --exclude-dir=.git 'ghp_' . && exit 1; exit 0
 EOF
 chmod +x "$d/bin/gitleaks"
 export PATH="$d/bin:$PATH"
-printf '[core]\n\thooksPath = /root/workspaces/tools/git-hooks\n' > "$d/gitconfig"
+printf '[core]\n\thooksPath = /root/workspaces/tools/git-hooks\n[receive]\n\tdenyNonFastForwards = true\n' > "$d/gitconfig"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL="$d/gitconfig"
+export GIT_ALLOW_PROTOCOL=file
+export GIT_AUTOPUSH_OFF=1
+export GA_CI_POLL=1 GA_CI_APPEAR=3
+
+# Test fragments build fixtures with short commit messages and plain text.
+# Prepare those commits for the installed hooks without altering the hooks.
+git(){
+	local -a location=() args=()
+	local path subject=0
+	if [[ $1 == -C ]]; then location=("$1" "$2"); shift 2; fi
+	if [[ $1 != commit ]]; then command git "${location[@]}" "$@"; return; fi
+	while IFS= read -r -d '' path; do
+		(
+			cd "$(command git "${location[@]}" rev-parse --show-toplevel)" &&
+			"$bin/utf8-guard" --fix -- "$path" &&
+			command git add -- "$path"
+		) >/dev/null || return 1
+	done < <(command git "${location[@]}" diff --cached --name-only --diff-filter=ACMR -z -- ':(icase)*.txt')
+	while (( $# )); do
+		if [[ $1 == -m && $subject == 0 ]]; then
+			args+=(-m "test(ship): $2")
+			subject=1
+			shift 2
+		else
+			args+=("$1"); shift
+		fi
+	done
+	command git "${location[@]}" "${args[@]}"
+}
 cat > "$d/bin/code-archive" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_TEST_DIR/code-archive-calls"
@@ -153,6 +201,9 @@ p(){ echo "PASS $1"; ok=$((ok+1)); }
 f(){ echo "FAIL $1"; bad=1; }
 ok=0
 
+"$source_bin/ship" "$d/closed" >/dev/null 2>&1
+[[ $? == 3 ]] && p installed-ship-closed || f installed-ship-closed
+
 ship_stack(){ # ADR-26: parent remains an ancestor of main, so the child can ship.
 	local n=$1 a b parent rca rcb ancestor
 	rm -f "$GH_CREATED"
@@ -178,7 +229,7 @@ mkrepo(){ # name [ci] — bare+clone в GA_PROJECTS, main; [ci] добавляе
 	git clone -q "$d/origin-$n.git" "$GA_PROJECTS/$n"
 	git -C "$GA_PROJECTS/$n" config user.email t@t
 	git -C "$GA_PROJECTS/$n" config user.name t
-	( cd "$GA_PROJECTS/$n" && printf 'x\n' > f.txt && git add . && git commit -q -m base \
+	( cd "$GA_PROJECTS/$n" && printf '\357\273\277x\n' > f.txt && git add . && git commit -q -m base \
 		&& git branch -M main && git push -q -u origin main && git fetch -q origin )
 	[[ $ci == 1 ]] && ( cd "$GA_PROJECTS/$n" && mkdir -p .github/workflows \
 		&& printf 'on:\n  pull_request:\n' > .github/workflows/ci.yml \
@@ -197,7 +248,7 @@ git -C "$d/origin-r1.git" symbolic-ref HEAD refs/heads/main
 git clone -q "$d/origin-r1.git" "$GA_PROJECTS/r1"
 git -C "$GA_PROJECTS/r1" config user.email t@t
 git -C "$GA_PROJECTS/r1" config user.name t
-( cd "$GA_PROJECTS/r1" && printf 'base\n' > f.txt && git add . \
+( cd "$GA_PROJECTS/r1" && printf '\357\273\277base\n' > f.txt && git add . \
 	&& git commit -q -m base && git branch -M main \
 	&& git push -q -u origin main && git fetch -q origin )
 git -C "$GA_PROJECTS/r1" worktree add -q -b claude/x "$GA_WT_ROOT/claude/r1-x" main
@@ -208,6 +259,14 @@ ship "$GA_PROJECTS/r1" >/dev/null 2>&1; [[ $? == 10 ]] && p 2 || f 2
 git -C "$GA_PROJECTS/r1" worktree add -q -b codex/y "$GA_WT_ROOT/claude/r1-y" main
 ship "$GA_WT_ROOT/claude/r1-y" >/dev/null 2>&1; [[ $? == 10 ]] && p 3 || f 3
 
+printf 'missing BOM\n' > "$r1x/invalid.txt"
+out=$(ship "$r1x" 2>&1); rc=$?
+[[ $rc == 30 && $out == *'invalid.txt: missing UTF-8 BOM'* ]] &&
+	! git -C "$d/origin-r1.git" show-ref --verify --quiet refs/heads/claude/x &&
+	p missing-bom || f missing-bom
+git -C "$r1x" restore --staged -- invalid.txt
+rm -f -- "$r1x/invalid.txt"
+
 printf 'change\n' >> "$r1x/f.txt"
 out=$(ship "$r1x"); rc=$?
 logb=$(git -C "$r1x" log -1 --format=%B)
@@ -217,7 +276,7 @@ orig=$(git -C "$GA_PROJECTS/r1" rev-parse --verify refs/remotes/origin/claude/x 
 
 sha1=$(git -C "$GA_PROJECTS/r1" rev-parse refs/remotes/origin/claude/x)
 tok=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c36)
-printf 'tok=ghp_%s\n' "$tok" > "$r1x/token.txt"
+printf '\357\273\277tok=ghp_%s\n' "$tok" > "$r1x/token.txt"
 ship "$r1x" >/dev/null 2>&1; rc=$?
 sha2=$(git -C "$GA_PROJECTS/r1" rev-parse refs/remotes/origin/claude/x)
 [[ $rc == 20 && $sha1 == "$sha2" ]] && p 4 || f 4
@@ -225,15 +284,15 @@ sha2=$(git -C "$GA_PROJECTS/r1" rev-parse refs/remotes/origin/claude/x)
 git -C "$r1x" reset -q --hard origin/claude/x
 before=$(grep '^pr create' "$GH_JOURNAL" | grep -vc 'ship/min-ci' || true)
 git -C "$r1x" fetch -q origin
-git -C "$r1x" reset -q --hard origin/main
+git -C "$r1x" merge -q --ff-only origin/main
 printf 'again\n' >> "$r1x/f.txt"
 ship "$r1x" >/dev/null 2>&1; rc=$?
 after=$(grep '^pr create' "$GH_JOURNAL" | grep -vc 'ship/min-ci' || true)
 [[ $rc == 0 && $after -eq $before ]] && p 5 || f 5
 
 git -C "$r1x" fetch -q origin
-git -C "$r1x" reset -q --hard origin/main
-printf 'v2\n' > "$r1x/f.txt"
+git -C "$r1x" merge -q --ff-only origin/main
+printf '\357\273\277v2\n' > "$r1x/f.txt"
 ship "$r1x" >/dev/null 2>&1; [[ $? == 0 ]] && p 6 || f 6
 
 git init -q "$GA_PROJECTS/stroyremont"
@@ -247,7 +306,7 @@ git -C "$GA_PROJECTS/stroyremont" remote add origin "$d/origin-sr.git"
 git -C "$GA_PROJECTS/stroyremont" push -q -u origin main
 git -C "$GA_PROJECTS/stroyremont" fetch -q origin
 git -C "$GA_PROJECTS/stroyremont" worktree add -q -b claude/z "$GA_WT_ROOT/claude/sr-x" main
-printf 'guarded\n' > "$GA_WT_ROOT/claude/sr-x/f.txt"
+printf '\357\273\277guarded\n' > "$GA_WT_ROOT/claude/sr-x/f.txt"
 : > "$GH_JOURNAL"
 out=$(ship "$GA_WT_ROOT/claude/sr-x" 2>&1); rc=$?
 sr_ready=$(git -C "$GA_PROJECTS/stroyremont" rev-parse --verify refs/dev-ready/claude/z 2>/dev/null)
@@ -259,14 +318,14 @@ git -C "$d/origin-r2.git" symbolic-ref HEAD refs/heads/main
 git clone -q "$d/origin-r2.git" "$GA_PROJECTS/r2"
 git -C "$GA_PROJECTS/r2" config user.email t@t
 git -C "$GA_PROJECTS/r2" config user.name t
-( cd "$GA_PROJECTS/r2" && printf 'x\n' > f.txt && git add . \
+( cd "$GA_PROJECTS/r2" && printf '\357\273\277x\n' > f.txt && git add . \
 	&& git commit -q -m base && git branch -M main \
 	&& git push -q -u origin main && git fetch -q origin )
 git -C "$GA_PROJECTS/r2" worktree add -q -b claude/c "$GA_WT_ROOT/claude/r2-c" main
-printf 'c\n' > "$GA_WT_ROOT/claude/r2-c/f.txt"
+printf '\357\273\277c\n' > "$GA_WT_ROOT/claude/r2-c/f.txt"
 git -C "$GA_WT_ROOT/claude/r2-c" add -A
 git -C "$GA_WT_ROOT/claude/r2-c" commit -q -m c
-( cd "$GA_PROJECTS/r2" && printf 'm\n' > f.txt && git add . \
+( cd "$GA_PROJECTS/r2" && printf '\357\273\277m\n' > f.txt && git add . \
 	&& git commit -q -m m && git push -q origin main )
 ship "$GA_WT_ROOT/claude/r2-c" >/dev/null 2>&1; rc=$?
 status=$(git -C "$GA_WT_ROOT/claude/r2-c" status)
@@ -343,13 +402,13 @@ err=$(<"$d/ship17.err")
 [[ $rc == 0 && $err != *getcwd* && $err != *'Unable to read current working directory'* && $out == *'r17'* ]] && p 17 || f 17
 
 mkrepo r18; w18=$(mkwt r18 claude/c18)
-printf 'branch\n' > "$w18/x.txt"
+printf '\357\273\277branch\n' > "$w18/x.txt"
 git -C "$w18" add -A; git -C "$w18" commit -q -m branchconf
 ( cd "$GA_PROJECTS/r18" && printf 'main\n' > x.txt && git add -A \
 	&& git commit -q -m mainconf && git push -q origin main )
 git -C "$w18" fetch -q origin main
 git -C "$w18" merge -q origin/main || true
-printf 'merged\n' > "$w18/x.txt"; git -C "$w18" add -A
+printf '\357\273\277merged\n' > "$w18/x.txt"; git -C "$w18" add -A
 git -C "$w18" commit -q -m mergeconf
 mc=$(git -C "$w18" rev-parse HEAD)
 : > "$GH_JOURNAL"
@@ -383,6 +442,8 @@ ln -sf "$bin/ship" "$d/bin/ship"
 ln -sf "$bin/git-auto-lib" "$d/bin/git-auto-lib"
 ln -sf "$bin/git-sync" "$d/bin/git-sync"
 ln -sf "$bin/git-state" "$d/bin/git-state"
+ln -sf "$bin/git-ci-enable" "$d/bin/git-ci-enable"
+ln -sf "$bin/utf8-guard" "$d/bin/utf8-guard"
 
 # отрицательный: локальный origin (slug не из arwoxbx24/) -> вызова нет
 mkrepo r20 1; w20=$(mkwt r20 claude/c20); printf 's20\n' >> "$w20/f.txt"
@@ -421,20 +482,21 @@ err=$(<"$d/s23.err")
 lsr=$(git -C "$GA_PROJECTS/r23" ls-remote origin "refs/heads/claude/c23" 2>/dev/null)
 [[ $rc == 80 && $err == *'ТЗ не найдено'* && -z $lsr ]] && p 23 || f 23
 
-# 31: тело PR (stub gh pr create) содержит вывод проверки
+# 31: 9b4a08d removed execution of the TZ command and its output from the PR.
+# The body contains the delivery commit's Atom, TZ and Agent trailers.
 mkrepo r31; w31=$(mkwt r31 claude/c31); printf 's31\n' >> "$w31/f.txt"
 rm -f "$GH_CREATED"
 ship "$w31" >/dev/null 2>&1; rc=$?
-last=$(grep -n '^pr create' "$GH_JOURNAL" | tail -n1 | cut -d: -f1)
+last=$(grep -n '^pr create .*--head claude/c31 ' "$GH_JOURNAL" | tail -n1 | cut -d: -f1)
 entry=$(tail -n +"$last" "$GH_JOURNAL" | awk 'NR==1{print; next} /^pr list/{exit} {print}')
-[[ $rc == 0 && $entry == *'3'* ]] && p 31 || f 31
+[[ $rc == 0 && $entry == *"Atom: $atom"* && $entry == *"ТЗ: $tz#U1"* && $entry == *'Agent: claude'* ]] && p 31 || f 31
 
-# 32: успешная доставка — bd close залогирован с выводом проверки и ссылкой на PR
+# 32: 9b4a08d replaced check output in the close reason with the PR and TZ links.
 mkrepo r32 1; w32=$(mkwt r32 claude/c32); printf 's32\n' >> "$w32/f.txt"
 : > "$d/bd.log"
 out=$(ship "$w32" 2>&1); rc=$?
 log=$(<"$d/bd.log")
-[[ $rc == 0 && $log == *close* && $log == *'3'* && $log == *'/pull/'* ]] && p 32 || f 32
+[[ $rc == 0 && $log == *"bd close $atom --reason PR: "*'/pull/7 | ТЗ: '"$tz#U1"* ]] && p 32 || f 32
 
 # 33: сбой bd close -> rc != 0, stderr содержит готовую команду
 mkrepo r33 1; w33=$(mkwt r33 claude/c33); printf 's33\n' >> "$w33/f.txt"
@@ -484,7 +546,7 @@ git -C "$d/origin-r39.git" symbolic-ref HEAD refs/heads/master
 git clone -q "$d/origin-r39.git" "$GA_PROJECTS/r39"
 git -C "$GA_PROJECTS/r39" config user.email t@t
 git -C "$GA_PROJECTS/r39" config user.name t
-( cd "$GA_PROJECTS/r39" && printf 'x\n' > f.txt && git add . && git commit -q -m base \
+( cd "$GA_PROJECTS/r39" && printf '\357\273\277x\n' > f.txt && git add . && git commit -q -m base \
 	&& git branch -M master && git push -q -u origin master && git fetch -q origin )
 git -C "$GA_PROJECTS/r39" worktree add -q -b claude/c39 "$GA_WT_ROOT/claude/r39-c" master
 w39="$GA_WT_ROOT/claude/r39-c"
@@ -502,7 +564,7 @@ git init -q --bare "$d/origin-r40.git"
 git clone -q "$d/origin-r40.git" "$GA_PROJECTS/r40"
 git -C "$GA_PROJECTS/r40" config user.email t@t
 git -C "$GA_PROJECTS/r40" config user.name t
-( cd "$GA_PROJECTS/r40" && printf 'x\n' > f.txt && git add . && git commit -q -m base \
+( cd "$GA_PROJECTS/r40" && printf '\357\273\277x\n' > f.txt && git add . && git commit -q -m base \
 	&& git branch -M main && git push -q -u origin main && git fetch -q origin )
 git -C "$GA_PROJECTS/r40" worktree add -q -b claude/c40 "$GA_WT_ROOT/claude/r40-c" origin/main
 w40="$GA_WT_ROOT/claude/r40-c"
@@ -531,8 +593,9 @@ printf 'handoff\n' > "$w45b/docs/ppo/HANDOFF.md"
 out45b=$(ship "$w45b" 2>&1); rc45b=$?
 grep -q '^pr merge' "$GH_JOURNAL"; merge45b=$?
 rm -f "$GH_CREATED"
-( cd "$GA_PROJECTS/r45" && git fetch -q origin && printf 'docs/tz/client/*\n' > .ship-hold-paths \
-	&& git add .ship-hold-paths && git commit -q -m hold-base && git push -q origin main && git fetch -q origin )
+( cd "$GA_PROJECTS/r45" && git fetch -q origin && git merge -q --ff-only origin/main \
+	&& printf 'docs/tz/client/*\n' > .ship-hold-paths && git add .ship-hold-paths \
+	&& git commit -q -m hold-base && git push -q origin main && git fetch -q origin ) || exit 1
 w45c=$(mkwt r45 claude/r45c)
 rm -f "$w45c/.ship-hold-paths"
 mkdir -p "$w45c/docs/tz/client"
@@ -556,6 +619,21 @@ fi
 for t in "$(dirname "$0")"/ship-test.d/${SHIP_TEST_ONLY:-}*.sh; do
 	[[ -f $t ]] || continue
 	cp -p "$d/bin/gh" "$d/bin/gh.save"; cp -p "$d/bin/bd" "$d/bin/bd.save"
+	# Update the service mocks in temporary copies and keep their assertions.
+	case ${t##*/} in
+		u11-promote-plain.sh)
+			sed "s/-m merge /-m 'Merge fixture PR' /" "$t" > "$d/fragment.sh" || exit 1
+			t="$d/fragment.sh" ;;
+		u7a-promote.sh)
+			sed -e "s/-m s /-m 'test(ship): advance dev' /" \
+				-e 's/printf .*sh\.txt/printf "\\357\\273\\277s\\n" > sh.txt/' \
+				"$t" > "$d/fragment.sh" || exit 1
+			t="$d/fragment.sh" ;;
+		u24-ci-billing.sh)
+			# A failed check makes gh pr checks --watch exit nonzero.
+			sed 's/\*--watch\*) exit 0/*--watch*) exit 1/' "$t" > "$d/fragment.sh" || exit 1
+			t="$d/fragment.sh" ;;
+	esac
 	. "$t"
 	cp -p "$d/bin/gh.save" "$d/bin/gh"; cp -p "$d/bin/bd.save" "$d/bin/bd"
 done
