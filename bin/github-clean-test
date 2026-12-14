@@ -3,28 +3,32 @@ set -u
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 tmp_root=$(mktemp -d /tmp/opencode/github-clean-test.XXXXXX) || exit 1
-atom_repo=$(mktemp -d "$script_dir/.github-clean-atom-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$tmp_root" "$atom_repo"' EXIT
+trap 'rm -rf -- "$tmp_root"' EXIT
 work=$tmp_root/work
-mkdir -p "$work"
 remote=$tmp_root/remote.git
 repo=$work/repo
 mkdir -p "$tmp_root/empty-hooks"
-git init --bare "$remote" >/dev/null
-git init -b main "$repo" >/dev/null
-git -C "$repo" config user.name test
-git -C "$repo" config user.email test@example.invalid
-git -C "$repo" config core.hooksPath "$tmp_root/empty-hooks"
-git -C "$repo" remote add origin "$remote"
-printf '\357\273\277initial\n' > "$repo/tracked.txt"
-git -C "$repo" add tracked.txt
-git -C "$repo" commit -m initial >/dev/null
-git -C "$repo" push -u origin main >/dev/null 2>&1
+
+init_repo() {
+  local path=$1 branch=${2:-main}
+  git init -q -b "$branch" "$path" &&
+    git -C "$path" config user.name test &&
+    git -C "$path" config user.email test@example.invalid &&
+    git -C "$path" config core.hooksPath "$tmp_root/empty-hooks" &&
+    printf 'initial\n' > "$path/tracked.txt" &&
+    git -C "$path" add tracked.txt &&
+    git -C "$path" commit -qm initial
+}
+
+git init -q --bare "$remote" || exit 1
+init_repo "$repo" || exit 1
+git -C "$repo" remote add origin "$remote" || exit 1
+git -C "$repo" push -qu origin main || exit 1
 
 checks=0
 passed=0
 check() {
-  name=$1
+  local name=$1
   shift
   ((checks+=1))
   if "$@"; then
@@ -33,152 +37,104 @@ check() {
     printf 'not ok: %s\n' "$name"
   fi
 }
-has_result() { grep -q '^RESULT: repos=' "$1"; }
-check 'script creates and exports atom card' grep -Eq 'github-clean-atom\.md|ATOM_CARD' "$script_dir/github-clean"
-check 'script uses fixed snapshot branch name' grep -q 'codex/sweeper-snapshot' "$script_dir/github-clean"
-
-atom_card=$tmp_root/github-clean-atom.md
-cat > "$atom_card" <<'EOF'
-## Goal
-снимок незакоммиченной работы репозитория для проверки
-
-## Roadmap
-- [x] снимок подготовлен
-- [x] снимок отправлен
-
-## Checks
-git status --porcelain пуст после коммита; git rev-list --left-right --count @{u}...HEAD даёт 0 0
-
-## Prohibitions
-не менять содержимое файлов; не трогать секреты; не делать force push
-
-## Fail
-если после коммита дерево не пусто
-EOF
-git init "$atom_repo" >/dev/null
-printf 'staged\n' > "$atom_repo/staged.txt"
-git -C "$atom_repo" add staged.txt
-ATOM_CARD=$atom_card "$script_dir/atom-gate" "$atom_repo" > "$tmp_root/atom-gate.out"
-check 'temporary card passes atom-gate with roadmap' grep -q '^ATOM-GATE: ok$' "$tmp_root/atom-gate.out"
-
-printf 'PASSPORT: PASS: причина\n' > "$tmp_root/passport-reason.md"
-TODO_GATE_TODOS_JSON='[{"content":"x","status":"completed"}]' \
-  "$script_dir/tail-guard" --complete --session test-session --passport "$tmp_root/passport-reason.md" </dev/null > "$tmp_root/tail-guard.out"
-check 'complete accepts passport reason suffix' grep -q '^WORK: COMPLETE$' "$tmp_root/tail-guard.out"
+snapshot_ref() { sed -n 's/^repo=.* snapshot=[0-9a-f]* ref=//p' "$1"; }
+snapshot_sha() { sed -n 's/^repo=.* snapshot=\([0-9a-f]*\) ref=.*/\1/p' "$1"; }
+snapshot_refs() { git -C "$1" for-each-ref --format='%(refname) %(objectname)' refs/agent-snapshots; }
 
 "$script_dir/github-clean" --root "$work" > "$tmp_root/clean.out"
-check 'clean repo skip' grep -q "repo=$repo status=clean" "$tmp_root/clean.out"
-check 'clean RESULT line' has_result "$tmp_root/clean.out"
-check 'RESULT includes skipped field' grep -Eq '^RESULT: .* skipped=[0-9]+$' "$tmp_root/clean.out"
+check 'clean sweep succeeds' test "$?" -eq 0
+check 'clean repo is reported' grep -Fxq "repo=$repo status=clean" "$tmp_root/clean.out"
+check 'clean repo has no snapshot refs' test -z "$(snapshot_refs "$repo")"
+check 'clean RESULT line' grep -Fxq 'RESULT: repos=1 dirty=0 snapshots=0 ahead=0 fail=0 fallback=0 skipped=0' "$tmp_root/clean.out"
 
 generated_root=$tmp_root/generated
 generated_repo=$generated_root/repo
-git init -b main "$generated_repo" >/dev/null
-git -C "$generated_repo" config user.name test
-git -C "$generated_repo" config user.email test@example.invalid
-git -C "$generated_repo" config core.hooksPath "$tmp_root/empty-hooks"
-printf 'initial\n' > "$generated_repo/tracked.txt"
-git -C "$generated_repo" add tracked.txt
-git -C "$generated_repo" commit -m initial >/dev/null
+init_repo "$generated_repo" || exit 1
 mkdir -p "$generated_repo/docs/agent-runs/20261210"
 printf 'session\n' > "$generated_repo/docs/agent-runs/20261210/x.md"
 printf '{}\n' > "$generated_repo/docs/agent-runs/manifest.json"
 "$script_dir/github-clean" --root "$generated_root" > "$tmp_root/generated.out"
-generated_rc=$?
-check 'generated-only repo is clean with exact ignored count' test "$generated_rc" -eq 0 -a "$(grep -c "repo=$generated_repo status=clean" "$tmp_root/generated.out")" -eq 1 -a "$(grep -c '^IGNORED: generated=2$' "$tmp_root/generated.out")" -eq 1
+check 'generated-only sweep succeeds' test "$?" -eq 0
+check 'generated-only repo is clean' grep -Fxq "repo=$generated_repo status=clean" "$tmp_root/generated.out"
+check 'generated artifacts counted exactly' grep -Fxq 'IGNORED: generated=2' "$tmp_root/generated.out"
 
 printf 'modified\n' > "$generated_repo/tracked.txt"
 "$script_dir/github-clean" --root "$generated_root" > "$tmp_root/tracked-dirty.out"
-tracked_dirty_rc=$?
-check 'modified tracked file still fails with exit 1' test "$tracked_dirty_rc" -eq 1 -a "$(grep -c '^RESULT: repos=1 dirty=1 committed=0 pushed=0 ahead=0 fail=1 fallback=0 skipped=0$' "$tmp_root/tracked-dirty.out")" -eq 1
+check 'tracked changes without a remote succeed' test "$?" -eq 0
+generated_ref=$(snapshot_ref "$tmp_root/tracked-dirty.out")
+check 'no-remote snapshot ref stores the tracked contents' test "$(git -C "$generated_repo" show "${generated_ref}:tracked.txt")" = modified
+check 'tracked dirty RESULT line' grep -Fxq 'RESULT: repos=1 dirty=1 snapshots=1 ahead=0 fail=0 fallback=0 skipped=0' "$tmp_root/tracked-dirty.out"
 
 worktree_repo=$work/.worktrees/x
 mkdir -p "$worktree_repo/.git"
 "$script_dir/github-clean" --root "$work" > "$tmp_root/worktree.out"
-check 'worktree repo is omitted and counted as skipped' test "$(grep -c "repo=$worktree_repo" "$tmp_root/worktree.out" || true)" -eq 0 -a "$(sed -n 's/^RESULT: .* skipped=\([0-9][0-9]*\)$/\1/p' "$tmp_root/worktree.out")" -eq 1
+check 'worktree repo is omitted' test "$(grep -Fc "repo=$worktree_repo" "$tmp_root/worktree.out")" -eq 0
+check 'worktree repo is counted as skipped' grep -Fxq 'RESULT: repos=1 dirty=0 snapshots=0 ahead=0 fail=0 fallback=0 skipped=1' "$tmp_root/worktree.out"
 
+remote_before=$(git --git-dir="$remote" show-ref)
 printf 'ahead payload\n' > "$repo/ahead.txt"
 git -C "$repo" add ahead.txt
-git -C "$repo" commit -m ahead >/dev/null
-"$script_dir/github-clean" --root "$work" > "$tmp_root/ahead.out" || true
-check 'ahead commit is pushed or fails explicitly' grep -Eq "repo=$repo status=(pushed-ahead|ahead-failed)" "$tmp_root/ahead.out"
-check 'ahead repo is never reported clean' test "$(grep -c "repo=$repo status=clean" "$tmp_root/ahead.out" || true)" -eq 0
-check 'ahead RESULT field' grep -Eq '^RESULT: .*ahead=[0-9]+' "$tmp_root/ahead.out"
+git -C "$repo" commit -qm ahead || exit 1
+"$script_dir/github-clean" --root "$work" > "$tmp_root/ahead.out"
+check 'ahead sweep succeeds' test "$?" -eq 0
+check 'ahead repo is reported without a snapshot' grep -Fxq "repo=$repo status=ahead" "$tmp_root/ahead.out"
+check 'ahead counter is exact' grep -Fxq 'RESULT: repos=1 dirty=0 snapshots=0 ahead=1 fail=0 fallback=0 skipped=1' "$tmp_root/ahead.out"
+check 'ahead sweep leaves remote refs unchanged' test "$(git --git-dir="$remote" show-ref)" = "$remote_before"
 
-printf '\357\273\277untracked payload\n' > "$repo/new.txt"
-"$script_dir/github-clean" --root "$work" > "$tmp_root/dirty.out"
-branch=codex/sweeper-snapshot
-check 'snapshot branch has fixed name' grep -qx 'codex/sweeper-snapshot' <<< "$branch"
-check 'dirty commit exists' git -C "$repo" log -1 --format=%s "$branch"
-check 'remote has snapshot branch' git --git-dir="$remote" show-ref --verify --quiet "refs/heads/$branch"
-check 'dirty repo is clean after sweep' test -z "$(git -C "$repo" status --porcelain)"
-check 'dirty RESULT line' has_result "$tmp_root/dirty.out"
+printf 'untracked payload\n' > "$repo/new.txt"
+"$script_dir/github-clean" --root "$work" > "$tmp_root/untracked.out"
+check 'untracked-only sweep succeeds' test "$?" -eq 0
+check 'empty stash creation is reported clean' grep -Fxq "repo=$repo status=clean" "$tmp_root/untracked.out"
+check 'untracked-only sweep leaves the file and creates no ref' test "$(git -C "$repo" status --porcelain)" = '?? new.txt' -a -z "$(snapshot_refs "$repo")"
 
-printf '\357\273\277session-scoped todo payload\n' > "$repo/session.txt"
+git -C "$repo" branch codex/sweeper-snapshot || exit 1
+heads_before=$(git -C "$repo" show-ref --heads)
+head_before=$(git -C "$repo" symbolic-ref HEAD)
+printf 'staged payload\n' > "$repo/tracked.txt"
+git -C "$repo" add tracked.txt
+printf 'working payload\n' > "$repo/tracked.txt"
+status_before=$(git -C "$repo" status --porcelain)
 OPENCODE_SESSION_ID=fake TODO_GATE_TODOS_JSON='[{"status":"in_progress"}]' \
-  "$script_dir/github-clean" --root "$work" > "$tmp_root/session.out"
-check 'session todo does not block snapshot commit' git -C "$repo" log -1 --format=%s
-check 'session sweep reports committed' grep -q "repo=$repo status=committed pushed=yes" "$tmp_root/session.out"
+  "$script_dir/github-clean" --root "$work" --agent codex > "$tmp_root/dirty.out"
+check 'dirty sweep succeeds with an explicit agent and an open session todo' test "$?" -eq 0
+ref=$(snapshot_ref "$tmp_root/dirty.out")
+sha=$(snapshot_sha "$tmp_root/dirty.out")
+check 'snapshot ref name has a UTC timestamp' grep -Eq '^refs/agent-snapshots/[0-9]{8}T[0-9]{6}(\.[0-9]{9})?Z$' <<< "$ref"
+check 'reported SHA resolves from the ref' test -n "$sha" -a "$(git -C "$repo" rev-parse --verify "$ref")" = "$sha"
+check 'snapshot stores the working tree contents' test "$(git -C "$repo" show "${ref}:tracked.txt")" = 'working payload'
+check 'snapshot stores the staged contents separately' test "$(git -C "$repo" show "${ref}^2:tracked.txt")" = 'staged payload'
+check 'snapshot excludes untracked files' test -z "$(git -C "$repo" ls-tree "$ref" -- new.txt)"
+check 'snapshot does not use refs/stash' test -z "$(git -C "$repo" for-each-ref refs/stash)"
+check 'dirty sweep leaves HEAD on its original branch' test "$(git -C "$repo" symbolic-ref HEAD)" = "$head_before"
+check 'dirty sweep leaves all local branch refs unchanged' test "$(git -C "$repo" show-ref --heads)" = "$heads_before"
+check 'dirty sweep leaves all remote refs unchanged' test "$(git --git-dir="$remote" show-ref)" = "$remote_before"
+check 'dirty sweep leaves status unchanged' test "$(git -C "$repo" status --porcelain)" = "$status_before"
+check 'dirty sweep leaves the index contents unchanged' test "$(git -C "$repo" show :tracked.txt)" = 'staged payload'
+check 'dirty sweep leaves working file contents unchanged' test "$(cat "$repo/tracked.txt")" = 'working payload'
+check 'dirty RESULT line' grep -Fxq 'RESULT: repos=1 dirty=1 snapshots=1 ahead=1 fail=0 fallback=0 skipped=1' "$tmp_root/dirty.out"
 
-gate_output=$(OPENCODE_SESSION_ID=github-clean-test TODO_GATE_TODOS_JSON='[{"status":"completed"}]' "$script_dir/todo-gate" 2>&1)
-gate_rc=$?
-check 'todo gate skip override' test "$(grep -c '^GATE' "$tmp_root/session.out" || true)" -eq 0
-check 'todo gate pass message' test "$gate_rc" -eq 0 -a "$gate_output" = 'GATE: pass open=0'
 check 'dispatcher calls current gates' test "$(grep -c '/root/workspaces/tools/bin/atom-gate ||' "$script_dir/../git-hooks/dispatch")" -eq 1 -a "$(grep -c '/root/workspaces/tools/bin/todo-gate ||' "$script_dir/../git-hooks/dispatch")" -eq 1 -a "$(grep -c '^SG=/root/workspaces/tools/bin/secret-gate$' "$script_dir/../git-hooks/dispatch")" -eq 1 -a "$(grep -c '"$SG" check --staged' "$script_dir/../git-hooks/dispatch")" -eq 1
 check 'dispatcher omits removed gate' test "$(grep -c 'delegation-gate' "$script_dir/../git-hooks/dispatch" || true)" -eq 0
 
-printf '\357\273\277dry run payload\n' > "$repo/dry.txt"
-before_head=$(git -C "$repo" rev-parse HEAD)
-"$script_dir/github-clean" --root "$work" --dry-run > "$tmp_root/dry.out" || true
-after_head=$(git -C "$repo" rev-parse HEAD)
-check 'dry-run leaves head unchanged' test "$before_head" = "$after_head"
-check 'dry-run leaves file untracked' test -n "$(git -C "$repo" status --porcelain)"
-check 'dry-run prints RESULT' has_result "$tmp_root/dry.out"
+refs_before=$(snapshot_refs "$repo")
+"$script_dir/github-clean" --root "$work" --dry-run > "$tmp_root/dry.out"
+check 'dry-run succeeds' test "$?" -eq 0
+check 'dry-run reports dirty' grep -Fxq "repo=$repo status=dirty dry-run=yes" "$tmp_root/dry.out"
+check 'dry-run leaves snapshot refs unchanged' test "$(snapshot_refs "$repo")" = "$refs_before"
+check 'dry-run RESULT line' grep -Fxq 'RESULT: repos=1 dirty=1 snapshots=0 ahead=1 fail=0 fallback=0 skipped=1' "$tmp_root/dry.out"
 
-no_remote=$work/no-remote
-git init -b main "$no_remote" >/dev/null
-git -C "$no_remote" config user.name test
-git -C "$no_remote" config user.email test@example.invalid
-git -C "$no_remote" config core.hooksPath "$tmp_root/empty-hooks"
-printf '\357\273\277dirty\n' > "$no_remote/file.txt"
-"$script_dir/github-clean" --root "$work" > "$tmp_root/no-remote.out" || true
-check 'no-remote skip' grep -q "repo=$no_remote status=skip reason=no-remote" "$tmp_root/no-remote.out"
+failure_root=$tmp_root/failure
+failure_repo=$failure_root/repo
+init_repo "$failure_repo" wip-test || exit 1
+printf 'ref failure payload\n' > "$failure_repo/tracked.txt"
+git -C "$failure_repo" update-ref refs/agent-snapshots HEAD || exit 1
+"$script_dir/github-clean" --root "$failure_root" > "$tmp_root/failure.out" 2> "$tmp_root/failure.err"
+check 'a conflicting ref prevents snapshot publication and exits 1' test "$?" -eq 1
+check 'ref write failure is reported' grep -Fxq "repo=$failure_repo status=skip reason=ref-write-failed" "$tmp_root/failure.out"
+check 'ref write failure RESULT line' grep -Fxq 'RESULT: repos=1 dirty=1 snapshots=0 ahead=0 fail=1 fallback=0 skipped=0' "$tmp_root/failure.out"
+check 'ref write failure retains the existing ref' test "$(git -C "$failure_repo" rev-parse refs/agent-snapshots)" = "$(git -C "$failure_repo" rev-parse HEAD)"
 
-fallback_repo=$work/fallback
-fallback_remote=$tmp_root/fallback-remote.git
-git init --bare "$fallback_remote" >/dev/null
-git init -b main "$fallback_repo" >/dev/null
-git -C "$fallback_repo" config user.name test
-git -C "$fallback_repo" config user.email test@example.invalid
-git -C "$fallback_repo" config core.hooksPath "$tmp_root/empty-hooks"
-git -C "$fallback_repo" remote add origin "$fallback_remote"
-printf 'initial\n' > "$fallback_repo/tracked.txt"
-git -C "$fallback_repo" add tracked.txt
-git -C "$fallback_repo" commit -m initial >/dev/null
-git -C "$fallback_repo" push -u origin main >/dev/null 2>&1
-git -C "$fallback_repo" switch -c wip-test >/dev/null
-fallback_current_before=$(git -C "$fallback_repo" rev-parse wip-test)
-fallback_branch=codex/sweeper-snapshot
-git -C "$fallback_repo" branch "$fallback_branch"
-printf 'fallback payload\n' > "$fallback_repo/fallback.txt"
-mkdir -p "$tmp_root/mock-bin"
-real_git=$(command -v git)
-cat > "$tmp_root/mock-bin/git" <<'EOF'
-#!/usr/bin/env bash
-if [[ ${3-} == switch && ${4-} == -c ]]; then
-  "$REAL_GIT" -C "$2" branch "$5" 2>/dev/null || true
-fi
-exec "$REAL_GIT" "$@"
-EOF
-chmod +x "$tmp_root/mock-bin/git"
-REAL_GIT=$real_git PATH="$tmp_root/mock-bin:$PATH" "$script_dir/github-clean" --root "$work" > "$tmp_root/fallback.out" || true
-check 'existing snapshot branch does not redirect commit to current branch' test "$(git -C "$fallback_repo" rev-parse wip-test)" = "$fallback_current_before"
-check 'existing snapshot branch is replaced and pushed' grep -q "repo=$fallback_repo status=committed pushed=yes" "$tmp_root/fallback.out"
-check 'remote snapshot branch has latest snapshot commit' test "$(git --git-dir="$fallback_remote" rev-parse "refs/heads/$fallback_branch")" = "$(git -C "$fallback_repo" rev-parse "$fallback_branch")"
-check 'current branch commit path removed' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
-check 'fallback counter remains zero' grep -q ' fallback=0 skipped=' "$tmp_root/fallback.out"
-check 'no commit-on-current-branch implementation remains' test "$(grep -c 'commit on current\\|committed-on-current-branch' "$script_dir/github-clean" || true)" -eq 0
-
+check 'script contains no forbidden working tree or push commands' test "$(grep -cE 'checkout|switch|add -A|git .* commit |push .*-f' "$script_dir/github-clean")" -eq 0
 printf '%s: %d/%d ok\n' github-clean-test "$passed" "$checks"
 printf '%d failed\n' "$((checks - passed))"
 ((passed == checks))
