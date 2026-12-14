@@ -5,6 +5,26 @@ case ${1:-} in --help|-h) echo 'usage: bash bin/ship-post-test [--help|-h] - run
 bin=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$root/gitconfig"
+export GIT_ALLOW_PROTOCOL=file
+mkdir -p "$root/hooks"
+git config --file "$GIT_CONFIG_GLOBAL" core.hooksPath "$root/hooks" || exit 1
+git config --file "$GIT_CONFIG_GLOBAL" receive.denyNonFastForwards true || exit 1
+# Keep the BOM check while isolating fixture commits from host delivery hooks.
+printf '#!/usr/bin/env bash\nexec %q --staged\n' "$bin/utf8-guard" > "$root/hooks/pre-commit"
+chmod +x "$root/hooks/pre-commit"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+# The installed commands are closed. Exercise their retained code in test fixtures.
+rollback="$root/rollback"
+mkdir -p "$rollback"
+for script in ship ship-post; do
+	sed '2,4{/^# closed (owner\|^case .*closed (owner\|^echo "closed (owner/d;}' \
+		"$bin/$script" > "$rollback/$script" || exit 1
+	chmod +x "$rollback/$script" || exit 1
+done
+ln -s "$bin/git-auto-lib" "$rollback/git-auto-lib" || exit 1
+
 checks=0 failures=0
 pass(){ checks=$((checks + 1)); echo "PASS $1"; }
 fail(){ checks=$((checks + 1)); failures=$((failures + 1)); echo "FAIL $1: $2"; }
@@ -23,22 +43,38 @@ assert_nonzero(){
 
 make_repo(){
 	local d=$1
-	git init -q --bare "$d/origin.git"; git -C "$d/origin.git" symbolic-ref HEAD refs/heads/main
-	git clone -q "$d/origin.git" "$d/repo"; git -C "$d/repo" config user.email t@t; git -C "$d/repo" config user.name t
-	mkdir -p "$d/repo/.github/workflows"; printf 'base\n' > "$d/repo/base.txt"; printf 'on: pull_request\n' > "$d/repo/.github/workflows/test.yml"; git -C "$d/repo" add -- base.txt .github/workflows/test.yml; git -C "$d/repo" commit -q -m base
-	git -C "$d/repo" push -q origin main; git -C "$d/repo" fetch -q origin
+	git init -q --bare --initial-branch=main "$d/origin.git" &&
+		git init -q --initial-branch=main "$d/repo" &&
+		git -C "$d/repo" remote add origin "$d/origin.git" &&
+		mkdir -p "$d/repo/.github/workflows" &&
+		printf '\357\273\277base\n' > "$d/repo/base.txt" &&
+		printf 'on: pull_request\n' > "$d/repo/.github/workflows/test.yml" &&
+		git -C "$d/repo" add -- base.txt .github/workflows/test.yml &&
+		git -C "$d/repo" commit -q -m base &&
+		git -C "$d/repo" push -q -u origin main
 }
 make_worktree(){ git -C "$1/repo" worktree add -q -b "$3" "$1/.worktrees/${3%%/*}/$2" origin/main; }
 make_mocks(){
-	local d=$1 impl=${SHIP_POST_TEST_IMPL:-"$bin/ship-post"}; mkdir -p "$d/bin" "$d/home"; cp -f -- "$impl" "$bin/git-auto-lib" "$d/bin/"
+	local d=$1 impl=${SHIP_POST_TEST_IMPL:-"$rollback/ship-post"}; mkdir -p "$d/bin" "$d/home"; cp -f -- "$impl" "$bin/git-auto-lib" "$d/bin/"
 	cat > "$d/bin/ship" <<'MOCKSHIP'
 #!/usr/bin/env bash
 printf '%s|%s|%s\n' "${BEADS_ACTOR:-}" "$*" "$(git -C "$1" rev-parse HEAD)" >> "$SHIP_POST_TEST_DIR/ship.calls"
+if [[ ${MOCK_SHIP_BARRIER:-0} == 1 ]]; then
+	for _ in {1..50}; do
+		[[ $(wc -l < "$SHIP_POST_TEST_DIR/ship.calls") == 2 ]] && break
+		sleep 0.1
+	done
+	[[ $(wc -l < "$SHIP_POST_TEST_DIR/ship.calls") == 2 ]] || exit 1
+fi
 [[ ${MOCK_SHIP_DELAY:-0} == 0 ]] || sleep "$MOCK_SHIP_DELAY"
 if [[ -n ${MOCK_SHIP_SEQ:-} ]]; then codes=($MOCK_SHIP_SEQ); n=$(wc -l < "$SHIP_POST_TEST_DIR/ship.calls"); (( n <= ${#codes[@]} )) || n=${#codes[@]}; MOCK_SHIP_RC=${codes[n-1]}; fi
 [[ ${MOCK_SHIP_RC:-0} == 0 ]] || exit "$MOCK_SHIP_RC"
 	[[ -z ${MOCK_SHIP_OUT:-} ]] || { printf '%b\n' "$MOCK_SHIP_OUT"; exit 0; }
 printf '%s\n' "$(git -C "$1" rev-parse HEAD)" >> "$SHIP_POST_TEST_DIR/merged"
+if [[ ${MOCK_GH_BY_BRANCH:-0} == 1 ]]; then
+	branch=$(git -C "$1" symbolic-ref --short HEAD)
+	printf '%s\n' "$(git -C "$1" rev-parse HEAD)" >> "$SHIP_POST_TEST_DIR/merged.${branch//\//_}"
+fi
 MOCKSHIP
 	cat > "$d/bin/gh" <<'MOCKGH'
 #!/usr/bin/env bash
@@ -50,8 +86,15 @@ fi
 if [[ -n ${MOCK_PR_CLOSED:-} ]]; then
  jq -n --arg h "$MOCK_PR_CLOSED" '[{headRefOid:$h,state:"CLOSED",url:"https://github.com/test/private/pull/2",mergeCommit:null,statusCheckRollup:[]}]'; exit
 fi
-if [[ -s $SHIP_POST_TEST_DIR/merged ]]; then
- jq -Rs '[split("\n")[] | select(length>0) | {headRefOid:.,state:"MERGED",url:"https://github.com/test/private/pull/1",mergeCommit:{oid:"merged-test"},statusCheckRollup:[]}]' "$SHIP_POST_TEST_DIR/merged"
+merged="$SHIP_POST_TEST_DIR/merged"
+if [[ ${MOCK_GH_BY_BRANCH:-0} == 1 ]]; then
+ while (( $# > 1 )); do
+  if [[ $1 == --head ]]; then branch=$2; merged+=".${branch//\//_}"; break; fi
+  shift
+ done
+fi
+if [[ -s $merged ]]; then
+ jq -Rs '[split("\n")[] | select(length>0) | {headRefOid:.,state:"MERGED",url:"https://github.com/test/private/pull/1",mergeCommit:{oid:"merged-test"},statusCheckRollup:[]}]' "$merged"
 else echo '[]'; fi
 MOCKGH
 	printf '#!/usr/bin/env bash\nexit "${GITLEAKS_RC:-0}"\n' > "$d/bin/gitleaks"
@@ -104,13 +147,19 @@ EOF
 run_tool(){
 	local d=$1; shift
 	env HOME="$d/home" PATH="$d/bin:/usr/bin:/bin" SHIP_POST_TEST_DIR="$d" \
+		GA_PROJECTS="${GA_PROJECTS:-$d}" GA_TOOLS="$root/tools" GA_CONTOUR_GITDIR="$root/contour/.git" GA_CONTOUR_WT="$root/contour" \
 		SHIP_POST_REPOS="${TEST_REPOS:-$d/repo}" SHIP_POST_STATE_DIR="$d/state" SHIP_POST_BEADS_ROOT="$d" SHIP_POST_RETRY_SECONDS=1 SHIP_POST_RETRY_PAUSE=0 \
 		timeout --kill-after=2 "${TEST_TIMEOUT:-15}" "$d/bin/ship-post" "$@"
 }
 setup_submit(){
 	local name=$1 branch=$2
-	d="$root/$name"; make_repo "$d" || exit 1; mkdir -p "$d/repo/docs/tz"; printf '# TZ\n' > "$d/repo/docs/tz/TZ-TEST.md"
-	git -C "$d/repo" add -- docs/tz/TZ-TEST.md; git -C "$d/repo" commit -q -m tz; git -C "$d/repo" push -q origin main
+	d="$root/$name"
+	make_repo "$d" &&
+		mkdir -p "$d/repo/docs/tz" &&
+		printf '# TZ\n' > "$d/repo/docs/tz/TZ-TEST.md" &&
+		git -C "$d/repo" add -- docs/tz/TZ-TEST.md &&
+		git -C "$d/repo" commit -q -m tz &&
+		git -C "$d/repo" push -q origin main || exit 1
 	make_worktree "$d" wt "$branch" || exit 1; wt="$d/.worktrees/${branch%%/*}/wt"; tz='docs/tz/TZ-TEST.md'; make_mocks "$d"
 }
 submit(){ run_tool "$d" --submit "$wt" --atom "$1" --tz "$2#U2" --evidence evidence --files "$tz" "${@:3}"; }
@@ -118,17 +167,17 @@ submit(){ run_tool "$d" --submit "$wt" --atom "$1" --tz "$2#U2" --evidence evide
 test_submit_conflict_preflight(){
 	local out rc want
 	setup_submit conflict codex/dcfg-conflict.1
-	printf 'origin\n' > "$d/repo/base.txt"; git -C "$d/repo" add -- base.txt; git -C "$d/repo" commit -q -m origin-change; git -C "$d/repo" push -q origin main
-	printf 'branch\n' > "$wt/base.txt"
+	printf '\357\273\277origin\n' > "$d/repo/base.txt"; git -C "$d/repo" add -- base.txt; git -C "$d/repo" commit -q -m origin-change; git -C "$d/repo" push -q origin main
+	printf '\357\273\277branch\n' > "$wt/base.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-conflict.1 "$tz" base.txt 2>&1); rc=$?
 	want="ship-post: fix: git -C $wt fetch origin && git -C $wt merge origin/main -m \"dcfg-conflict.1: merge origin/main\" -m \"ТЗ: $wt/docs/tz/TZ-TEST.md#U2\" -m \"Atom: dcfg-conflict.1\" -m \"Agent: codex\"; resolve files; git -C $wt commit --no-edit; test; submit again"
 	[[ $rc == 50 && $out == *"ship-post: conflict with origin/main: base.txt"* && $out == *"$want"* && ! -e $d/state && ! -s $d/bd.closes ]] && pass U14_conflict_before_state || fail U14_conflict_before_state "rc=$rc: $out"
 
-	setup_submit clean codex/dcfg-clean.1; printf x > "$wt/file.txt"
+	setup_submit clean codex/dcfg-clean.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-clean.1 "$tz" file.txt 2>&1); rc=$?
 	[[ $rc == 0 && -s $d/bd.closes && -e $d/state/submissions ]] && pass U14_clean_submit_unchanged || fail U14_clean_submit_unchanged "rc=$rc: $out"
 
-	setup_submit nofetch codex/dcfg-nofetch.1; printf x > "$wt/file.txt"
+	setup_submit nofetch codex/dcfg-nofetch.1; printf '\357\273\277x' > "$wt/file.txt"
 	git -C "$wt" remote set-url origin "$d/broken-origin.git"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-nofetch.1 "$tz" file.txt 2>&1); rc=$?
 	sha=$(git -C "$wt" rev-parse HEAD)
@@ -139,30 +188,30 @@ test_submit_conflict_preflight(){
 
 test_auto_submit(){
 	local out rc before after
-	setup_submit auto1 claude/dcfg-auto.1; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf x > "$wt/file.txt"
+	setup_submit auto1 claude/dcfg-auto.1; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf '\357\273\277x' > "$wt/file.txt"
 	printf 'ТЗ: docs/tz/TZ-TEST.md#U1\n' > "$d/bd.description"; echo closed > "$d/status.dcfg-auto.1"; echo 'done' > "$d/bd.reason"
 	before=$(git -C "$wt" rev-parse HEAD)
 	out=$(export BD_ASSIGNEE='Claude Code'; run_tool "$d" 2>&1); rc=$?; after=$(git -C "$wt" rev-parse HEAD)
 	if [[ $rc == 0 && $after != "$before" && $out == *"auto-submit dcfg-auto.1 $after"* ]] && grep -Fxq 'Atom: dcfg-auto.1' <(git -C "$wt" log -1 --format=%B) \
 		&& grep -Fxq 'Agent: claude' <(git -C "$wt" log -1 --format=%B) && grep -Fq 'ship-post auto-submit' "$d/bd.notes" && [[ ! -s $d/bd.closes ]]; then pass AS1; else fail AS1 "rc=$rc: $out"; fi
 
-	setup_submit auto2 claude/dcfg-auto.2; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf x > "$wt/file.txt"; printf y > "$wt/extra.txt"
+	setup_submit auto2 claude/dcfg-auto.2; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf '\357\273\277x' > "$wt/file.txt"; printf '\357\273\277y' > "$wt/extra.txt"
 	printf 'ТЗ: docs/tz/TZ-TEST.md#U1\n' > "$d/bd.description"; echo closed > "$d/status.dcfg-auto.2"; echo 'done' > "$d/bd.reason"
 	before=$(git -C "$wt" rev-parse HEAD)
 	out=$(export BD_ASSIGNEE='Claude Code'; run_tool "$d" 2>&1); rc=$?; after=$(git -C "$wt" rev-parse HEAD)
 	[[ $after == "$before" && $out == *'not named in TZ'* ]] && pass AS2 || fail AS2 "rc=$rc: $out"
 
-	setup_submit auto3 claude/dcfg-auto.3; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf x > "$wt/file.txt"
+	setup_submit auto3 claude/dcfg-auto.3; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf '\357\273\277x' > "$wt/file.txt"
 	printf 'ТЗ: docs/tz/TZ-TEST.md#U1\n' > "$d/bd.description"; echo closed > "$d/status.dcfg-auto.3"; echo 'PARTIAL: x' > "$d/bd.reason"
 	before=$(git -C "$wt" rev-parse HEAD)
 	out=$(export BD_ASSIGNEE='Claude Code'; run_tool "$d" 2>&1); rc=$?; after=$(git -C "$wt" rev-parse HEAD)
 	[[ $after == "$before" && $out == *'negative close reason'* ]] && pass AS3 || fail AS3 "rc=$rc: $out"
 
-	setup_submit auto4 claude/dcfg-auto.4; printf x > "$wt/file.txt"
+	setup_submit auto4 claude/dcfg-auto.4; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(unset BEADS_ACTOR; export BD_ASSIGNEE='Claude Code'; submit dcfg-auto.4 "$tz" file.txt 2>&1); rc=$?
 	[[ $rc == 0 && $out != *'unknown BEADS_ACTOR'* && $(<"$d/bd.closes") == dcfg-auto.4 ]] && pass AS4 || fail AS4 "rc=$rc: $out"
 
-	setup_submit auto5 claude/dcfg-auto.5; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf x > "$wt/file.txt"
+	setup_submit auto5 claude/dcfg-auto.5; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf '\357\273\277x' > "$wt/file.txt"
 	printf 'ТЗ: docs/tz/TZ-TEST.md#U1\n' > "$d/bd.description"; echo closed > "$d/status.dcfg-auto.5"; echo 'done' > "$d/bd.reason"
 	date -u -d '48 hours ago' -Iseconds > "$d/bd.closed_at"
 	before=$(git -C "$wt" rev-parse HEAD)
@@ -175,7 +224,7 @@ test_auto_submit(){
 	out=$(export BD_ASSIGNEE='Claude Code'; run_tool "$d" 2>&1); rc=$?; after=$(git -C "$wt" rev-parse HEAD)
 	[[ $after == "$before" && $out == *'not named in TZ'* ]] && pass AS6 || fail AS6 "rc=$rc: $out"
 
-	setup_submit auto7 claude/dcfg-auto.7; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf x > "$wt/file.txt"; : > "$d/events"
+	setup_submit auto7 claude/dcfg-auto.7; printf 'file.txt\n' >> "$wt/docs/tz/TZ-TEST.md"; printf '\357\273\277x' > "$wt/file.txt"; : > "$d/events"
 	printf 'ТЗ: docs/tz/TZ-TEST.md#U1\n' > "$d/bd.description"; echo closed > "$d/status.dcfg-auto.7"; echo 'done' > "$d/bd.reason"
 	before=$(git -C "$wt" rev-parse HEAD)
 	out=$(export BD_ASSIGNEE='Claude Code' TEST_TIMEOUT=15; run_tool "$d" --watch 2>&1); rc=$?; after=$(git -C "$wt" rev-parse HEAD)
@@ -205,12 +254,12 @@ test_skip_log(){
 }
 test_valid_actors(){
 	local n=7 out rc msg
-	setup_submit codex codex/dcfg-valid.1; printf x > "$wt/file.txt"
+	setup_submit codex codex/dcfg-valid.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-valid.1 "$tz" file.txt 2>&1); rc=$?
 	assert_rc "$n" 0 "$rc" "$out"; n=$((n + 1)); msg=$(git -C "$wt" log -1 --format=%B)
 	grep -Fxq 'Agent: codex' <<<"$msg" && pass "$n" || fail "$n" "canonical Codex trailer"; n=$((n + 1))
 	grep -Fqx "$d|Codex|close dcfg-valid.1 --reason submitted $(git -C "$wt" rev-parse HEAD): evidence" "$d/bd.calls" && pass "$n" || fail "$n" "close cwd/argv"; n=$((n + 1))
-	setup_submit claude claude/dcfg-valid.2; printf x > "$wt/file.txt"
+	setup_submit claude claude/dcfg-valid.2; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR='Claude Code' BD_ASSIGNEE='Claude Code'; submit dcfg-valid.2 "$tz" file.txt 2>&1); rc=$?
 	assert_rc "$n" 0 "$rc" "$out"; n=$((n + 1)); msg=$(git -C "$wt" log -1 --format=%B)
 	grep -Fxq 'Agent: claude' <<<"$msg" && pass "$n" || fail "$n" "canonical Claude trailer"; n=$((n + 1))
@@ -218,48 +267,48 @@ test_valid_actors(){
 }
 test_actor_alias(){
 	local n=100 out rc head
-	setup_submit alias1 claude/dcfg-alias.1; printf x > "$wt/file.txt"
+	setup_submit alias1 claude/dcfg-alias.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Claude BD_ASSIGNEE='Claude Code'; submit dcfg-alias.1 "$tz" file.txt 2>&1); rc=$?; head=$(git -C "$wt" rev-parse HEAD)
 	[[ $rc == 0 ]] && grep -Fqx "$d|Claude Code|close dcfg-alias.1 --reason submitted $head: evidence" "$d/bd.calls" && pass "A1 ($n)" || fail "A1 ($n)" "rc=$rc: $out"; n=$((n + 1))
-	setup_submit alias2 claude/dcfg-alias.2; printf x > "$wt/file.txt"
+	setup_submit alias2 claude/dcfg-alias.2; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Claude BD_ASSIGNEE=claude; submit dcfg-alias.2 "$tz" file.txt 2>&1); rc=$?; head=$(git -C "$wt" rev-parse HEAD)
 	[[ $rc == 0 ]] && grep -Fqx "$d|claude|close dcfg-alias.2 --reason submitted $head: evidence" "$d/bd.calls" && pass "A2 ($n)" || fail "A2 ($n)" "rc=$rc: $out"; n=$((n + 1))
-	setup_submit alias3 claude/dcfg-alias.3; printf x > "$wt/file.txt"
+	setup_submit alias3 claude/dcfg-alias.3; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=claude BD_ASSIGNEE='Claude Code'; submit dcfg-alias.3 "$tz" file.txt 2>&1); rc=$?; head=$(git -C "$wt" rev-parse HEAD)
 	[[ $rc == 0 ]] && grep -Fqx "$d|Claude Code|close dcfg-alias.3 --reason submitted $head: evidence" "$d/bd.calls" && pass "A3 ($n)" || fail "A3 ($n)" "rc=$rc: $out"; n=$((n + 1))
-	setup_submit alias4 codex/dcfg-alias.4; printf x > "$wt/file.txt"
+	setup_submit alias4 codex/dcfg-alias.4; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=codex BD_ASSIGNEE=Codex; submit dcfg-alias.4 "$tz" file.txt 2>&1); rc=$?; head=$(git -C "$wt" rev-parse HEAD)
 	[[ $rc == 0 ]] && grep -Fqx "$d|Codex|close dcfg-alias.4 --reason submitted $head: evidence" "$d/bd.calls" && pass "A4 ($n)" || fail "A4 ($n)" "rc=$rc: $out"
 }
 test_rejections(){
 	local n=13 out rc
-	setup_submit live codex/dcfg-live.1; printf x > "$d/repo/file.txt"
+	setup_submit live codex/dcfg-live.1; printf '\357\273\277x' > "$d/repo/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; run_tool "$d" --submit "$d/repo" --atom dcfg-live.1 --tz "$tz#U2" --evidence e --files "$tz" file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit unclaimed codex/dcfg-unclaimed.1; printf x > "$wt/file.txt"
+	setup_submit unclaimed codex/dcfg-unclaimed.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=''; submit dcfg-unclaimed.1 "$tz" file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit wrongactor codex/dcfg-wrongactor.1; printf x > "$wt/file.txt"
+	setup_submit wrongactor codex/dcfg-wrongactor.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE='Claude Code'; submit dcfg-wrongactor.1 "$tz" file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit prefix codex/dcfg-prefix.10; printf x > "$wt/file.txt"
+	setup_submit prefix codex/dcfg-prefix.10; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-prefix.1 "$tz" file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit outside codex/dcfg-outside.1; printf x > "$wt/file.txt"
+	setup_submit outside codex/dcfg-outside.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-outside.1 /etc/hosts file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit dangling codex/dcfg-dangling.1; printf x > "$wt/file.txt"; ln -s nowhere "$wt/docs/tz/bad.md"
+	setup_submit dangling codex/dcfg-dangling.1; printf '\357\273\277x' > "$wt/file.txt"; ln -s nowhere "$wt/docs/tz/bad.md"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-dangling.1 docs/tz/bad.md file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit foreigndelete codex/dcfg-delete.1; printf foreign > "$wt/foreign.txt"; git -C "$wt" add -- foreign.txt; git -C "$wt" commit -q -m foreign; rm -f -- "$wt/foreign.txt"; printf target > "$wt/target.txt"
+	setup_submit foreigndelete codex/dcfg-delete.1; printf '\357\273\277foreign' > "$wt/foreign.txt"; git -C "$wt" add -- foreign.txt; git -C "$wt" commit -q -m foreign; rm -f -- "$wt/foreign.txt"; printf '\357\273\277target' > "$wt/target.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-delete.1 "$tz" target.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit staged codex/dcfg-staged.1; printf foreign > "$wt/foreign.txt"; git -C "$wt" add -- foreign.txt; printf target > "$wt/target.txt"
+	setup_submit staged codex/dcfg-staged.1; printf '\357\273\277foreign' > "$wt/foreign.txt"; git -C "$wt" add -- foreign.txt; printf '\357\273\277target' > "$wt/target.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-staged.1 "$tz" target.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit invalid codex/dcfg-invalid.1; printf x > "$wt/file.txt"
+	setup_submit invalid codex/dcfg-invalid.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=agent BD_ASSIGNEE=agent; submit dcfg-invalid.1 "$tz" file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
-	setup_submit badfile codex/dcfg-badfile.1; printf x > "$wt/file.txt"
+	setup_submit badfile codex/dcfg-badfile.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; run_tool "$d" --submit "$wt" --atom dcfg-badfile.1 --tz "$tz#U2" --evidence e --files -- --bad 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"
 }
 test_hook_and_retry(){
 	local n=23 out rc first second
-	setup_submit hook codex/dcfg-hook.1; printf x > "$wt/file.txt"; git -C "$wt" add -- file.txt; mkdir -p "$d/hooks"; printf '#!/usr/bin/env bash\nexit 1\n' > "$d/hooks/pre-commit"; chmod +x "$d/hooks/pre-commit"; git -C "$wt" config core.hooksPath "$d/hooks"
+	setup_submit hook codex/dcfg-hook.1; printf '\357\273\277x' > "$wt/file.txt"; git -C "$wt" add -- file.txt; mkdir -p "$d/hooks"; printf '#!/usr/bin/env bash\nexit 1\n' > "$d/hooks/pre-commit"; chmod +x "$d/hooks/pre-commit"; git -C "$wt" config core.hooksPath "$d/hooks"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-hook.1 "$tz" file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1))
 	git -C "$wt" diff --cached --quiet -- file.txt && fail "$n" "hook failure changed index" || pass "$n"; n=$((n + 1))
-	setup_submit retry codex/dcfg-retry.1; printf x > "$wt/file.txt"
+	setup_submit retry codex/dcfg-retry.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex BD_CLOSE_RC=1; submit dcfg-retry.1 "$tz" file.txt 2>&1); rc=$?; assert_nonzero "$n" "$rc" "$out"; n=$((n + 1)); first=$(git -C "$wt" rev-list --count HEAD)
 	[[ ! -e $d/state/receipts ]] && pass "$n" || fail "$n" "delivery receipt on close failure"; n=$((n + 1))
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex BD_CLOSE_RC=0; submit dcfg-retry.1 "$tz" file.txt 2>&1); rc=$?; assert_rc "$n" 0 "$rc" "$out"; n=$((n + 1)); second=$(git -C "$wt" rev-list --count HEAD)
@@ -268,7 +317,7 @@ test_hook_and_retry(){
 }
 test_closed_retry(){
 	local n=30 out rc first second
-	setup_submit closed codex/dcfg-closed.1; printf x > "$wt/file.txt"
+	setup_submit closed codex/dcfg-closed.1; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex BD_STATUS=in_progress; submit dcfg-closed.1 "$tz" file.txt 2>&1); rc=$?; assert_rc "$n" 0 "$rc" "$out"; n=$((n + 1)); first=$(git -C "$wt" rev-list --count HEAD)
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex BD_STATUS=closed; submit dcfg-closed.1 "$tz" file.txt 2>&1); rc=$?; assert_rc "$n" 0 "$rc" "$out"; n=$((n + 1)); second=$(git -C "$wt" rev-list --count HEAD)
 	[[ $first == "$second" ]] && pass "$n" || fail "$n" "closed retry made another commit"; n=$((n + 1))
@@ -422,10 +471,11 @@ test_concurrent_repositories(){
  setup_submit first_repo codex/dcfg-first.1; commit_candidate dcfg-first.1; first="$d/repo"
  setup_submit second_repo codex/dcfg-second.1; commit_candidate dcfg-second.1; second="$d/repo"
  : > "$d/events"
- out=$(export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_SHIP_DELAY=2 TEST_REPOS="$first:$second" TEST_TIMEOUT=3; run_tool "$d" --watch 2>&1); rc=$?
+ # Each mock waits for both workers to start, so host load cannot mask serialized execution.
+ out=$(export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_SHIP_BARRIER=1 MOCK_GH_BY_BRANCH=1 TEST_REPOS="$first:$second" TEST_TIMEOUT=8; run_tool "$d" --watch 2>&1); rc=$?
  [[ $(wc -l < "$d/ship.calls") == 2 ]] && pass independent_repo_workers || fail independent_repo_workers "$out rc=$rc"
- [[ $(cat "$d/merged" | wc -l) == 2 ]] && pass workers_drained || fail workers_drained "$out rc=$rc"
- out=$(export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex TEST_REPOS="$first:$second" TEST_TIMEOUT=2; run_tool "$d" --watch 2>&1)
+ [[ -f $d/merged && $(wc -l < "$d/merged") == 2 ]] && pass workers_drained || fail workers_drained "$out rc=$rc"
+ out=$(export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_GH_BY_BRANCH=1 TEST_REPOS="$first:$second" TEST_TIMEOUT=2; run_tool "$d" --watch 2>&1)
  [[ $(wc -l < "$d/ship.calls") == 2 ]] && pass restart_no_duplicate || fail restart_no_duplicate "$out"
 }
 
@@ -495,7 +545,7 @@ MOCKSLEEP
 test_accepted_ship(){
  local out rc h after
  setup_submit accepted codex/dcfg-pin.1; commit_candidate dcfg-pin.1
- cp "$bin/ship" "$d/bin/ship-real"
+ cp "$rollback/ship" "$d/bin/ship-real"
  cat > "$d/bin/git-auto-lib" <<'MOCKLIB'
 ga_repo_of(){ echo test; }
 ga_skip_reason(){ :; }
@@ -562,7 +612,7 @@ test_nested_repo(){
  git -C "$d/repo/sub" add -- docs/tz/TZ-TEST.md; git -C "$d/repo/sub" commit -q -m base
  git -C "$d/repo/sub" add -- .github/workflows/test.yml; git -C "$d/repo/sub" commit -q -m ci; git -C "$d/repo/sub" push -q -u origin main
  git -C "$d/repo/sub" worktree add -q -b claude/dcfg-nest.1 "$d/repo/sub/.worktrees/claude/nest"
- sub_wt="$d/repo/sub/.worktrees/claude/nest"; sub_tz='docs/tz/TZ-TEST.md'; make_mocks "$d"; printf x > "$sub_wt/file.txt"
+ sub_wt="$d/repo/sub/.worktrees/claude/nest"; sub_tz='docs/tz/TZ-TEST.md'; make_mocks "$d"; printf '\357\273\277x' > "$sub_wt/file.txt"
  out=$(export BEADS_ACTOR=Claude BD_ASSIGNEE=Claude GA_PROJECTS="$d" TEST_REPOS="$d/repo:$d/repo/sub"; run_tool "$d" --submit "$sub_wt" --atom dcfg-nest.1 --tz "$sub_tz#U2" --evidence evidence --files "$sub_tz" file.txt 2>&1); rc=$?
  assert_rc "N1 ($n)" 0 "$rc" "$out"; n=$((n + 1))
  : > "$d/bd.calls"; out=$(export BEADS_ACTOR=Claude BD_ASSIGNEE=Claude GA_PROJECTS="$d" TEST_REPOS="$d/repo:$d/repo/sub"; run_tool "$d" 2>&1); rc=$?
@@ -571,7 +621,7 @@ test_nested_repo(){
  mkdir -p "$d/repo/no-ci/docs/tz"; printf '# TZ\n' > "$d/repo/no-ci/docs/tz/TZ-TEST.md"
  git -C "$d/repo/no-ci" add -- docs/tz/TZ-TEST.md; git -C "$d/repo/no-ci" commit -q -m base; git -C "$d/repo/no-ci" push -q -u origin main
  git -C "$d/repo/no-ci" worktree add -q -b codex/dcfg-noci.1 "$d/repo/no-ci/.worktrees/codex/no-ci"
- no_ci_wt="$d/repo/no-ci/.worktrees/codex/no-ci"; no_ci_tz='docs/tz/TZ-TEST.md'; printf x > "$no_ci_wt/file.txt"; before=$(git -C "$no_ci_wt" rev-list --count HEAD); ship_before=$(wc -l < "$d/ship.calls")
+ no_ci_wt="$d/repo/no-ci/.worktrees/codex/no-ci"; no_ci_tz='docs/tz/TZ-TEST.md'; printf '\357\273\277x' > "$no_ci_wt/file.txt"; before=$(git -C "$no_ci_wt" rev-list --count HEAD); ship_before=$(wc -l < "$d/ship.calls")
  out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex GA_PROJECTS="$d" TEST_REPOS="$d/repo:$d/repo/no-ci"; run_tool "$d" --submit "$no_ci_wt" --atom dcfg-noci.1 --tz "$no_ci_tz#U2" --evidence evidence --files "$no_ci_tz" file.txt 2>&1); rc=$?; after=$(git -C "$no_ci_wt" rev-list --count HEAD)
  [[ $rc == 0 && $after -gt $before ]] && pass "N2 ($n)" || fail "N2 ($n)" "rc=$rc before=$before after=$after: $out"; n=$((n + 1))
  for i in $(seq 1 50); do compgen -G "$d/state/receipts/*/dcfg-noci.1/$(git -C "$no_ci_wt" rev-parse HEAD)" >/dev/null && break; sleep 0.2; done
@@ -584,7 +634,7 @@ test_nested_repo(){
  repo_name=$(GA_PROJECTS="$d" bash -c '. "$1"; ga_repo_of "$2"' _ "$d/bin/git-auto-lib" "$d/clients/stroyremont")
  [[ $repo_name == clients/stroyremont ]] && pass "N3 ($n)" || fail "N3 ($n)" "ga_repo_of=$repo_name"; n=$((n + 1))
  git -C "$d/clients/stroyremont" worktree add -q -b codex/dcfg-excluded.1 "$d/clients/stroyremont/.worktrees/codex/excluded"
- excluded_wt="$d/clients/stroyremont/.worktrees/codex/excluded"; excluded_tz='docs/tz/TZ-TEST.md'; printf x > "$excluded_wt/file.txt"; before=$(git -C "$excluded_wt" rev-list --count HEAD)
+ excluded_wt="$d/clients/stroyremont/.worktrees/codex/excluded"; excluded_tz='docs/tz/TZ-TEST.md'; printf '\357\273\277x' > "$excluded_wt/file.txt"; before=$(git -C "$excluded_wt" rev-list --count HEAD)
  out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex GA_PROJECTS="$d" TEST_REPOS="$d/repo:$d/clients/stroyremont"; run_tool "$d" --submit "$excluded_wt" --atom dcfg-excluded.1 --tz "$excluded_tz#U2" --evidence evidence --files "$excluded_tz" file.txt 2>&1); rc=$?; after=$(git -C "$excluded_wt" rev-list --count HEAD)
 	[[ $rc == 0 && $out != *'repository excluded from courier'* ]] && pass "N3 ($n)" || fail "N3 ($n)" "rc=$rc before=$before after=$after: $out"
 }
@@ -716,7 +766,7 @@ test_adr30(){
  done
  start=$(date +%s%3N)
  out_file="$d/adr30-first.out"
- ( export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_SHIP_DELAY=2 SHIP_POST_JOBS=8 TEST_TIMEOUT=10; run_tool "$d" ) >"$out_file" 2>&1; rc=$?
+ ( export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_SHIP_DELAY=2 MOCK_GH_BY_BRANCH=1 SHIP_POST_JOBS=8 TEST_TIMEOUT=10; run_tool "$d" ) >"$out_file" 2>&1; rc=$?
  out=$(<"$out_file")
  elapsed=$(( $(date +%s%3N) - start ))
  [[ $rc == 0 && $out == *'started=3'* ]] && pass adr30_parallel_summary || fail adr30_parallel_summary "rc=$rc elapsed=${elapsed}ms: $out"
@@ -724,7 +774,7 @@ test_adr30(){
  timeout 5 bash -c 'while [[ $(wc -l < "$1") -lt 3 ]]; do sleep 0.05; done' _ "$d/ship.calls"
  [[ $(wc -l < "$d/ship.calls") == 3 ]] && pass adr30_three_ships || fail adr30_three_ships "$out"
  out_file="$d/adr30-second.out"
- ( export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_SHIP_DELAY=2 SHIP_POST_JOBS=8 TEST_TIMEOUT=10; run_tool "$d" ) >"$out_file" 2>&1; rc=$?
+ ( export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_SHIP_DELAY=2 MOCK_GH_BY_BRANCH=1 SHIP_POST_JOBS=8 TEST_TIMEOUT=10; run_tool "$d" ) >"$out_file" 2>&1; rc=$?
  out=$(<"$out_file")
  [[ $rc == 0 && $(wc -l < "$d/ship.calls") == 3 ]] && pass adr30_atom_lock || fail adr30_atom_lock "rc=$rc: $out"
  setup_submit adr30_retry codex/dcfg-adr30retry.1; commit_candidate dcfg-adr30retry.1; : > "$d/events"
@@ -798,7 +848,7 @@ test_park(){
  [[ $rc == 0 && $(wc -l < "$d/ship.calls") == "$before" && $out == *'skip dcfg-pb.2 parked unchanged key'* ]] && pass PB2_parked_unchanged_key_not_reshipped || fail PB2_parked_unchanged_key_not_reshipped "rc=$rc: $out"
  setup_submit pb3 codex/dcfg-pb3.1; make_worktree "$d" wt2 codex/dcfg-pb3.2 || exit 1
  git -C "$d/.worktrees/codex/wt2" commit -q --allow-empty -m candidate -m "$(printf 'ТЗ: %s#U2\nAtom: dcfg-pb3.2\nAgent: codex' "$d/.worktrees/codex/wt2/$tz")"
- echo in_progress > "$d/status.dcfg-pb3.1"; echo closed > "$d/status.dcfg-pb3.2"; printf x > "$wt/file.txt"
+ echo in_progress > "$d/status.dcfg-pb3.1"; echo closed > "$d/status.dcfg-pb3.2"; printf '\357\273\277x' > "$wt/file.txt"
  out=$(export BEADS_ACTOR=Codex BD_STATUS=in_progress BD_ASSIGNEE=Codex; submit dcfg-pb3.1 "$tz" file.txt 2>&1); rc=$?
  for i in $(seq 1 50); do [[ $(wc -l < "$d/ship.calls") == 1 ]] && break; sleep 0.2; done
  [[ $rc == 0 && $(wc -l < "$d/ship.calls") == 1 && $(grep -c -- '--atom dcfg-pb3.1 ' "$d/ship.calls") == 1 && $(grep -c -- '--atom dcfg-pb3.2 ' "$d/ship.calls") == 0 ]] && pass PB3_submit_delivers_only_its_atom || fail PB3_submit_delivers_only_its_atom "rc=$rc: $out"
@@ -882,24 +932,25 @@ test_status(){
 
 test_hints(){
 	local out rc count i
-	setup_submit hints_actor codex/dcfg-hints.1; git -C "$d/repo" worktree move "$wt" "$d/moved-wt" && wt="$d/moved-wt"; printf x > "$wt/file.txt"
+	setup_submit hints_actor codex/dcfg-hints.1; git -C "$d/repo" worktree move "$wt" "$d/moved-wt" && wt="$d/moved-wt"; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR= BD_ASSIGNEE=Codex; submit dcfg-hints.1 "$tz" file.txt 2>&1); rc=$?
 	[[ $rc == 2 && $out == *"BEADS_ACTOR='Claude Code'"* ]] && pass H1 || fail H1 "rc=$rc: $out"
-	setup_submit hints_assignee codex/dcfg-hints.2; printf x > "$wt/file.txt"
+	setup_submit hints_assignee codex/dcfg-hints.2; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE='Claude Code'; submit dcfg-hints.2 "$tz" file.txt 2>&1); rc=$?
 	[[ $rc == 2 && $out == *'actual assignee='* && $out == *'bd update dcfg-'* && $out == *'--claim'* ]] && pass H2 || fail H2 "rc=$rc: $out"
-	setup_submit hints_status codex/dcfg-hints.3; printf x > "$wt/file.txt"
+	setup_submit hints_status codex/dcfg-hints.3; printf '\357\273\277x' > "$wt/file.txt"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex BD_STATUS=open; submit dcfg-hints.3 "$tz" file.txt 2>&1); rc=$?
 	[[ $rc == 2 && $out == *'need in_progress'* && $out == *'--claim'* ]] && pass H3 || fail H3 "rc=$rc: $out"
-	setup_submit hints_dirty codex/dcfg-hints.4; printf x > "$wt/file.txt"
-	for i in $(seq 1 12); do printf 't\n' > "$wt/extra$i.txt"; done
+	setup_submit hints_dirty codex/dcfg-hints.4; printf '\357\273\277x' > "$wt/file.txt"
+	for i in $(seq 1 12); do printf '\357\273\277t\n' > "$wt/extra$i.txt"; done
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-hints.4 "$tz" file.txt 2>&1); rc=$?
 	count=$(grep -c '^ship-post:' <<<"$out")
 	[[ $rc == 1 && $out == *'total 12'* && $out == *'safe-delete'* && count -le 13 ]] && pass H4 || fail H4 "rc=$rc count=$count: $out"
 	setup_submit hints_title codex/dcfg-hints.5
 	printf '%s\n' '---' 'title: x' '---' '# Real title' > "$wt/$tz"
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; submit dcfg-hints.5 "$tz" 2>&1); rc=$?
-	[[ $rc == 0 && $(git -C "$wt" log -1 --format=%s) == 'dcfg-hints.5: Real title' ]] && pass H5 || fail H5 "rc=$rc: $out"
+	# f7bec6f adopted conventional commit subjects. The title still comes from the TZ heading.
+	[[ $rc == 0 && $(git -C "$wt" log -1 --format=%s) == 'chore(dcfg-hints.5): Real title' ]] && pass H5 || fail H5 "rc=$rc: $out"
 	[[ $rc == 0 && $out =~ committed\ dcfg-hints.5\ [0-9a-f]{7,}\ on\  ]] && pass H6 || fail H6 "rc=$rc: $out"
 	setup_submit hints_help codex/dcfg-hints.6
 	out=$(run_tool "$d" --help 2>/dev/null); rc=$?
@@ -913,7 +964,7 @@ test_break_glass(){
 	out=$(export BEADS_ACTOR=Codex BD_ASSIGNEE=Codex; run_tool "$d" --break-glass "$wt" --atom dcfg-bg.1 2>&1); rc=$?
 	[[ $rc == 2 && $out == *"break-glass refused: no recorded INFRA failure for $h"* ]] && pass BG1 || fail BG1 "rc=$rc: $out"
 	setup_submit bg_leak codex/dcfg-bg.2; commit_candidate dcfg-bg.2
-	printf 'aws_key = AKIAIOSFODNN7EXAMPLE\n' > "$wt/secret.txt"; git -C "$wt" add -- secret.txt; git -C "$wt" commit -q -m secret
+	printf '\357\273\277aws_key = AKIAIOSFODNN7EXAMPLE\n' > "$wt/secret.txt"; git -C "$wt" add -- secret.txt; git -C "$wt" commit -q -m secret
 	h=$(git -C "$wt" rev-parse HEAD); key=$(printf %s "$d/repo" | sha256sum | cut -d ' ' -f1)
 	mkdir -p "$d/state/receipts/$key/dcfg-bg.2"; printf 30 > "$d/state/receipts/$key/dcfg-bg.2/$h.failed"
 	: > "$d/bd.calls"
@@ -1011,11 +1062,14 @@ test_atoms_first(){
 	key=$(printf %s "$d/repo" | sha256sum | cut -d ' ' -f1); pending="$d/state/pending/$key"
 	mkdir -p "$d/state/pending"; touch "$pending.full" "$pending"; printf 'dcfg-atoms.1\n' > "$pending.atoms"
 	: > "$d/events"
-	out=$(export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_SHIP_OUT=ok TEST_TIMEOUT=5; run_tool "$d" --watch 2>&1)
+	out=$(export BEADS_ACTOR=Codex BD_STATUS=closed BD_ASSIGNEE=Codex MOCK_GH_BY_BRANCH=1 TEST_TIMEOUT=5; run_tool "$d" --watch 2>&1)
 	first_ship=$(grep -n -- '--atom dcfg-atoms.1 ' "$d/ship.calls" | head -n 1 | cut -d: -f1)
 	second_ship=$(grep -n -- '--atom dcfg-atoms.2 ' "$d/ship.calls" | head -n 1 | cut -d: -f1)
 	[[ -n $first_ship && -n $second_ship && $first_ship -lt $second_ship && ! -e $pending.atoms ]] && pass 'AC6 atoms_first=pass' || fail 'AC6 atoms_first=fail' "ship lines=$first_ship/$second_ship atoms_left=$(test -e "$pending.atoms" && echo yes || echo no): $out"
 }
+
+"$bin/ship-post" --dry-run >/dev/null 2>&1
+[[ $? == 3 ]] && pass installed-ship-post-closed || fail installed-ship-post-closed 'expected exit 3'
 
 if [[ ${SHIP_POST_TEST_GROUP:-all} == review ]]; then
  test_review_recovery
@@ -1063,18 +1117,18 @@ br_out=$(SHIP_POST_BEADS_ROOT=/x bash -c '. "$1"; ga_beads_root /tmp' _ "$bin/gi
 wd=$(mktemp -d "$root/wait.XXXXXX")
 mkdir -p "$wd/state/receipts/r/wa" "$wd/state/submissions/r/w/wa"
 printf '{"stage":"delivered"}\n' > "$wd/state/receipts/r/wa/aaaaaa1"; : > "$wd/state/submissions/r/w/wa/aaaaaa1"
-out=$(SHIP_POST_STATE_DIR="$wd/state" timeout --kill-after=2 10 "$bin/ship-post" --wait wa --timeout 2 2>&1); rc=$?
+out=$(SHIP_POST_STATE_DIR="$wd/state" timeout --kill-after=2 10 "$rollback/ship-post" --wait wa --timeout 2 2>&1); rc=$?
 [[ $rc == 0 && $out == *delivered* ]] && pass W1 || fail W1 "rc=$rc: $out"
 
 wd=$(mktemp -d "$root/wait.XXXXXX")
 mkdir -p "$wd/state/submissions/r/w/wb"; : > "$wd/state/submissions/r/w/wb/aaaaaa2"
-out=$(SHIP_POST_STATE_DIR="$wd/state" timeout --kill-after=2 10 "$bin/ship-post" --wait wb --timeout 1 2>&1); rc=$?
+out=$(SHIP_POST_STATE_DIR="$wd/state" timeout --kill-after=2 10 "$rollback/ship-post" --wait wb --timeout 1 2>&1); rc=$?
 [[ $rc == 3 ]] && pass W2 || fail W2 "rc=$rc: $out"
 
 wd=$(mktemp -d "$root/wait.XXXXXX")
 mkdir -p "$wd/state/submissions/r/w/wc" "$wd/state/receipts/r/wc"; : > "$wd/state/submissions/r/w/wc/aaaaaa3"
 t0=$(date +%s%3N)
-( SHIP_POST_STATE_DIR="$wd/state" timeout --kill-after=2 15 "$bin/ship-post" --wait wc --timeout 10 >"$wd/wc.out" 2>&1 ) & wcpid=$!
+( SHIP_POST_STATE_DIR="$wd/state" timeout --kill-after=2 15 "$rollback/ship-post" --wait wc --timeout 10 >"$wd/wc.out" 2>&1 ) & wcpid=$!
 sleep 1
 printf '{"stage":"delivered"}\n' > "$wd/aaaaaa3.tmp" && mv -- "$wd/aaaaaa3.tmp" "$wd/state/receipts/r/wc/aaaaaa3"
 wait "$wcpid"; rc=$?
