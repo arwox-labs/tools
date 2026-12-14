@@ -323,11 +323,16 @@ def claim():
         if raw:
             if not all(map(nonblank, scope.values())):
                 raise ClaimSourceError("missing caller scope")
-            return validate_claim(scope, load_claim(raw, scope))
+            record = load_claim(raw, scope)
+            if has_unproven_items(scope["session"]):
+                return deny("unproven_items")
+            return validate_claim(scope, record)
 
         if nonblank(scope["task"]) and "TODO_GATE_TODOS_JSON" in os.environ:
             raise ClaimSourceError("task claims require a descriptor for supplied records")
         revision, items = read_accepted_head(scope["session"])
+        if has_unproven_items(scope["session"]):
+            return deny("unproven_items")
         if uses_accepted_plan(items):
             return claim_accepted_plan(scope["session"], revision, items)
         if not items:
@@ -343,7 +348,7 @@ def claim():
         return 0
     except RoadmapRefusal as exc:
         return deny(exc.code, exc.item)
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         return error("source_unavailable")
 
 
@@ -412,6 +417,44 @@ def read_accepted_head(session):
         raise RoadmapRefusal("db_unreadable") from exc
 
 
+def has_unproven_items(session):
+    try:
+        db = open_database(str(CLAIMS_DATABASE))
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN:
+            try:
+                CLAIMS_DATABASE.stat()
+            except FileNotFoundError:
+                return False
+        raise
+    with closing(db):
+        columns = db.execute("PRAGMA table_info(evidence_journal)").fetchall()
+        if not columns:
+            return False
+        return db.execute(
+            "SELECT 1 FROM evidence_journal WHERE session = ? AND sha256 IS NULL LIMIT 1",
+            (session,),
+        ).fetchone() is not None
+
+
+def store_evidence(db, session, artifacts):
+    columns = db.execute("PRAGMA table_info(evidence_journal)").fetchall()
+    legacy = any(column[1] == "sha256" and column[3] for column in columns)
+    if legacy:
+        db.execute("ALTER TABLE evidence_journal RENAME TO evidence_journal_legacy")
+    db.execute("""CREATE TABLE IF NOT EXISTS evidence_journal (
+                   session TEXT NOT NULL, item TEXT NOT NULL, path TEXT NOT NULL,
+                   sha256 TEXT, ts REAL NOT NULL, reason TEXT
+               )""")
+    if legacy:
+        db.execute("""INSERT INTO evidence_journal (session, item, path, sha256, ts)
+                      SELECT session, item, path, sha256, ts FROM evidence_journal_legacy""")
+        db.execute("DROP TABLE evidence_journal_legacy")
+    db.executemany("INSERT INTO evidence_journal VALUES (?, ?, ?, ?, ?, ?)",
+                   ((session, item, path, digest, time(), reason)
+                    for item, path, digest, reason in artifacts))
+
+
 def reserve_write(session, revision, artifacts):
     with closing(sqlite3.connect(str(CLAIMS_DATABASE), timeout=1)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -433,13 +476,7 @@ def reserve_write(session, revision, artifacts):
         # Once the accepted head advances, older reservations are obsolete.
         db.execute("DELETE FROM claims WHERE session = ? AND rev < ?", (session, revision))
         if artifacts:
-            db.execute("""CREATE TABLE IF NOT EXISTS evidence_journal (
-                           session TEXT NOT NULL, item TEXT NOT NULL, path TEXT NOT NULL,
-                           sha256 TEXT NOT NULL, ts REAL NOT NULL
-                       )""")
-            db.executemany("INSERT INTO evidence_journal VALUES (?, ?, ?, ?, ?)",
-                           ((session, item, path, digest, time())
-                            for item, path, digest in artifacts))
+            store_evidence(db, session, artifacts)
 
 
 def uses_accepted_plan(*snapshots):
@@ -611,17 +648,25 @@ def write_closure_evidence(artifacts, item, *args):
     except (OSError, ValueError) as exc:
         raise RoadmapRefusal("evidence_path_invalid") from exc
     item_id, _ = write_identity(item)
-    artifacts.append((item_id or item["content"], path, digest))
+    artifacts.append((item_id or item["content"], path, digest, None))
+
+
+def record_unproven(artifacts, item):
+    item_id, _ = write_identity(item)
+    artifacts.append((item_id or item["content"], "", None, "unproven"))
+
+
+def requires_receipts(row):
+    return row.get("criterion_id") is not None or row.get("check_command") is not None
 
 
 def validate_closure(item, plan, position, included, verify_evidence=closure_evidence):
     status = item["status"]
     if plan.rows[position].get("criterion_id") is None:
-        if status != "cancelled":
-            verify_evidence(item)
-        elif not nonblank(item.get("reason")):
+        if status == "cancelled" and not nonblank(item.get("reason")):
             raise RoadmapRefusal("reason_required")
-        elif verify_evidence is not closure_evidence and isinstance(item.get("evidence"), str):
+        if (status != "cancelled" or requires_receipts(plan.rows[position])
+                or verify_evidence is not closure_evidence and "evidence" in item):
             verify_evidence(item)
         return
     if status != "cancelled":
@@ -643,7 +688,7 @@ def validate_closure(item, plan, position, included, verify_evidence=closure_evi
         verify_evidence(item, plan, position, "withdrawn")
 
 
-def check_accepted_write(session, revision, items, proposal, verify_evidence):
+def check_accepted_write(session, revision, items, proposal, artifacts):
     plan = AcceptedPlan(session)
     previous = plan.validate_head(items, revision)
     positions = plan.positions(proposal, previous)
@@ -672,9 +717,13 @@ def check_accepted_write(session, revision, items, proposal, verify_evidence):
         raise RoadmapRefusal("order_changed")
     if None in included:
         raise RoadmapRefusal("unapproved_item")
+    verify_evidence = partial(write_closure_evidence, artifacts)
     for item, position in zip(proposal, positions):
         if item.get("status") in TERMINAL and item != old.get(position):
-            validate_closure(item, plan, position, included, verify_evidence)
+            if "evidence" not in item and not requires_receipts(plan.rows[position]):
+                record_unproven(artifacts, plan.rows[position])
+            else:
+                validate_closure(item, plan, position, included, verify_evidence)
 
 
 def claim_accepted_plan(session, revision, items):
@@ -716,9 +765,8 @@ def check_writes():
         if parent is not None and parent != str(revision):
             raise RoadmapRefusal("stale_parent")
         artifacts = []
-        verify_evidence = partial(write_closure_evidence, artifacts)
         if uses_accepted_plan(items, proposal):
-            check_accepted_write(session, revision, items, proposal, verify_evidence)
+            check_accepted_write(session, revision, items, proposal, artifacts)
             reserve_write(session, revision, artifacts)
             return 0
         if items and not retains_open_items(items, proposal):
@@ -737,11 +785,16 @@ def check_writes():
                     return deny("invalid_transition", item)
                 continue
             matched.add(index)
-            if status in TERMINAL and item != items[index]:
+            before = items[index]
+            if status in TERMINAL and item != before:
                 if status == "cancelled" and not nonblank(item.get("reason")):
                     raise RoadmapRefusal("reason_required")
-                if status != "cancelled" or isinstance(item.get("evidence"), str):
-                    verify_evidence(item)
+                # OpenCode's schema has no ID or evidence field.
+                if ("evidence" not in item and item_id is None and accepted[index][0] is None
+                        and before["status"] not in TERMINAL and not requires_receipts(before)):
+                    record_unproven(artifacts, before)
+                elif status != "cancelled" or "evidence" in item or requires_receipts(before):
+                    write_closure_evidence(artifacts, item)
 
         reserve_write(session, revision, artifacts)
         if not items:
