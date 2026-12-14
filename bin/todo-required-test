@@ -43,7 +43,6 @@ db.exec(`
 
 const opens = []
 const switchFile = join(temp, "todo-required.off")
-const gateSwitchFile = join(temp, "gate.off")
 const logFile = join(temp, "todo-required.log")
 fixture.append = (path, line) => {
   assert.equal(path, "/root/workspaces/tools/state/todo-required.log")
@@ -63,15 +62,10 @@ fixture.open = (...args) => {
 
 const gateCLI = join(temp, "todo-gate")
 const gateSource = readFileSync(new URL("./todo-gate", import.meta.url), "utf8")
-const gateSwitchSetting = 'SENTINEL = "/root/workspaces/tools/state/gate.off"'
 const claimsPath = 'Path(SENTINEL).with_name("todo-gate-claims.sqlite")'
-assert.equal(gateSource.split(gateSwitchSetting).length, 2)
 assert.equal(gateSource.split(claimsPath).length, 2)
-const gateSwitchLiteral = JSON.stringify(gateSwitchFile).slice(1, -1).replaceAll("'", "\\'")
 // These hook cases validate individual writes, including retries without a published revision.
-writeFileSync(gateCLI, gateSource
-  .replace(gateSwitchSetting, () => `SENTINEL = '${gateSwitchLiteral}'`)
-  .replace(claimsPath, 'Path(":memory:")'))
+writeFileSync(gateCLI, gateSource.replace(claimsPath, 'Path(":memory:")'))
 const gateEnv = { PATH: process.env.PATH, TODO_GATE_DB: database, TODO_GATE_EVIDENCE_ROOT: temp }
 fixture.execFile = (file, args, { timeout, killSignal }, callback) => {
   assert.equal(file, "/root/workspaces/tools/bin/todo-gate")
