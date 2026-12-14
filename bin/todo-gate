@@ -338,9 +338,12 @@ def claim():
                 return deny("unproven_items")
             return validate_claim(scope, record)
 
+        # The SQLite fallback can resolve only OpenCode sessions.
+        if scope["provider"] != "opencode":
+            raise ClaimSourceError("provider requires a descriptor")
         if nonblank(scope["task"]) and "TODO_GATE_TODOS_JSON" in os.environ:
             raise ClaimSourceError("task claims require a descriptor for supplied records")
-        revision, items = read_accepted_head(scope["session"])
+        revision, items = database_roadmap(scope["session"])
         if has_unproven_items(scope["session"]):
             return deny("unproven_items")
         if uses_accepted_plan(items):
@@ -349,7 +352,7 @@ def claim():
             return deny("no_roadmap")
         record = database_claim_record(scope, revision, items)
         for item in record["items"]:
-            reason = open_reason(item)
+            reason = "failed" if item["status"] == "failed" else open_reason(item)
             if reason:
                 return deny(reason, item)
         if any(isinstance(item.get("evidence"), str) for item in record["items"]):

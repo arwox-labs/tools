@@ -65,6 +65,14 @@ def check_claims(scratch):
     # the wrapper counters prove no journal reader is invoked for status text.
     shutil.copy2(GUARD, scratch / "answer-guard")
     shutil.copy2(Path(HERE, "tail-guard"), scratch / "tail-guard-impl")
+    # Match tail-guard-test's isolation from the live kill switch and journal.
+    source_gate = Path(HERE, "todo-gate")
+    candidate_gate = scratch / "todo-gate-impl"
+    source = source_gate.read_text()
+    sentinel = 'SENTINEL = "/root/workspaces/tools/state/gate.off"'
+    assert sentinel in source
+    candidate_gate.write_text(source.replace(sentinel, f'SENTINEL = {str(scratch / "gate.off")!r}', 1))
+    shutil.copymode(source_gate, candidate_gate)
     executable(scratch / "tail-guard", r'''#!/usr/bin/env python3
 import os
 import sys
@@ -105,8 +113,8 @@ sys.exit(int(os.environ.get("TEST_TAILS_RC", "0")))
            if not key.startswith(("TODO_", "TEST_", "TAIL_"))}
     env.update(TODO_PROVIDER="P", TODO_SESSION_ID="S", TODO_TASK_ID="A",
                PASSPORT=str(passport), LIVE_PROCESSES="0", OPENCODE_SESSION_ID="S",
-               TODO_GATE_SENTINEL=str(scratch / "absent-sentinel"),
-               TEST_REAL_GATE=str(Path(HERE, "todo-gate")),
+               TODO_GATE_DB=str(scratch / "absent-db"),
+               TEST_REAL_GATE=str(candidate_gate),
                TEST_GATE_CALLS=str(gate_calls), TEST_TAIL_CALLS=str(tail_calls))
     results = []
 
@@ -156,14 +164,17 @@ sys.exit(int(os.environ.get("TEST_TAILS_RC", "0")))
           diagnostic=deny(replacement["items"][1], "replacement_open"))
     check("F6 bypass variables cannot release", extra={"TODO_GATE_BYPASS": "1", "TAIL_PERMISSIVE": "1",
                                                        "TAIL_STRICT": "0"})
-    check("F1 missing fd", rc=2, diagnostic=ERROR, bound=False)
+    check("F1 missing fd and unavailable database", rc=2, diagnostic=ERROR, bound=False)
+    check("F1 missing fd for task-scoped legacy input", rc=2, diagnostic=ERROR, bound=False,
+          extra={"TODO_GATE_TODOS_JSON": "[]"})
     for key in ("provider", "session", "task"):
         check(f"F2 foreign {key}", snapshot={**closed, key: "foreign"}, rc=2,
               diagnostic="TODO-GATE: ERROR reason=scope_mismatch\n")
     check("F5 stale revision", snapshot={**closed, "claim_revision": 16}, rc=2,
           diagnostic="TODO-GATE: ERROR reason=stale_revision\n")
-    check("empty list", snapshot={**closed, "items": []}, rc=2,
-          diagnostic="TODO-GATE: ERROR reason=empty_list\n")
+    # The claim gate now reports an empty roadmap as a denial (todo-gate-test F6).
+    check("empty list", snapshot={**closed, "items": []},
+          diagnostic="TODO-GATE: DENY reason=no_roadmap\n")
     check("F7 kill switch claim", snapshot=closed, rc=2, bound=False,
           diagnostic="TODO-GATE: ERROR reason=gate_off\n", extra={"TODO_GATE_OFF": "1"})
     check("F7 kill switch status", text="Экспорт проверяется.", rc=0, calls=0, bound=False,

@@ -677,15 +677,16 @@ def e06(f):
     f.expect(before == f.snapshot(), "timed-out gate changed history")
     gone = f.env(db_path=f.path / "missing.sqlite")
     f.write("unreadable database", [first], "db_unreadable", env=gone)
-    f.claim("claim unreadable database", "db_unreadable", env=gone)
+    check("claim unreadable database", f.run("--claim", env=gone),
+          (2, "", "TODO-GATE: ERROR reason=source_unavailable\n"))
     with f.connect() as db, db:
         db.execute("ALTER TABLE session_part RENAME TO inaccessible_part")
         f.expect(db.execute("SELECT COUNT(*) FROM todo").fetchone() == (1,), "todo unavailable")
     try:
         f.verdict("unreadable main source with todo present",
                   f.run("--check-writes", [first]), "db_unreadable")
-        f.verdict("claim unreadable main source with todo present",
-                  f.run("--claim"), "db_unreadable")
+        check("claim unreadable main source with todo present", f.run("--claim"),
+              (2, "", "TODO-GATE: ERROR reason=source_unavailable\n"))
     finally:
         with f.connect() as db, db:
             db.execute("ALTER TABLE inaccessible_part RENAME TO session_part")
@@ -1139,14 +1140,19 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     read_only = ['--provider', 'opencode', '--session', 'db-claim']
     done = dict(content='Closed item without an ID', status='completed')
     failed_item = dict(id='failed', content='Failed item', status='failed')
+    closed_replacement = dict(id='replacement', content='Completed replacement', status='completed')
     cancelled = dict(id='cancelled', content='Old task', status='cancelled',
-                     reason='Superseded', replacement_id='failed')
+                     reason='Superseded', replacement_id='replacement')
     seed_roadmap('db-claim', 17, [dict(item, status='pending')], ordinal=0)
-    seed_roadmap('db-claim', 17, [done, failed_item, cancelled], name='todo-write')
+    seed_roadmap('db-claim', 17, [done, closed_replacement, cancelled], name='todo-write')
     seed_roadmap('db-claim', 18, [dict(item, status='pending')], name='other-tool')
     seed_roadmap('other-session', 19, [dict(item, status='pending')])
     for record in (None, b''):
         claim('DB claim fallback ' + repr(record), record, 0, args=read_only)
+    claim('DB claim cannot use OpenCode SQLite for another provider', None, 2, 'source_unavailable',
+          args=['--provider', 'P', '--session', 'db-claim', '--task', 'A'])
+    claim('DB claim unreadable source', None, 2, 'source_unavailable', args=read_only,
+          extra={'TODO_GATE_DB': str(Path(tmp) / 'absent.db')})
     claim('DB claim has no roadmap', None, 1, 'no_roadmap', args=['--session', 'missing'])
     seed_roadmap('db-claim', 19, [])
     claim('DB claim empty roadmap', None, 1, 'no_roadmap', args=read_only)
@@ -1157,6 +1163,9 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
               item_id='cancelled', args=read_only)
     seed_roadmap('db-claim', 22, [dict(item, status='pending')])
     claim('DB claim names newest open item', None, 1, 'pending', args=read_only)
+    seed_roadmap('db-failed-claim', 17, [done, failed_item])
+    check('DB claim denies a failed item without fd 3', run(['--claim', '--session', 'db-failed-claim']),
+          (1, '', 'TODO-GATE: DENY id=failed status=failed reason=failed item="Failed item"\n'))
     claim('DB claim malformed descriptor fails without fallback', b'{', 2, 'source_unavailable',
           args=[*read_only, '--task', 'A'])
 
