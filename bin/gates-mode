@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+
+gate_decision() {
+    local gate_class=$1 gate=$2 rc=$3
+    local mode=${GATES_MODE:-warn} reason=check_failed decision=allow
+    local script_dir=${BASH_SOURCE[0]%/*}
+    [[ $script_dir != "${BASH_SOURCE[0]}" ]] || script_dir=.
+
+    case $mode in
+        warn|strict) ;;
+        *) mode=warn; reason=invalid_mode ;;
+    esac
+
+    if [[ $rc != 0 ]]; then
+        decision=reject
+        if [[ $gate_class == B && $mode == warn ]]; then
+            decision=warn
+        fi
+    fi
+
+    if [[ $decision == warn || $reason == invalid_mode ]]; then
+        printf 'GATE[warn] %s rc=%s\n' "$gate" "$rc" >&2
+        if ! { printf 'session=%q operation=%q gate=%q reason=%s rc=%s decision=%s\n' \
+            "${OPENCODE_SESSION_ID:-${CODEX_THREAD_ID:--}}" "$gate" "$gate" \
+            "$reason" "$rc" "$decision" >> "$script_dir/../state/gates.log"; } 2>/dev/null; then
+            printf 'GATE[warn] %s could not write state/gates.log\n' "$gate" >&2
+        fi
+    fi
+
+    if [[ $decision == reject ]]; then
+        printf 'GATE[reject] %s\n' "$gate" >&2
+        return "$rc"
+    fi
+    return 0
+}
