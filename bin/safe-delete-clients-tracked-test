@@ -20,12 +20,14 @@ git -C "$d/w" push -q origin main
 git -C "$d/w" checkout -q -b feat/c
 mkdir -p "$d/w/backups/clients/x.git"
 printf 'ref\n' > "$d/w/backups/clients/x.git/HEAD"
-git -C "$d/w" add backups/clients/x.git/HEAD
+# Keep the fixture tracked even when the host Git configuration ignores backups/.
+git -C "$d/w" add -f -- backups/clients/x.git/HEAD || exit 1
 git -C "$d/w" commit -q -m clients
 git -C "$d/w" push -q origin feat/c
 git -C "$d/w" checkout -q main
 for n in ok mod untr file local; do git -C "$d/w" worktree add -q -b "wt-$n" "$d/wt-$n" feat/c; done
-git -C "$d/wt-local" commit -q --allow-empty -m local
+# Keep the T4 fixture local even if the host post-commit hook auto-pushes.
+GIT_AUTOPUSH_OFF=1 git -C "$d/wt-local" commit -q --allow-empty -m local || exit 1
 
 "$bin/safe-delete" --bk "$bk" file "$d/wt-file/backups/clients/x.git/HEAD" >/dev/null 2>&1; r6=$?
 if [[ $r6 == 2 && -f $d/wt-file/backups/clients/x.git/HEAD ]]; then pass 6; else bad 6 "file rc=$r6"; fi

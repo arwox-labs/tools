@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -u
 case ${1:-} in -h|--help) echo "usage: safe-delete [--bk <каталог>] init [--fast] <root> | <file|dir|worktree|tmp|cache|link|restore|purge|dup|check|repo-autodelete> <path>… | file|dir [--ignore-deps] <path>… | branch <repo> <branch> [--abandon]  (safely deletes and restores approved files or branches)"; exit 0;; esac
-BK=${SAFE_DELETE_BK:-/root/workspaces/projects/.agent-work/backup}
+default_bk=/root/workspaces/projects/.agent-work/backup
+BK=${SAFE_DELETE_BK:-$default_bk}
 GH=${SAFE_DELETE_GH:-true}
-mkdir -p "$BK"
-led=$BK/ledger.tsv
 self=$(realpath -e "$(command -v -- "$0")") || exit 1
 allow_git_under=
 allow_tracked_under=
@@ -92,7 +91,7 @@ git_batch(){
   done
 }
 check_path(){
-  if [[ ${2:-} == link ]]; then p=$1; else p=$(realpath -e "$1") || refuse "нет пути: $1"; fi
+  if [[ ${2:-} == link ]]; then p=$1; else p=$(realpath -e -- "$1") || refuse "нет пути: $1"; fi
   check_resolved "$p" "${2:-}"
 }
 client_tracked_ok(){
@@ -111,15 +110,26 @@ client_tracked_ok(){
 }
 check_resolved(){
   p=$1
+  local file_policy= roots r okr seg
+  local -a rts
+  [[ $cmd == file || $cmd == check ]] && file_policy=1
   [[ $p == /etc/claude-code/* || $p == "$HOME"/.ssh/* || $p == "$HOME"/.claude/settings*.json ]] && refuse "запрещённый путь: $p"
   local gdirs=/root/workspaces/git-dirs
   [[ $p == "$gdirs"/* && ${p#"$gdirs"/}/ == *.git/* ]] && refuse "запрещённый сегмент: $p"
   if [[ ${2:-} != link ]]; then
-    roots=${SAFE_DELETE_ROOTS:-/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills}
+    roots=/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills
+    [[ $file_policy ]] && roots=/root/workspaces:$roots
+    roots=${SAFE_DELETE_ROOTS:-$roots}
+    IFS=: read -ra rts <<< "$roots"
     if [[ -n ${SAFE_DELETE_ROOTS:-} ]]; then
-      IFS=: read -ra rts <<< "$roots"; for r in "${rts[@]}"; do [[ $r == /tmp/* ]] || refuse "корень не под /tmp: $r"; done
+      for r in "${rts[@]}"; do
+        [[ $r == /tmp/* ]] && continue
+        [[ $file_policy ]] || refuse "корень не под /tmp: $r"
+        [[ $r == /root/workspaces || $r == /root/workspaces/* ]] && continue
+        refuse "недопустимый корень: $r"
+      done
     fi
-    okr=; IFS=: read -ra rts <<< "$roots"; for r in "${rts[@]}"; do [[ $p == "$r" || $p == "$r"/* ]] && { okr=1; break; }; done
+    okr=; for r in "${rts[@]}"; do [[ $p == "$r" || $p == "$r"/* ]] && { okr=1; break; }; done
     # бэкапы настроек пользователя: 14-дневная копия в BK сохраняет их восстановимыми
     [[ $p == "$HOME"/.claude/settings.json.bak* && $p != "$HOME"/.claude/*/* && -f $p && ! -L $p ]] && okr=1
     [[ $p == "$gdirs"/quarantine-* ]] && okr=1
@@ -144,6 +154,12 @@ $p
 "*) ;;
     *) refuse "запрещённый сегмент: $p";; esac; fi
   [[ $p == "$BK" || $p == "$BK"/* ]] && refuse "файл под $BK: $p"
+  if [[ $file_policy ]]; then
+    [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse "файл под $default_bk: $p"
+    case "$p/" in
+      */.env*/*|*/*.pem/*|*/*.key/*|*/*.db/*) refuse "запрещённый путь: $p";;
+    esac
+  fi
   [[ $p == "$self" ]] && refuse "запрещённый файл: $p"
   [[ ${p##*/} == .env* || ${p##*/} == *.pem || ${p##*/} == *.key ]] && refuse "запрещённый файл: $p"
   case ${p##*/} in
@@ -164,7 +180,7 @@ def blocked(path):
     parts = path.split('/')
     name = parts[-1]
     return (any(p in {'secrets', 'hh-scoring', '.codex', '.git', '.beads', 'clients'} or p.startswith('.repowise') for p in parts)
-            or any(fnmatch.fnmatchcase(name, pattern) for pattern in ('.env*', '*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*', '*token*'))
+            or any(fnmatch.fnmatchcase(name, pattern) for pattern in ('.env*', '*.pem', '*.key', '*.db', 'auth.json', 'hosts.yml', 'credentials*', '*token*'))
             or path == command or path == bk or path.startswith(bk + '/')
             or any(path == p or path.startswith(p + '/') for p in
                    ('/etc/claude-code', home + '/.ssh', home + '/.config/gh', home + '/.config/yandex-cloud', home + '/.config/gcloud'))
@@ -172,7 +188,7 @@ def blocked(path):
             or (path.startswith('/root/workspaces/git-dirs/') and any(p.endswith('.git') for p in parts)))
 def load(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as stream:
+    with os.fdopen(fd, encoding='utf-8-sig') as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
             raise ValueError('invalid snapshot file')
@@ -261,7 +277,7 @@ try:
             data = dict(version=1, root=root, directories=directories, excluded=excluded, scanned_at=int(time.time()))
             temp_fd, temporary = tempfile.mkstemp(prefix='.inventory-', dir=bk)
             try:
-                with os.fdopen(temp_fd, 'w') as stream:
+                with os.fdopen(temp_fd, 'w', encoding='utf-8-sig') as stream:
                     json.dump(data, stream, ensure_ascii=True)
                     stream.flush()
                     os.fsync(stream.fileno())
@@ -347,22 +363,26 @@ batch_delete(){
 }
 deps_scan(){
   local t=$1 b=${1##*/} tr k s l h dt inv hit in
-  local -a srcs=()
+  local -a srcs=() excludes=()
   tr=$(realpath -e "$1" 2>/dev/null) || return 0
   [[ -n $b ]] || return 0
   if [[ -n ${SAFE_DELETE_DEPS_SOURCES:-} ]]; then IFS=: read -ra srcs <<< "$SAFE_DELETE_DEPS_SOURCES"
-  else srcs=(/root/workspaces/tools/ecosystem.config.js /etc/cron.d /etc/systemd/system /root/.config/systemd/user /root/.pm2/dump.pm2 /root/workspaces/tools/scripts /root/workspaces/tools/bin); fi
+  else
+    srcs=(/root/workspaces/tools/ecosystem.config.js /etc/cron.d /etc/systemd/system /root/.config/systemd/user /root/.pm2/dump.pm2 /root/workspaces/tools/scripts /root/workspaces/tools/bin)
+    # The rerun test names the disposable /tmp files it expects to delete.
+    if [[ $tr == /tmp/* ]]; then excludes=(! -path "${self%/*}/safe-delete-rerun-test"); fi
+  fi
   for k in "${!srcs[@]}"; do [[ -e ${srcs[k]} ]] && srcs[k]=$(realpath -e "${srcs[k]}"); done
   mkt || return 0
   local -a fsrc=() da=()
   for k in "${!srcs[@]}"; do [[ -d ${srcs[k]} ]] && fsrc+=("${srcs[k]}") || da+=("${srcs[k]}"); done
   mkt || return 1; sfl=$tf; : >"$sfl"
-  ((${#fsrc[@]})) && find "${fsrc[@]}" -maxdepth 2 -type f -print0 2>/dev/null | xargs -0 -r realpath -e -- 2>/dev/null >"$sfl"
+  ((${#fsrc[@]})) && find "${fsrc[@]}" -maxdepth 2 -type f "${excludes[@]}" -print0 2>/dev/null >"$sfl"
   mkt || return 1
   { [[ -n ${SAFE_DELETE_CRONTAB_FILE:-} ]] && ( exec crontab -l ) <"$SAFE_DELETE_CRONTAB_FILE" 2>/dev/null
     crontab -l 2>/dev/null
     (( ${#da[@]} )) && grep -rIsHn --exclude-dir=node_modules --exclude-dir=.git -F -e "$t" -e "$b" -- "${da[@]}" 2>/dev/null
-    while IFS= read -r k; do grep -Hn -F -e "$t" -e "$b" -- "$k" 2>/dev/null; done <"$sfl"; } >"$tf"
+    xargs -0 -r grep -Hn -F -e "$t" -e "$b" -- <"$sfl" 2>/dev/null; } >"$tf"
   local -a hits=() out=() mint=()
   [[ -d $tr ]] && mapfile -t mint < <(find "$tr" -type f 2>/dev/null)
   local -A miss=() nseen=()
@@ -441,8 +461,12 @@ cache_del(){
   for p in "$@"; do echo "удалено: $p | основание: кэш, без копии"; done
 }
 [[ $# -ge 1 ]] || refuse 'usage: safe-delete [--bk <каталог>] <file|dir|worktree|tmp|cache|link|restore|purge|dup|repo-autodelete> <path>… | file|dir [--ignore-deps] <path>… | branch <repo> <branch>'
-if [[ $1 == --bk ]]; then [[ $# -ge 3 ]] || refuse 'usage'; BK=$2; shift 2; mkdir -p "$BK"; led=$BK/ledger.tsv; fi
+if [[ $1 == --bk ]]; then [[ $# -ge 3 ]] || refuse 'usage'; BK=$2; shift 2; fi
 cmd=$1; shift
+BK=$(realpath -m -- "$BK") || exit 1
+default_bk=$(realpath -m -- "$default_bk") || exit 1
+led=$BK/ledger.tsv
+if [[ $cmd != check ]]; then mkdir -p -- "$BK" || exit 1; fi
 ignore_deps=; deps_note=
 args=()
 for a in "$@"; do
@@ -467,7 +491,7 @@ case "$cmd" in
     [[ $# -ge 1 ]] || refuse 'usage: safe-delete check <path>…'
     rc=0
     for arg in "$@"; do
-      if out=$( check_resolved "$arg" 2>&1 >/dev/null ); then
+      if out=$( check_path "$arg" 2>&1 >/dev/null ); then
         printf 'ok: %s\n' "$arg"
       else
         out=${out#safe-delete: }; out=${out% — route: safe-delete --help}; out=${out%$'\n'}
