@@ -140,6 +140,18 @@ while [[ $# -gt 0 ]]; do
         *) echo "codex-role: лишний аргумент '$1'" >&2; exit 2 ;;
     esac
 done
+case "$role" in
+    builder|tester|integrator)
+        architect_gate=$(dirname "$0")/architect-gate
+        [[ -x $architect_gate ]] || architect_gate=/root/workspaces/tools/bin/architect-gate
+        if ! "$architect_gate" --atom "$atom" --project "$project"; then
+            printf 'RUNNER role=%s rc=1 reason=no-architect-verdict\n' "$role"
+            printf 'Expected architect verdict: %s/docs/decisions/<5>-architect-approve-%s.md\n' \
+                "${project%/}" "$(basename -- "${atom%.md}")" >&2
+            exit 1
+        fi
+        ;;
+esac
 model=${model_override:-$model}
 effort=${effort_override:-$effort}
 

@@ -122,9 +122,12 @@ out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 --min-idle 0 2>&1); r
 	&& [[ $(git -C "$GA_PROJECTS/p-main1" status --porcelain) == "$status" ]] \
 	&& [[ $(cat "$GA_PROJECTS/p-main1/f") == $'local\ndirty' ]]; } || kept=0
 printf 'local\n' > "$GA_PROJECTS/p-main1/f"
-out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 --force 2>&1)
+before_head=$(git -C "$GA_PROJECTS/p-main1" rev-parse HEAD)
+out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 --force 2>&1); rc=$?
 h=$(git -C "$GA_PROJECTS/p-main1" rev-parse HEAD); o=$(git -C "$d/origin-p-main1.git" rev-parse main)
-{ (( kept )) && grep -qF rescued <<<"$out" && grep -qF main-local <<<"$out" && [[ $h == "$o" ]]; } && p 5 || f 5
+rescued_ref=${out##* }
+{ (( kept && rc == 0 )) && grep -qF rescued <<<"$out" && [[ $rescued_ref == refs/rescue/*/main-local && $h == "$o" ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" rev-parse "$rescued_ref") == "$before_head" ]]; } && p 5 || f 5
 
 # 6: rescued wip+tip — dirty (old) file on non-main branch
 repo "$GA_PROJECTS/p-wip"
@@ -215,7 +218,7 @@ ucheck(){ # <tag> <cmd...> — 0 if ls-files --others unchanged
 	[[ $a == "$("$@" 2>/dev/null)" ]]
 }
 
-# 13: rescued — dirty (old) tracked file on main + untracked keep.txt preserved
+# 13: dirty main preserves old tracked edits and untracked keep.txt
 repo "$GA_PROJECTS/p-dirty13"
 printf 'a\n' > "$GA_PROJECTS/p-dirty13/f"
 git -C "$GA_PROJECTS/p-dirty13" add f
@@ -225,11 +228,11 @@ printf 'dirty13\n' >> "$GA_PROJECTS/p-dirty13/f"
 touch -d '2 hours ago' "$GA_PROJECTS/p-dirty13/f"
 printf 'keep\n' > "$GA_PROJECTS/p-dirty13/keep.txt"
 usnap 13 git -C "$GA_PROJECTS/p-dirty13" ls-files --others
-out=$(cd "$GA_PROJECTS/p-dirty13" && "$bin/git-sync" p-dirty13 2>&1)
-wip=$(git -C "$GA_PROJECTS/p-dirty13" for-each-ref --format='%(refname)' refs/rescue 2>/dev/null | grep 'main-wip' | head -1)
-{ grep -qF rescued <<<"$out" \
-	&& git -C "$GA_PROJECTS/p-dirty13" diff "$wip^" "$wip" 2>/dev/null | grep -qF '+dirty13' \
-	&& [[ -z $(git -C "$GA_PROJECTS/p-dirty13" status --porcelain -uno) ]] \
+h13=$(git -C "$GA_PROJECTS/p-dirty13" rev-parse HEAD)
+out=$(cd "$GA_PROJECTS/p-dirty13" && "$bin/git-sync" p-dirty13 2>&1); rc=$?
+{ (( rc == 0 )) && grep -qF 'p-dirty13 skip:dirty-worktree count=2' <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-dirty13" rev-parse HEAD) == "$h13" ]] \
+	&& [[ $(cat "$GA_PROJECTS/p-dirty13/f") == $'a\ndirty13' ]] \
 	&& [[ $(cat "$GA_PROJECTS/p-dirty13/keep.txt") == keep ]]; } && p 13 || f 13
 
 # 14: GIT_AUTO_LOCK_HELD bypasses a held lock, fast and not skip:locked
@@ -437,27 +440,30 @@ while IFS= read -r n; do [[ -z $n ]] || grep -qF -- "$n" <<<"$(printf '%s\n' "$h
 { [[ $hrc == 0 ]] && [[ $urc == 2 ]] && grep -qF 'valid:' <<<"$help" && grep -qF 'valid:' <<<"$uerr" \
 	&& (( allnames )); } && p 26 || f 26
 
-# 27: twin from another cwd — GIT_DIR outside the live tree, identical untracked twin -> rescued
+# 27: a matching untracked file still blocks a fast-forward from another cwd
 mkdir -p "$d/twin-empty-p" "$d/twin-empty-t"
 twinrepo a
 printf 'b\n' >> "$d/twin-a-wt/f"
 touch -d '2 hours ago' "$d/twin-a-wt/f"
 printf 'twin\n' > "$d/twin-a-wt/twin.txt"
+h27=$(git -C "$d/twin-a-wt" rev-parse HEAD)
 out=$(cd / && GA_PROJECTS="$d/twin-empty-p" GA_TOOLS="$d/twin-empty-t" \
-	GA_CONTOUR_GITDIR="$d/twin-a.git" GA_CONTOUR_WT="$d/twin-a-wt" "$bin/git-sync" contour 2>&1)
-{ grep -qF rescued <<<"$out" && ! grep -qF 'err:' <<<"$out" \
-	&& git --git-dir="$d/twin-a.git" --work-tree="$d/twin-a-wt" ls-files --error-unmatch twin.txt >/dev/null 2>&1 \
-	&& [[ $(git --git-dir="$d/twin-a.git" --work-tree="$d/twin-a-wt" rev-parse HEAD) == "$(git -C "$d/twin-a-origin.git" rev-parse main)" ]]; } \
+	GA_CONTOUR_GITDIR="$d/twin-a.git" GA_CONTOUR_WT="$d/twin-a-wt" "$bin/git-sync" contour 2>&1); rc=$?
+{ (( rc == 0 )) && grep -qF 'contour skip:dirty-worktree count=2' <<<"$out" \
+	&& [[ $(cat "$d/twin-a-wt/twin.txt") == twin && $(cat "$d/twin-a-wt/f") == $'a\nb' ]] \
+	&& [[ $(git -C "$d/twin-a-wt" rev-parse HEAD) == "$h27" ]]; } \
 	&& p '27 twin-from-other-cwd' || f '27 twin-from-other-cwd'
 
-# 28: differing untracked twin from another cwd still err:untracked
+# 28: --force still refuses an untracked collision on divergent main
 twinrepo b
-printf 'b\n' >> "$d/twin-b-wt/f"
-touch -d '2 hours ago' "$d/twin-b-wt/f"
+git -C "$d/twin-b-wt" commit -q --allow-empty -m divergent
+git -C "$d/twin-b-wt" config status.showUntrackedFiles no
+h28=$(git -C "$d/twin-b-wt" rev-parse HEAD)
 printf 'other\n' > "$d/twin-b-wt/twin.txt"
 out=$(cd / && GA_PROJECTS="$d/twin-empty-p" GA_TOOLS="$d/twin-empty-t" \
-	GA_CONTOUR_GITDIR="$d/twin-b.git" GA_CONTOUR_WT="$d/twin-b-wt" "$bin/git-sync" contour 2>&1)
-{ grep -qF 'err:untracked' <<<"$out" && [[ $(cat "$d/twin-b-wt/twin.txt") == other ]]; } \
+	GA_CONTOUR_GITDIR="$d/twin-b.git" GA_CONTOUR_WT="$d/twin-b-wt" "$bin/git-sync" contour --force 2>&1); rc=$?
+{ (( rc == 0 )) && grep -qF 'contour skip:dirty-worktree count=1' <<<"$out" \
+	&& [[ $(cat "$d/twin-b-wt/twin.txt") == other && $(git -C "$d/twin-b-wt" rev-parse HEAD) == "$h28" ]]; } \
 	&& p '28 differing-twin-refused' || f '28 differing-twin-refused'
 
 # 29: --min-idle after the name is honored (0 disables the recent-edit gate)
@@ -467,11 +473,13 @@ git -C "$GA_PROJECTS/p-idle29" add f
 git -C "$GA_PROJECTS/p-idle29" commit -q -m base
 mkbare "$GA_PROJECTS/p-idle29" "$d/origin-p-idle29.git"
 printf 'b\n' >> "$GA_PROJECTS/p-idle29/f"
-out=$(cd "$GA_PROJECTS/p-idle29" && "$bin/git-sync" p-idle29 --min-idle 0 2>&1)
-{ grep -qF rescued <<<"$out" && ! grep -qF 'skip:active' <<<"$out"; } \
+h29=$(git -C "$GA_PROJECTS/p-idle29" rev-parse HEAD)
+out=$(cd "$GA_PROJECTS/p-idle29" && "$bin/git-sync" p-idle29 --min-idle 0 2>&1); rc=$?
+{ (( rc == 0 )) && grep -qF 'p-idle29 skip:dirty-worktree count=1' <<<"$out" \
+	&& [[ $(cat "$GA_PROJECTS/p-idle29/f") == $'a\nb' && $(git -C "$GA_PROJECTS/p-idle29" rev-parse HEAD) == "$h29" ]]; } \
 	&& p '29 min-idle-after-name' || f '29 min-idle-after-name'
 
-# 30: err line carries git message — untracked file blocks a directory added in origin/main
+# 30: dirty skip is logged when an untracked file blocks an incoming directory
 repo "$GA_PROJECTS/p-errline"
 printf 'a\n' > "$GA_PROJECTS/p-errline/f"
 git -C "$GA_PROJECTS/p-errline" add f
@@ -485,12 +493,13 @@ git -C "$d/adv-errline" config user.email t@t; git -C "$d/adv-errline" config us
 mkdir "$d/adv-errline/d"; printf 'remote\n' > "$d/adv-errline/d/x"
 git -C "$d/adv-errline" add d/x && git -C "$d/adv-errline" commit -q -m add && git -C "$d/adv-errline" push -q origin main
 printf 'blocker\n' > "$GA_PROJECTS/p-errline/d"
-out=$(cd "$GA_PROJECTS/p-errline" && "$bin/git-sync" p-errline 2>&1)
+h30=$(git -C "$GA_PROJECTS/p-errline" rev-parse HEAD)
+out=$(cd "$GA_PROJECTS/p-errline" && "$bin/git-sync" p-errline 2>&1); rc=$?
 log=$GA_LOG_DIR/git-sync.log
-{ grep -qE '^[^ ]+ p-errline err:checkout ' <<<"$out" \
-	&& grep -qF 'p-errline err:checkout' "$log" && grep -qF 'would be overwritten' "$log" \
+{ (( rc == 0 )) && grep -qE '^[^ ]+ p-errline skip:dirty-worktree count=2$' <<<"$out" \
+	&& grep -qxF "$out" "$log" && [[ $(git -C "$GA_PROJECTS/p-errline" rev-parse HEAD) == "$h30" ]] \
 	&& [[ $(cat "$GA_PROJECTS/p-errline/d") == blocker ]] \
-	&& [[ $(cat "$GA_PROJECTS/p-errline/f") == $'a\ndirty' ]]; } && p '30 err-line-carries-git-message' || f '30 err-line-carries-git-message'
+	&& [[ $(cat "$GA_PROJECTS/p-errline/f") == $'a\ndirty' ]]; } && p '30 dirty-skip-logged' || f '30 dirty-skip-logged'
 
 # 31: local main ahead of origin — a) local commit kept, nothing reset; b) origin merge containing it -> ff
 repo "$GA_PROJECTS/p-localahead"; mkbare "$GA_PROJECTS/p-localahead" "$d/origin-localahead.git"

@@ -32,7 +32,7 @@ emit(){ # <name> <status> [ref...] — печать + журнал; rc по stat
 }
 
 sync_one(){ # <name> — одно репо под ga_ctx; гейты до спасения
-	local name=$1 reason branch dirty s ref r refs active now ht p h obj dif cof savedmain prod=main t e unpushed
+	local name=$1 reason branch status s ref r refs active now ht head0 prod=main e unpushed
 	reason=$(ga_skip_reason "$name")
 	[[ -z $reason ]] || { emit "$name" "skip:$reason"; return $?; }
 	ga_ctx "$name" 2>/dev/null || { emit "$name" err:ctx; return $?; }
@@ -52,8 +52,9 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 			emit "$name" skip:unpushed "count=$unpushed"; return $?
 		fi
 	fi
-	dirty=$(git status --porcelain -uno 2>/dev/null | wc -l)
-	if [[ $branch == $prod && $dirty == 0 ]]; then
+	status=$(git status --porcelain --untracked-files=normal 2>/dev/null) \
+		|| { emit "$name" err:status; return $?; }
+	if [[ $branch == $prod && -z $status ]]; then
 		head0=$(git rev-parse HEAD)
 		if git merge --ff-only -q origin/$prod 2>/dev/null; then
 			[[ $(git rev-parse HEAD) == "$head0" ]] && emit "$name" ok || emit "$name" ff
@@ -65,29 +66,28 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 			|| { e=${e%%$'\n'*}; e=${e//err:/}; emit "$name" err:main-local ${e:+"$e"}; return $?; }
 		[[ $(git rev-parse --verify -q "$ref" 2>/dev/null) == "$(git rev-parse HEAD)" ]] \
 			|| { emit "$name" err:main-local; return $?; }
-		e=$(git reset --hard -q origin/$prod 2>&1 >/dev/null) \
+		status=$(git status --porcelain --untracked-files=normal 2>/dev/null) \
+			|| { emit "$name" err:status; return $?; }
+		if [[ -n $status ]]; then
+			emit "$name" skip:dirty-worktree "count=$(wc -l <<<"$status")"; return 0
+		fi
+		e=$(git reset --keep -q origin/$prod 2>&1 >/dev/null) \
 			|| { e=${e%%$'\n'*}; e=${e//err:/}; emit "$name" err:reset ${e:+"$e"}; return $?; }
 		emit "$name" rescued "$ref"; return $?
 	fi
 	now=$(date +%s); active=""
-	[[ $dirty -gt 0 ]] && active=$(git diff --name-only HEAD 2>/dev/null | xargs -r -d '\n' stat -c %Y 2>/dev/null | awk -v c=$((now-min_idle*60)) '$1>c{print 1; exit}')
-	[[ -z $active && $dirty == 0 && $branch != $prod ]] && { ht=$(git show -s --format=%ct HEAD 2>/dev/null); (( now-${ht:-0} < min_idle*60 )) && active=1; }
-	[[ -z $active ]] || { emit "$name" skip:active; return $?; }
-	[[ $branch != $prod ]] && ga_branch_unmerged "$branch" && { emit "$name" skip:unmerged-branch; return $?; }
-	cof=""
-	if [[ $branch == "$prod" ]]; then
-		# двойники: файлы, добавленные в origin/$prod, уже лежат на диске неотслеживаемо
-		dif=$(git diff --name-only --diff-filter=A HEAD origin/$prod 2>/dev/null)
-		while IFS= read -r p; do
-			t="$GIT_WORK_TREE/$p"
-			[[ -n $p && -e $t ]] || continue
-			cof="-f"
-			h=$(git hash-object -- "$t" 2>/dev/null)
-			obj=$(git rev-parse "origin/$prod:$p" 2>/dev/null)
-			[[ $h == "$obj" ]] || { emit "$name" err:untracked; return $?; }
-		done <<<"$dif"
+	if [[ -n $status ]] && grep -qv '^?? ' <<<"$status"; then
+		active=$(git diff --name-only HEAD 2>/dev/null | xargs -r -d '\n' stat -c %Y 2>/dev/null | awk -v c=$((now-min_idle*60)) '$1>c{print 1; exit}')
+	elif [[ $branch != $prod ]]; then
+		ht=$(git show -s --format=%ct HEAD 2>/dev/null)
+		(( now-${ht:-0} < min_idle*60 )) && active=1
 	fi
-	# изменения отслеживаемых или ветка не $prod — спасение wip/tip
+	[[ -z $active ]] || { emit "$name" skip:active; return $?; }
+	if [[ $branch == "$prod" ]]; then
+		emit "$name" skip:dirty-worktree "count=$(wc -l <<<"$status")"; return 0
+	fi
+	ga_branch_unmerged "$branch" && { emit "$name" skip:unmerged-branch; return $?; }
+	# Save WIP and the delivered branch tip without changing the worktree.
 	refs=""
 	s=$(git stash create) || { emit "$name" err:rescue; return $?; }
 	if [[ -n $s ]]; then
@@ -97,16 +97,13 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 		[[ $(git rev-parse --verify -q "$r" 2>/dev/null) == "$s" ]] || { emit "$name" err:rescue; return $?; }
 		refs="$refs $r"
 	fi
-	if [[ $branch != $prod ]]; then
-		r="refs/rescue/$stamp/$branch-tip"
-		e=$(git update-ref "$r" HEAD 2>&1 >/dev/null) \
-			|| { e=${e%%$'\n'*}; e=${e//err:/}; emit "$name" err:rescue ${e:+"$e"}; return $?; }
-		[[ $(git rev-parse --verify -q "$r" 2>/dev/null) == "$(git rev-parse HEAD)" ]] \
-			|| { emit "$name" err:rescue; return $?; }
-		refs="$refs $r"
-	fi
+	r="refs/rescue/$stamp/$branch-tip"
+	e=$(git update-ref "$r" HEAD 2>&1 >/dev/null) \
+		|| { e=${e%%$'\n'*}; e=${e//err:/}; emit "$name" err:rescue ${e:+"$e"}; return $?; }
+	[[ $(git rev-parse --verify -q "$r" 2>/dev/null) == "$(git rev-parse HEAD)" ]] \
+		|| { emit "$name" err:rescue; return $?; }
+	refs="$refs $r"
 	# локальный $prod разошёлся с origin — сохраняем его до возможного сброса
-	savedmain=0
 	if git show-ref -q --verify refs/heads/$prod 2>/dev/null \
 		&& ! git merge-base --is-ancestor $prod origin/$prod 2>/dev/null; then
 		r="refs/rescue/$stamp/$prod-local"
@@ -114,19 +111,8 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 			|| { e=${e%%$'\n'*}; e=${e//err:/}; emit "$name" err:main-local ${e:+"$e"}; return $?; }
 		[[ $(git rev-parse --verify -q "$r" 2>/dev/null) == "$(git rev-parse refs/heads/$prod)" ]] \
 			|| { emit "$name" err:main-local; return $?; }
-		savedmain=1
+		refs="$refs $r"
 	fi
-	if [[ $branch != "$prod" ]]; then
-		(( savedmain )) && refs="$refs $r"
-		emit "$name" rescued $refs; return $?
-	fi
-	if ! e=$(git reset --hard -q HEAD 2>&1 >/dev/null) || ! e=$(git checkout -q $cof -B $prod origin/$prod 2>&1 >/dev/null); then
-		(( savedmain )) && git update-ref refs/heads/$prod "$r" 2>/dev/null
-		git checkout -q "$branch" 2>/dev/null; [[ -n ${s:-} ]] && git stash apply -q "$s" 2>/dev/null
-		e=${e%%$'\n'*}; e=${e//err:/}
-		emit "$name" err:checkout ${e:+"$e"}; return $?
-	fi
-	git branch -q --set-upstream-to=origin/$prod $prod 2>/dev/null || true
 	emit "$name" rescued $refs
 	return $?
 }
