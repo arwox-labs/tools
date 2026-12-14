@@ -206,8 +206,14 @@ def check_completion():
     except (OSError, ValueError) as exc:
         print(f"ANSWER-GUARD: tail-guard error: {exc}", file=sys.stderr)
         return 2
-    # tail-guard invokes the claim gate exactly once and owns its verdict.
-    # Preserve that verdict, including diagnostics on a successful check.
+    # Keep the answer-level source error when the tail guard defers the claim.
+    if (result.returncode, result.stderr) in {
+        (4, b"TAIL-GUARD: DEFERRED reason=roadmap source unavailable\n"),
+        (1, b"TODO-GATE: DENY reason=db_unreadable\n"),
+    }:
+        sys.stderr.buffer.write(b"TODO-GATE: ERROR reason=source_unavailable\n")
+        return 2
+    # The tail guard owns all other verdicts, including its local checks.
     sys.stderr.buffer.write(result.stderr)
     if result.returncode:
         return result.returncode
