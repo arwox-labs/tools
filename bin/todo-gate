@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import errno
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import sqlite3
 import stat
 import sys
 from contextlib import closing
+from pathlib import Path
 from urllib.parse import quote
 
 
@@ -20,6 +22,7 @@ INPUT_LIMIT = 1024 * 1024
 SENTINEL = "/root/workspaces/tools/state/gate.off"
 DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
+ROADMAP_FORMAT = "todo-roadmap/v1"
 MANDATORY_MODES = ("--claim", "--check-writes")
 ERROR_MODES = (*MANDATORY_MODES, "--append")
 
@@ -403,6 +406,56 @@ def write_rejection(items, proposal):
     return None
 
 
+def roadmap_evidence_error(evidence):
+    if not isinstance(evidence, list) or not evidence:
+        return "evidence_required"
+
+    root = os.environ.get("TODO_GATE_EVIDENCE_ROOT")
+    for record in evidence:
+        path = record.get("path") if isinstance(record, dict) else None
+        if not nonblank(root) or not nonblank(path):
+            return "evidence_path_invalid"
+        try:
+            path = Path(path)
+            if not path.is_absolute():
+                return "evidence_path_invalid"
+            path = path.resolve()
+            if Path(root).resolve() not in path.parents:
+                return "evidence_path_invalid"
+            with open(path, "rb", opener=lambda name, flags: os.open(
+                    name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)) as proof:
+                if not stat.S_ISREG(os.fstat(proof.fileno()).st_mode):
+                    return "evidence_path_invalid"
+                digest = hashlib.file_digest(proof, "sha256").hexdigest()
+        except FileNotFoundError:
+            return "evidence_path_absent"
+        except (OSError, ValueError, RuntimeError):
+            return "evidence_path_invalid"
+        if digest != record.get("sha256"):
+            return "digest_mismatch"
+    return None
+
+
+def terminal_write_rejection(items, proposal):
+    # Legacy todo lists have no versioned evidence records.
+    if not any(row.get("record_format") == ROADMAP_FORMAT
+               for rows in (items, proposal) for row in rows):
+        return None
+    retained = {row["id"] for row in items if nonblank(row.get("id"))}
+    for row in proposal:
+        status = row.get("status")
+        if status not in ("completed", "cancelled", "failed"):
+            continue
+        if status == "cancelled" and not nonblank(row.get("reason")):
+            return "reason_required"
+        if not nonblank(row.get("id")) or row["id"] not in retained:
+            return "invalid_transition"
+        reason = roadmap_evidence_error(row.get("evidence"))
+        if reason:
+            return reason
+    return None
+
+
 def check_writes():
     try:
         parser = ClaimArguments(add_help=False, allow_abbrev=False)
@@ -419,7 +472,7 @@ def check_writes():
 
     try:
         _, items = database_roadmap(session)
-        reason = write_rejection(items, proposal)
+        reason = write_rejection(items, proposal) or terminal_write_rejection(items, proposal)
         if reason:
             return deny(reason)
         if not items:
