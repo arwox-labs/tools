@@ -88,7 +88,7 @@ launcher = r"""
 import errno, fcntl, os, runpy, sqlite3, sys
 from pathlib import Path
 from unittest.mock import patch
-script, fixture, fault, *args = sys.argv[1:]
+script, fixture, fault, claims, *args = sys.argv[1:]
 sys.argv = [script, *args]
 canonical = '/root/workspaces/tools/state/gate.off'
 directory = os.path.dirname(canonical)
@@ -140,6 +140,8 @@ def delayed_claim(*args, **kwargs):
     import time
     time.sleep(60)
 def connect(path, *args, **kwargs):
+    if path == directory + '/todo-gate-claims.sqlite':
+        path = claims
     if '/root/.local/share/opencode/opencode.db' in path:
         assert path == 'file:/root/.local/share/opencode/opencode.db?mode=ro' and kwargs.get('uri')
         path = (Path(fixture) / 'legacy.db').as_uri() + '?mode=ro'
@@ -200,7 +202,9 @@ const { fixture } = await import(doubles)
 fixture.open = (_path, options) => new DatabaseSync(process.env.TODO_GATE_DB, options)
 fixture.execute = (path, args, options, callback) => {
   if (path !== request.gate) throw new Error("unexpected gate path")
-  const child = execFile(path, args, options, callback)
+  const child = execFile(request.python,
+    ["-c", request.launcher, path, request.directory, "", request.claims, ...args],
+    options, callback)
   if (request.stall) {
     const end = child.stdin.end.bind(child.stdin)
     child.stdin.end = (...input) => child.once("close", () => end(...input))
@@ -388,6 +392,8 @@ class ClosureCase:
     def hooks(self, calls, *, stall=False, env=None):
         request = dict(plugin=str(root / "opencode-plugins/todo-required/index.js"),
                        gate=gate, session=self.session,
+                       python=sys.executable, launcher=launcher, directory=str(self.path),
+                       claims=str(self.path / "todo-gate-claims.sqlite"),
                        calls=calls, stall=stall)
         result = subprocess.run(
             ["node", "--no-warnings", "--input-type=module", "-e", HOOK_DRIVER],
@@ -690,7 +696,9 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
             script = 'fd=$1; shift; exec "$@" 3<&"$fd"' if record is not None else 'shift; exec "$@" 3<&-'
             if closed_stdin:
                 script += ' 0<&-'
-            result = subprocess.run(['bash', '-c', script, '_', str(fd), sys.executable, '-c', launcher, gate, tmp, fault, *args],
+            # Standalone probes check verdicts without publishing a revision.
+            result = subprocess.run(['bash', '-c', script, '_', str(fd), sys.executable, '-c',
+                                     launcher, gate, tmp, fault, ':memory:', *args],
                                     pass_fds=(fd,), input=stdin, env=call_env,
                                     capture_output=True, timeout=timeout)
         return result.returncode, result.stdout.decode(), result.stderr.decode()
@@ -732,7 +740,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
             check(label + str(args), (rc, err.startswith('TODO-GATE: WARN reason='), 'Traceback' in err), (0, True, False))
 
     def ks(label, command, expected=0, output=None, extra=None, fault=''):
-        result = subprocess.run([sys.executable, '-c', launcher, switch, tmp, fault, *command], env=dict(env, **(extra or {})), capture_output=True, text=True, timeout=5)
+        result = subprocess.run([sys.executable, '-c', launcher, switch, tmp, fault, ':memory:', *command], env=dict(env, **(extra or {})), capture_output=True, text=True, timeout=5)
         check(label + ' code', result.returncode, expected)
         if output is not None:
             check(label + ' output', result.stdout, output + '\n')
@@ -878,7 +886,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                 script = 'fd=$1; shift; exec "$@" 3<&"$fd"'
             proc = subprocess.Popen(
                 ['bash', '-c', script, '_', str(read_fd), sys.executable,
-                 '-c', launcher, gate, tmp, fault, *args],
+                 '-c', launcher, gate, tmp, fault, ':memory:', *args],
                 pass_fds=(read_fd,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, env=call_env)
             # Keep stdin and the empty fd3 writer OPEN: communicate() would

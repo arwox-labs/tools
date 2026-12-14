@@ -21,6 +21,7 @@ INPUT_LIMIT = 1024 * 1024
 
 
 SENTINEL = "/root/workspaces/tools/state/gate.off"
+CLAIMS_DATABASE = Path(SENTINEL).with_name("todo-gate-claims.sqlite")
 DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
 TERMINAL = frozenset(("completed", "cancelled", "failed"))
@@ -407,6 +408,28 @@ def read_accepted_head(session):
         raise RoadmapRefusal("db_unreadable") from exc
 
 
+def reserve_write(session, revision):
+    with closing(sqlite3.connect(str(CLAIMS_DATABASE), timeout=1)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS claims (
+                       session TEXT NOT NULL, rev INTEGER NOT NULL, slot INTEGER NOT NULL,
+                       UNIQUE(session, rev)
+                   )""")
+        # A writer may have published while this proposal was being verified.
+        current_revision, _ = read_accepted_head(session)
+        if current_revision != revision:
+            raise RoadmapRefusal("stale_parent")
+        try:
+            db.execute("INSERT INTO claims(session, rev, slot) VALUES(?,?,?)",
+                       (session, revision, os.getpid()))
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                raise
+            raise RoadmapRefusal("stale_parent") from exc
+        # Once the accepted head advances, older reservations are obsolete.
+        db.execute("DELETE FROM claims WHERE session = ? AND rev < ?", (session, revision))
+
+
 def uses_accepted_plan(*snapshots):
     return ("TODO_GATE_ACCEPTED_PLAN" in os.environ
             or any(item.get("record_format") == ROADMAP_FORMAT
@@ -613,13 +636,9 @@ def check_accepted_write(session, revision, items, proposal):
         raise RoadmapRefusal("order_changed")
     if None in included:
         raise RoadmapRefusal("unapproved_item")
-    parent = os.environ.get("TODO_GATE_PARENT")
-    if parent is not None and parent != str(revision):
-        raise RoadmapRefusal("stale_parent")
     for item, position in zip(proposal, positions):
         if item.get("status") in TERMINAL and item != old.get(position):
             validate_closure(item, plan, position, included)
-    return 0
 
 
 def claim_accepted_plan(session, revision, items):
@@ -657,8 +676,13 @@ def check_writes():
 
     try:
         revision, items = read_accepted_head(session)
+        parent = os.environ.get("TODO_GATE_PARENT")
+        if parent is not None and parent != str(revision):
+            raise RoadmapRefusal("stale_parent")
         if uses_accepted_plan(items, proposal):
-            return check_accepted_write(session, revision, items, proposal)
+            check_accepted_write(session, revision, items, proposal)
+            reserve_write(session, revision)
+            return 0
         if items and not retains_open_items(items, proposal):
             return deny("dropped_item")
 
@@ -682,12 +706,13 @@ def check_writes():
                         and not nonblank(item.get("evidence"))):
                     closure_evidence(item)
 
+        reserve_write(session, revision)
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
         return 0
     except RoadmapRefusal as exc:
         return deny(exc.code, exc.item)
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         return deny("source_unavailable")
 
 
