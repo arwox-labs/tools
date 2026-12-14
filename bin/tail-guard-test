@@ -38,6 +38,14 @@ with tempfile.TemporaryDirectory(prefix='a2b-tail-') as tmp:
     tmp = Path(tmp)
     guard = tmp / 'tail-guard'
     shutil.copy2(root / 'bin/tail-guard', guard)
+    candidate = tmp / 'candidate-todo-gate'
+    source_gate = root / 'bin/todo-gate'
+    # Keep the canonical sentinel and its sibling claims database outside the fixture.
+    source = source_gate.read_text()
+    sentinel = 'SENTINEL = "/root/workspaces/tools/state/gate.off"'
+    assert sentinel in source
+    candidate.write_text(source.replace(sentinel, f'SENTINEL = {str(tmp / "gate.off")!r}', 1))
+    shutil.copymode(source_gate, candidate)
     passport = tmp / 'passport'
     passport.write_text('PASSPORT: PASS\n')
     calls = tmp / 'calls'
@@ -66,8 +74,7 @@ exit "${TAILS_RC-0}"
            if not k.startswith(('TODO_', 'TAIL_', 'TAILS_', 'STUB_'))
            and k not in ('LIVE_PROCESSES', 'OPENCODE_SESSION_ID')}
     env.update(TODO_PROVIDER='P', TODO_TASK_ID='A', CALL_LOG=str(calls),
-               CANDIDATE_TODO_GATE=str(root / 'bin/todo-gate'),
-               TODO_GATE_SENTINEL=str(tmp / 'absent-gate.off'))
+               CANDIDATE_TODO_GATE=str(candidate))
 
     def run(record=base, extra=None, processes='0', text=None):
         calls.write_text('')
@@ -145,7 +152,8 @@ exit "${TAILS_RC-0}"
 
     # F7: environment switch only; prohibition on sentinel creation is preserved.
     claim('F7 disabled', None, 2, 'gate_off', extra={'TODO_GATE_OFF': '1'})
-    claim('F7 reenabled needs fd3', None, 4,
+    # Task-scoped claims with legacy input require fd 3 before consulting SQLite.
+    claim('F7 reenabled needs fd3', None, 4, extra={'TODO_GATE_TODOS_JSON': '1'},
           stderr='TAIL-GUARD: DEFERRED reason=roadmap source unavailable\n')
     claim('F7 reenabled fresh record', base)
     claim('scope error propagated', dict(base, session='foreign'), 2, 'scope_mismatch')

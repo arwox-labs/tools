@@ -1288,9 +1288,9 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
         if not use_sentinel:
             ks('F7 off with env', ['off'], extra={'TODO_GATE_OFF': '1'})
         extra = {'TODO_GATE_OFF': '1' if use_env else '0', 'TODO_GATE_TODOS_JSON': '1'}
-        claim('F7 claim ignores kill switch', None, 1, 'pending', args=read_only, extra=extra,
+        claim('F7 claim honors kill switch', None, 2, 'gate_off', args=read_only, extra=extra,
               closed_stdin=True)
-        writes('F7 writes ignores kill switch', [], dropped, extra=extra)
+        writes('F7 writes honors kill switch', [], (2, '', 'TODO-GATE: ERROR reason=gate_off\n'), extra=extra)
         check('F7 append keeps kill switch', run(['--append', *binding], extra=extra),
               (2, '', 'TODO-GATE: ERROR reason=gate_off\n'))
         check('F7 ordinary bypass', run(extra=extra, closed_stdin=True), (0, '', ''))
@@ -1307,7 +1307,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     check('F7 uncertain ordinary', run()[0:2], (0, ''))
     claim('F7 claim ignores invalid sentinel', None, 1, 'pending', args=read_only)
     check('F7 env short circuit', run(extra={'TODO_GATE_OFF': '1'}), (0, '', ''))
-    claim('F7 claim ignores env switch', None, 1, 'pending', args=read_only, extra={'TODO_GATE_OFF': '1'})
+    claim('F7 claim honors env switch', None, 2, 'gate_off', args=read_only, extra={'TODO_GATE_OFF': '1'})
     result = subprocess.run(['bash', str(root / 'bin/todo-gate-test'), '--authority'], capture_output=True, text=True, timeout=5)
     check('authority refuses offline proof', result.returncode == 2 and not result.stdout
           and 'authority unavailable:' in result.stderr, True)

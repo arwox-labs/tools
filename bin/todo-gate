@@ -31,7 +31,7 @@ DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
 TERMINAL = frozenset(("completed", "cancelled", "failed"))
 ROADMAP_FORMAT = "todo-roadmap/v1"
-MANDATORY_MODES = ("--claim", "--check-writes")
+MANDATORY_MODES = ("--claim", "--check-writes", "--mandatory")
 MANDATORY = any(flag in sys.argv[1:] for flag in MANDATORY_MODES)
 APPEND = "--append" in sys.argv[1:]
 STALE_SECONDS = 45 * 60
@@ -84,19 +84,20 @@ def switch_on():
     except FileNotFoundError:
         return False
     if not stat.S_ISREG(info.st_mode):
-        raise OSError("unexpected sentinel type")
+        warn("invalid_sentinel")
+        return False
     return True
 
 
 # This precedes argument scope parsing, stdin, fd 3, and SQLite.
-if not RECONCILE and not MANDATORY:
+if not RECONCILE:
+    report = error if MANDATORY or APPEND else warn
     try:
         disabled = switch_on()
     except OSError:
-        report = error if APPEND else warn
         sys.exit(report("source_unavailable"))
     if disabled:
-        sys.exit(error("gate_off") if APPEND else 0)
+        sys.exit(error("gate_off") if MANDATORY or APPEND else 0)
 
 
 class ClaimSourceError(ValueError):

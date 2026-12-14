@@ -42,7 +42,13 @@ if (
         printf 'Precondition failed: staged changes exist or staged status is unavailable\n' >&2
         exit 1
     fi
+    branch=test/hooks-noblock-$$
+    git checkout -b "$branch" || exit 1
     git hook run pre-commit
+    hook_status=$?
+    git checkout - || exit 1
+    git branch -D "$branch" || exit 1
+    exit "$hook_status"
 ); then
     pass 'pre-commit exits 0 with no staged changes'
 else
