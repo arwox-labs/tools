@@ -977,8 +977,8 @@ gate_process() { # class listfile -> 0, либо RC_GATE_CLOSED при закр�
     fix_candidates "$class" "$tmp" || GATE_RC=$?
   fi
   rm -f "$tmp"
-  # срок хранения снимков predelete: 10 дней (владелец 02.10, CR-02 §6 п.4); неудача не блокирует прогон
-  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 10d --keep-tag keep-archive >>"$DR_LOG" 2>&1
+  # срок хранения снимков predelete: 7 дней (владелец 14.12.2026); неудача не блокирует прогон
+  bounded_command "$RESTIC" forget --quiet --tag predelete --group-by host,tags --keep-within 7d --keep-tag keep-archive >>"$DR_LOG" 2>&1
   rc=$?
   [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
   if [ "$rc" -ne 0 ]; then
