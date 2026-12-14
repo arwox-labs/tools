@@ -20,6 +20,7 @@ INPUT_LIMIT = 1024 * 1024
 SENTINEL = "/root/workspaces/tools/state/gate.off"
 DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
+TERMINAL_STATUSES = STATUSES[:3]
 MANDATORY_MODES = ("--claim", "--check-writes")
 ERROR_MODES = (*MANDATORY_MODES, "--append")
 
@@ -322,7 +323,9 @@ def claim():
                 return deny(reason, item)
         print(f'TODO-GATE: PASS revision={record["revision"]} open=0')
         return 0
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+    except sqlite3.Error:
+        return error("db_unreadable")
+    except (OSError, ValueError, TypeError, RecursionError):
         return error("source_unavailable")
 
 
@@ -396,8 +399,12 @@ def check_writes():
         _, items = database_roadmap(session)
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
-        elif not retains_open_items(items, proposal):
-            return deny("dropped_item")
+        else:
+            if (any(not nonblank(item.get("id")) for item in items)
+                    and any(item.get("status") in TERMINAL_STATUSES for item in proposal)):
+                return deny("baseline_unverified")
+            if not retains_open_items(items, proposal):
+                return deny("dropped_item")
         return 0
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         return deny("source_unavailable")

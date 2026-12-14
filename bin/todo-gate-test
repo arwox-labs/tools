@@ -399,7 +399,8 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                           ('bad UTF8', b'\xff'), ('null', b'null'), ('list', b'[]'),
                           ('duplicate key', b'{"revision":17,"revision":18}'),
                           ('NaN', b'{"extra":NaN}')]:
-        claim('F1 ' + label, record, 2, 'source_unavailable', extra={'TODO_GATE_TODOS_JSON': json.dumps(base)})
+        reason = 'db_unreadable' if label in ('closed fd', 'empty') else 'source_unavailable'
+        claim('F1 ' + label, record, 2, reason, extra={'TODO_GATE_TODOS_JSON': json.dumps(base)})
     claim('F1 missing tuple', base, 2, 'source_unavailable', args=[])
     claim('F1 missing checks', dict(base, checks=None), 2, 'source_unavailable')
     claim('F1 invalid revision', dict(base, revision=True), 2, 'source_unavailable')
@@ -521,9 +522,15 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     by_containment = dict(content='123456789012', status='pending')
     seed_roadmap('writes', 1, [dict(item, status='pending')])
     seed_roadmap('writes', 2, [by_id, by_text, by_containment, done, failed_item, cancelled])
-    proposal = [dict(by_id, content='Renamed', status='completed'), dict(content='  SHORT\t task  '),
+    proposal = [dict(by_id, content='Renamed'), dict(content='  SHORT\t task  '),
                 dict(content='Extended 123456789012 description')]
     writes('writes retains by ID, normalised equality and containment', proposal)
+    unverified = (1, '', 'TODO-GATE: DENY reason=baseline_unverified\n')
+    writes('writes rejects completing an item on a legacy baseline',
+           [dict(proposal[0], status='completed'), *proposal[1:]], unverified)
+    for status in ('completed', 'failed', 'cancelled'):
+        writes('writes rejects appending ' + status + ' on a legacy baseline',
+               [*proposal, dict(content='АТОМ-ФАНТОМ', status=status)], unverified)
     writes('writes denies a dropped open item', proposal[:-1], dropped)
     writes('writes denies containment shorter than 12', [*proposal[:-1], dict(content='12345678901')], dropped)
     writes('writes passes without a roadmap', [], (0, 'TODO-GATE: PASS reason=no_roadmap\n', ''),
