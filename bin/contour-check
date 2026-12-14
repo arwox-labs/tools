@@ -9,7 +9,7 @@ Usage: contour-check [--help | verify-dedup-files [tree] | verify-dedup-entries 
                       verify-dedup-ratchet [--write-baseline]]
   With no arguments      Run the existing contour checks.
   verify-dedup-files     Report tracked files with identical Git blobs.
-  verify-dedup-entries   Check executable siblings and copies for *-test files.
+  verify-dedup-entries   Check *-test files for missing components and identical copies.
   The files and entries modes inspect the named Git tree (default: HEAD).
   verify-dedup-ratchet   Check non-ignored working-tree files against the baseline.
   --write-baseline       Remove stale entries when there are no new findings.
@@ -95,25 +95,37 @@ def check_files(blobs):
 
 
 def test_entries(blobs):
+    paths_by_name = defaultdict(list)
+    directory_names = set()
+    for path in blobs:
+        parts = path.split(b"/")
+        paths_by_name[parts[-1]].append(path)
+        directory_names.update(parts[:-1])
+
     for path in blobs:
         if path.endswith(b"-test"):
             base = path[:-len(b"-test")]
-            permissions, base_oid = blobs.get(base, (None, None))
-            yield path, base, permissions, base_oid
+            component = base.rsplit(b"/", 1)[-1]
+            candidates = paths_by_name.get(component, ())
+            exists = bool(candidates) or component in directory_names
+            yield path, base, component, exists, candidates
 
 
 def check_entries(blobs):
-    found = False
-    for path, base, permissions, base_oid in test_entries(blobs):
-        if permissions != b"100755":
-            component = base.rsplit(b"/", 1)[-1]
+    missing = 0
+    fake = False
+    for path, base, component, exists, candidates in test_entries(blobs):
+        if not exists:
             print(f"DUP_TEST_ENTRY component={display(component)} "
                   f"canonical={display(base)} conflict={display(path)}")
-            found = True
-        if blobs[path][1] == base_oid:
-            print(f"DUP_TEST_FAKE canonical={display(base)}")
-            found = True
-    return found
+            missing += 1
+        for candidate in candidates:
+            if blobs[path][1] == blobs[candidate][1]:
+                print(f"DUP_TEST_FAKE canonical={display(candidate)}")
+                fake = True
+                break
+    print(f"DUP_TEST_ENTRY_COUNT {missing}")
+    return missing > 0 or fake
 
 
 def worktree_blobs(root):
@@ -156,7 +168,7 @@ def worktree_findings(root):
     ]
     entries.extend(
         {"kind": "test_entry", "canonical": os.fsdecode(base), "conflict": os.fsdecode(path)}
-        for path, base, permissions, _ in test_entries(blobs) if permissions != b"100755"
+        for path, base, _, exists, _ in test_entries(blobs) if not exists
     )
     return {finding_key(entry): entry for entry in sorted(entries, key=finding_key)}
 
