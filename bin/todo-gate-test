@@ -565,6 +565,23 @@ def e04(f):
         f.write(code, [dict(terminal, evidence=[dict(evidence, path=str(path_value))])], code)
     path.write_bytes(path.read_bytes() + b" ")
     f.write("changed bytes", [terminal], "digest_mismatch")
+    for path_value, code in (("", "evidence_required"), (" \t", "evidence_required"),
+                             (f.evidence_root / "absent.json", "evidence_path_absent"),
+                             (f.evidence_root, "evidence_path_invalid")):
+        f.write("plain path " + code, [dict(terminal, evidence=str(path_value))], code)
+    path_terminal = dict(terminal, evidence=str(path))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    before = time.time()
+    outcome = f.hooks([dict(rows=[path_terminal], revision=2, parent=1)])
+    after = time.time()
+    f.expect(outcome == ["allow"], f"plain path write wanted allow, got {outcome}")
+    journal = f.path / "todo-gate-claims.sqlite"
+    with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+        stored = db.execute("SELECT session, item, path, sha256, ts FROM evidence_journal").fetchall()
+    f.expect(len(stored) == 1
+             and stored[0][:4] == (f.session, first["id"], str(path), digest)
+             and before <= stored[0][4] <= after, "plain path digest journal")
+    f.claim("plain path cannot authorize delivery", "evidence_required")
 
 
 def e05(f):
@@ -1042,7 +1059,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     by_containment = dict(content='123456789012', status='pending')
     seed_roadmap('writes', 1, [dict(item, status='pending')])
     seed_roadmap('writes', 2, [by_id, by_text, by_containment, done, failed_item, cancelled])
-    proposal = [dict(by_id, content='Renamed', status='completed'), dict(content='  SHORT\t task  '),
+    proposal = [dict(by_id, content='Renamed', status='completed', evidence=gate), dict(content='  SHORT\t task  '),
                 dict(content='Extended 123456789012 description')]
     writes('writes retains by ID, normalised equality and containment', proposal)
     writes('writes denies a dropped open item', proposal[:-1], dropped)
@@ -1055,9 +1072,15 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     seed_roadmap('shortened-text', 1, [proposal[-1] | {'status': 'pending'}])
     writes('writes allows shortening to 12 characters', [by_containment], session='shortened-text')
 
-    closed_by_text = dict(content='  SHORT\t task  ', status='completed', evidence='suite')
+    closed_by_text = dict(content='  SHORT\t task  ', status='completed', evidence=gate)
     writes('writes closes existing item without ID', [proposal[0], closed_by_text, proposal[2]])
     writes('writes retains existing terminal item without ID', [*proposal, done])
+    by_id_without_proof = {key: value for key, value in proposal[0].items() if key != 'evidence'}
+    writes('writes refuses new closure with ID and no proof', [by_id_without_proof, *proposal[1:]],
+           (1, '', 'TODO-GATE: DENY reason=evidence_required\n'))
+    writes('writes refuses missing path on existing terminal item',
+           [*proposal, dict(done, evidence=str(Path(tmp) / 'absent'))],
+           (1, '', 'TODO-GATE: DENY reason=evidence_path_absent\n'))
     for status in ('completed', 'failed', 'cancelled'):
         phantom = dict(content='ФАНТОМ без id', status=status)
         invalid_transition = (1, '', f'TODO-GATE: DENY id=- status={status} '

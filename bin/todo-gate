@@ -10,8 +10,10 @@ import sqlite3
 import stat
 import sys
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from subprocess import SubprocessError, run as run_checker
+from time import time
 from urllib.parse import quote
 
 
@@ -335,6 +337,8 @@ def claim():
             reason = open_reason(item)
             if reason:
                 return deny(reason, item)
+        if any(isinstance(item.get("evidence"), str) for item in record["items"]):
+            return deny("evidence_required")
         print(f'TODO-GATE: PASS revision={record["revision"]} open=0')
         return 0
     except RoadmapRefusal as exc:
@@ -408,7 +412,7 @@ def read_accepted_head(session):
         raise RoadmapRefusal("db_unreadable") from exc
 
 
-def reserve_write(session, revision):
+def reserve_write(session, revision, artifacts):
     with closing(sqlite3.connect(str(CLAIMS_DATABASE), timeout=1)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS claims (
@@ -428,6 +432,14 @@ def reserve_write(session, revision):
             raise RoadmapRefusal("stale_parent") from exc
         # Once the accepted head advances, older reservations are obsolete.
         db.execute("DELETE FROM claims WHERE session = ? AND rev < ?", (session, revision))
+        if artifacts:
+            db.execute("""CREATE TABLE IF NOT EXISTS evidence_journal (
+                           session TEXT NOT NULL, item TEXT NOT NULL, path TEXT NOT NULL,
+                           sha256 TEXT NOT NULL, ts REAL NOT NULL
+                       )""")
+            db.executemany("INSERT INTO evidence_journal VALUES (?, ?, ?, ?, ?)",
+                           ((session, item, path, digest, time())
+                            for item, path, digest in artifacts))
 
 
 def uses_accepted_plan(*snapshots):
@@ -580,16 +592,40 @@ def closure_evidence(item, plan=None, position=None, outcome=None, replacement=N
             raise RoadmapRefusal("observation_mismatch")
 
 
-def validate_closure(item, plan, position, included):
+def write_closure_evidence(artifacts, item, *args):
+    path = item.get("evidence")
+    if not nonblank(path):
+        closure_evidence(item, *args)
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("regular file required")
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+        finally:
+            os.close(fd)
+    except FileNotFoundError as exc:
+        raise RoadmapRefusal("evidence_path_absent") from exc
+    except (OSError, ValueError) as exc:
+        raise RoadmapRefusal("evidence_path_invalid") from exc
+    item_id, _ = write_identity(item)
+    artifacts.append((item_id or item["content"], path, digest))
+
+
+def validate_closure(item, plan, position, included, verify_evidence=closure_evidence):
     status = item["status"]
     if plan.rows[position].get("criterion_id") is None:
         if status != "cancelled":
-            closure_evidence(item)
+            verify_evidence(item)
         elif not nonblank(item.get("reason")):
             raise RoadmapRefusal("reason_required")
+        elif verify_evidence is not closure_evidence and isinstance(item.get("evidence"), str):
+            verify_evidence(item)
         return
     if status != "cancelled":
-        closure_evidence(item, plan, position, status)
+        verify_evidence(item, plan, position, status)
         return
     if not nonblank(item.get("reason")):
         raise RoadmapRefusal("reason_required")
@@ -602,12 +638,12 @@ def validate_closure(item, plan, position, included):
             raise RoadmapRefusal("replacement_missing")
         if target == position:
             raise RoadmapRefusal("replacement_invalid")
-        closure_evidence(item, plan, position, "replaced", replacement)
+        verify_evidence(item, plan, position, "replaced", replacement)
     else:
-        closure_evidence(item, plan, position, "withdrawn")
+        verify_evidence(item, plan, position, "withdrawn")
 
 
-def check_accepted_write(session, revision, items, proposal):
+def check_accepted_write(session, revision, items, proposal, verify_evidence):
     plan = AcceptedPlan(session)
     previous = plan.validate_head(items, revision)
     positions = plan.positions(proposal, previous)
@@ -638,7 +674,7 @@ def check_accepted_write(session, revision, items, proposal):
         raise RoadmapRefusal("unapproved_item")
     for item, position in zip(proposal, positions):
         if item.get("status") in TERMINAL and item != old.get(position):
-            validate_closure(item, plan, position, included)
+            validate_closure(item, plan, position, included, verify_evidence)
 
 
 def claim_accepted_plan(session, revision, items):
@@ -679,9 +715,11 @@ def check_writes():
         parent = os.environ.get("TODO_GATE_PARENT")
         if parent is not None and parent != str(revision):
             raise RoadmapRefusal("stale_parent")
+        artifacts = []
+        verify_evidence = partial(write_closure_evidence, artifacts)
         if uses_accepted_plan(items, proposal):
-            check_accepted_write(session, revision, items, proposal)
-            reserve_write(session, revision)
+            check_accepted_write(session, revision, items, proposal, verify_evidence)
+            reserve_write(session, revision, artifacts)
             return 0
         if items and not retains_open_items(items, proposal):
             return deny("dropped_item")
@@ -699,14 +737,13 @@ def check_writes():
                     return deny("invalid_transition", item)
                 continue
             matched.add(index)
-            if status in TERMINAL and items[index]["status"] not in TERMINAL:
+            if status in TERMINAL and item != items[index]:
                 if status == "cancelled" and not nonblank(item.get("reason")):
                     raise RoadmapRefusal("reason_required")
-                if (status != "cancelled" and (item_id is None or "evidence" in item)
-                        and not nonblank(item.get("evidence"))):
-                    closure_evidence(item)
+                if status != "cancelled" or isinstance(item.get("evidence"), str):
+                    verify_evidence(item)
 
-        reserve_write(session, revision)
+        reserve_write(session, revision, artifacts)
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
         return 0
