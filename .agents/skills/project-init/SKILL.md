@@ -42,15 +42,19 @@ Only `project-init` writes this section in the project's `AGENTS.md`. After the 
 ```markdown
 ## Local rules (contract v<N>)
 - global: <path>@<version>
+- stack: <free text, one line, no shell metacharacters>
+- patterns: <comma-separated identifiers, e.g. psr-12, solid, repository>
 - check: <command> [slow=<seconds>]
 - never-copy: <path>
 ```
 
 Supply exactly 1 `global` record. Its absolute path must identify a readable file under `/root/workspaces/projects/docs/`, `/root/.config/opencode/`, or `/root/.agents/` and resolve within those roots. Its version must match the current contract version used by `init-flag`. Supply at least 1 `check` and 1 `never-copy` record. Each `never-copy` takes 1 literal path without spaces. Prefix a single-component name without an extension with `./`. A path to an executable command in `never-copy` is refused.
 
+Supply `stack` and `patterns` only when there is project data to record. The optional field hints appear separately from the copyable preview. Pattern identifiers start with a letter or digit and may contain ASCII letters, digits, hyphens, and underscores. Both fields are data only. Shell operators, substitutions, and recognized commands are refused with `RULES_FIELD_INVALID`.
+
 Commands belong in `check` records. Quote arguments as needed. The runner executes the command and its arguments directly from the project root. For shell syntax, explicitly invoke the shell. The optional final `slow=<seconds>` sets a positive whole-second time limit. The default is 60 seconds. Each command must exit 0 within its limit.
 
-`--dry-run` previews the block and validates it when present. It creates no project files or analysis artifacts and does not execute project commands. FULL validates the block and the global link, then runs the declared checks in record order before producing artifacts. Any verbatim line of 12 or more words shared by `AGENTS.md` and the referenced contract triggers `GLOBAL_COPY_DETECTED`. Refusals exit 2 in this precedence order: `RULES_BLOCK_MISSING`, `RULES_BLOCK_DUPLICATED`, `RULES_FIELD_UNKNOWN`, `GLOBAL_LINK_MISSING`, `GLOBAL_LINK_DUPLICATED`, `GLOBAL_LINK_OUTSIDE_ROOT`, `GLOBAL_LINK_VERSION_MISMATCH`, `GLOBAL_COPY_DETECTED`, `RULES_COMMAND_MISSING`, `RULES_COMMAND_FAILED`, `RULES_COMMAND_TIMEOUT`.
+`--dry-run` previews the block and validates it when present. It creates no project files or analysis artifacts and does not execute project commands. FULL validates the block and the global link, then runs the declared checks in record order before producing artifacts. Any verbatim line of 12 or more words shared by `AGENTS.md` and the referenced contract triggers `GLOBAL_COPY_DETECTED`. Refusals exit 2 in this precedence order: `RULES_BLOCK_MISSING`, `RULES_BLOCK_DUPLICATED`, `RULES_FIELD_UNKNOWN`, `RULES_FIELD_INVALID`, `GLOBAL_LINK_MISSING`, `GLOBAL_LINK_DUPLICATED`, `GLOBAL_LINK_OUTSIDE_ROOT`, `GLOBAL_LINK_VERSION_MISMATCH`, `GLOBAL_COPY_DETECTED`, `RULES_COMMAND_MISSING`, `RULES_COMMAND_FAILED`, `RULES_COMMAND_TIMEOUT`.
 
 ## Result and output channels
 

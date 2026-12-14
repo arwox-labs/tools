@@ -64,7 +64,7 @@ rules_case(){
   fi
 }
 rules="$tmp/rules"; mkdir -p "$rules"
-rules_case rules_dry_run_preview 0 "$(printf '%s\n' '## Local rules (contract v1)' "- global: $global_contract@1" '- check: test -s AGENTS.md' "- never-copy: $global_contract")" "$rules" --dry-run
+rules_case rules_dry_run_preview 0 "$(printf '%s\n' '## Local rules (contract v1)' "- global: $global_contract@1" '- check: test -s AGENTS.md' "- never-copy: $global_contract" 'REUSED from=-' 'Optional Local rules fields' '- stack: <one line of technology names and versions, e.g. Python 3.12>' '- patterns: <comma-separated identifiers, e.g. psr-12, solid, repository>')" "$rules" --dry-run
 rules_case rules_missing 2 RULES_BLOCK_MISSING "$rules"
 write_rules "$rules" '- check: true'
 rules_case rules_dry_run_existing 0 '- check: true' "$rules" --dry-run
@@ -78,6 +78,30 @@ if ((rc == 0)) && [[ $case_status == *'PASSPORT: PASS'* ]]; then
 else
   fail rules_true "unexpected rc/output: rc=$rc $case_status"
 fi
+write_rules "$rules" '- stack: PHP 8.3, PostgreSQL 16' '- patterns: psr-12, solid, repository' '- check: true'
+out=$("$runner" --root "$rules" --state-root "$tmp/rules-state" 2>&1); rc=$?
+if ((rc == 0)) && [[ $out == *'PASSPORT: PASS'* ]]; then
+  pass rules_accepts_data_fields
+else
+  fail rules_accepts_data_fields "unexpected rc/output: rc=$rc $out"
+fi
+write_rules "$rules" '- stack: $(id)' '- check: true'
+rules_case rules_stack_command_substitution 2 RULES_FIELD_INVALID "$rules"
+write_rules "$rules" '- patterns: touch patterns-marker' '- check: true'
+rules_case rules_patterns_command 2 RULES_FIELD_INVALID "$rules"
+write_rules "$rules" '- stack: touch stack-marker' '- check: true'
+rules_case rules_stack_command 2 RULES_FIELD_INVALID "$rules"
+write_rules "$rules" '- patterns: true' '- check: true'
+rules_case rules_patterns_builtin 2 RULES_FIELD_INVALID "$rules"
+write_rules "$rules" '- patterns: solid,,repository' '- check: true'
+rules_case rules_patterns_empty_identifier 2 RULES_FIELD_INVALID "$rules"
+for field in stack patterns; do
+  for character in '$' '`' ';' '|' '&' '>'; do
+    write_rules "$rules" "- $field: left${character}right" '- check: true'
+    rules_case "rules_${field}_rejects_$character" 2 RULES_FIELD_INVALID "$rules"
+  done
+done
+write_rules "$rules" '- check: true'
 block=$(<"$rules/AGENTS.md")
 printf '\n%s\n' "$block" >> "$rules/AGENTS.md"
 rules_case rules_duplicate 2 RULES_BLOCK_DUPLICATED "$rules"
