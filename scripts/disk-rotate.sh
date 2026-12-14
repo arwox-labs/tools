@@ -666,7 +666,7 @@ gate_open() { # -> 0 если предусловие гейта выполнен
     return 1
   fi
   if [ -z "$GATE_CHECK_RC" ]; then
-    bounded_command "$RESTIC" check --retry-lock 10m >>"$DR_LOG" 2>&1
+    bounded_command "$RESTIC" check --no-lock --retry-lock 10m >>"$DR_LOG" 2>&1
     GATE_CHECK_RC=$?
   fi
   [ "$GATE_CHECK_RC" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
