@@ -1080,8 +1080,13 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                          ('S', 'tool', json.dumps(dict(name=name, state=dict(input=dict(todos=[item]))))))
         check('D13 unproven SQLite ' + name, run(), (0, '', 'TODO-GATE: WARN reason=unproven_source\n'))
 
-    def writes(label, proposal, expected=(0, '', ''), session='writes', extra=None):
-        check(label, run(['--check-writes', '--session', session],
+    def writes(label, proposal, expected=(0, '', ''), session='writes', extra=None, *, provider=None, task=None):
+        args = ['--check-writes', '--session', session]
+        if provider is not None:
+            args.extend(['--provider', provider])
+        if task is not None:
+            args.extend(['--task', task])
+        check(label, run(args,
                          stdin=json.dumps(proposal).encode(), extra=extra), expected)
 
     dropped = (1, '', 'TODO-GATE: DENY reason=dropped_item\n')
@@ -1161,6 +1166,30 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     for status in ('pending', 'in_progress'):
         writes('writes accepts new open item without ID ' + status,
                [*proposal, dict(content='New roadmap item', status=status)])
+
+    retained = dict(content='Retained roadmap item', status='in_progress')
+    open_item = dict(content='Existing open roadmap item', status='pending')
+    new_completed = dict(content='New roadmap item', status='completed')
+    new_terminal_refusal = (1, '', 'TODO-GATE: DENY id=- status=completed '
+                            f'reason=invalid_transition item={json.dumps(new_completed["content"])}\n')
+    for provider in ('opencode', 'codex', 'claude'):
+        scope = dict(provider=provider, session=f'append-only-{provider}', task='append-only')
+        items = [retained, open_item]
+        if provider == 'opencode':
+            seed_roadmap(scope['session'], 1, items)
+        elif provider == 'codex':
+            scope['extra'] = {'TODO_GATE_TODOS_JSON': json.dumps(items)}
+        else:
+            card = Path(tmp) / 'append-only.md'
+            card.write_text('## Roadmap\n' + ''.join(f'- [ ] {item["content"]}\n' for item in items))
+            scope['extra'] = {'TODO_GATE_CARD': str(card)}
+        passed_before, failed_before = passed, failed
+        writes(f'{provider} refuses a dropped open item', [retained], dropped, **scope)
+        writes(f'{provider} allows status-only completion',
+               [retained, dict(open_item, status='completed')], **scope)
+        writes(f'{provider} refuses a new completed item',
+               [retained, open_item, new_completed], new_terminal_refusal, **scope)
+        print(f'{provider}: {passed - passed_before} passed, {failed - failed_before} failed')
 
     # C1 regression fixtures: each requested defect has an explicit witness.
     for key in ('reason', 'replacement_id'):
@@ -1378,6 +1407,6 @@ print(f'todo-gate-test: {passed} passed, {failed} failed')
 print(f'C1 fixtures=D03,D05,D06,D10,D11,D13 tests={passed}/{failed}')
 print('C4 covered=legacy-stdin,descriptor-3,child-claim(test-launcher; absent-in-CLI)')
 print(f'C4 D01={"fixed" if not failed and not unbounded else "partial"} tests={passed}/{failed} cli_unbounded={len(unbounded)}')
-print(f'A5 codes={len(append_codes)} fixtures={append_fixtures} tests={passed}/{failed}')
+print(f'A5 codes={len(append_codes)} fixtures={append_fixtures} tests={passed}/{failed} ({failed} failed)')
 sys.exit(1 if failed or unbounded else 0)
 PY

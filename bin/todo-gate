@@ -510,9 +510,12 @@ def read_regular(path):
 
 
 class AcceptedPlan:
-    def __init__(self, session):
+    def __init__(self, session, external_items=None):
         try:
-            record = decode_record(read_regular(os.environ["TODO_GATE_ACCEPTED_PLAN"]))
+            if external_items is None:
+                record = decode_record(read_regular(os.environ["TODO_GATE_ACCEPTED_PLAN"]))
+            else:
+                record = dict(session=session, baseline=external_items, additions=[], criteria={})
             if record["session"] != session or not isinstance(record["criteria"], dict):
                 raise ValueError("invalid scope or criteria")
             baseline, additions = record["baseline"], record["additions"]
@@ -702,9 +705,8 @@ def validate_closure(item, plan, position, included, verify_evidence=closure_evi
         verify_evidence(item, plan, position, "withdrawn")
 
 
-def check_accepted_write(session, revision, items, proposal, artifacts):
-    plan = AcceptedPlan(session)
-    previous = plan.validate_head(items, revision)
+def check_accepted_write(plan, items, proposal, artifacts, *, has_head, detail_new_terminal=False):
+    previous = plan.validate_head(items, has_head)
     positions = plan.positions(proposal, previous)
     included = set(positions)
     old = dict(zip(previous, items))
@@ -719,11 +721,11 @@ def check_accepted_write(session, revision, items, proposal, artifacts):
             if before is not None or position is not None:
                 raise RoadmapRefusal("reason_required")
         if status in TERMINAL and before is None:
-            raise RoadmapRefusal("invalid_transition")
+            raise RoadmapRefusal("invalid_transition", item if detail_new_terminal else None)
         if position is not None:
             plan.validate_identity(item, position)
 
-    if not revision and positions[:plan.baseline_size] != list(range(plan.baseline_size)):
+    if not has_head and positions[:plan.baseline_size] != list(range(plan.baseline_size)):
         raise RoadmapRefusal("baseline_unverified")
     if set(previous) - included:
         raise RoadmapRefusal("dropped_item")
@@ -761,28 +763,80 @@ def claim_accepted_plan(session, revision, items):
     return 0
 
 
+def card_roadmap(path):
+    items = []
+    in_roadmap = False
+    for line in read_regular(path).decode("utf-8").splitlines():
+        if re.fullmatch(r"##[ \t]+Roadmap[ \t]*", line):
+            in_roadmap = True
+        elif in_roadmap:
+            if re.match(r"#{1,2}[ \t]+", line):
+                break
+            bullet = re.fullmatch(r"[ \t]*[-+*][ \t]+(?:\[([ xX])\][ \t]+)?(\S.*)", line)
+            if bullet:
+                checked, content = bullet.groups()
+                items.append(dict(content=content.rstrip(),
+                                  status="completed" if checked in ("x", "X") else "pending"))
+    if not in_roadmap:
+        raise ClaimSourceError("missing roadmap")
+    return items
+
+
+def external_write_items(scope):
+    raw = os.environ.get("TODO_GATE_TODOS_JSON")
+    if raw is None:
+        path = os.environ.get("TODO_GATE_CARD")
+        if not path:
+            raise ClaimSourceError("missing roadmap source")
+        return card_roadmap(path)
+    if len(raw.encode("utf-8")) > INPUT_LIMIT:
+        raise ClaimSourceError("input size limit")
+    items = decode_record(raw)
+    if isinstance(items, dict):
+        if any(items.get(key) != getattr(scope, key) for key in ("provider", "session", "task")):
+            raise ClaimSourceError("roadmap scope mismatch")
+        items = items.get("items")
+    if not isinstance(items, list) or any(
+        not isinstance(item, dict) or not nonblank(item.get("content")) or item.get("status") not in STATUSES
+        for item in items
+    ):
+        raise ClaimSourceError("invalid roadmap items")
+    return items
+
+
 def check_writes():
     try:
         parser = ClaimArguments(add_help=False, allow_abbrev=False)
         parser.add_argument("--check-writes", action="store_true")
         parser.add_argument("--session", required=True)
-        session = parser.parse_args().session
+        parser.add_argument("--provider", choices=("opencode", "codex", "claude"), default="opencode")
+        parser.add_argument("--task", default="")
+        scope = parser.parse_args()
+        session = scope.session
         if not nonblank(session):
             raise ClaimSourceError("missing session")
         proposal = decode_record(bounded_input(sys.stdin.fileno()))
         if not isinstance(proposal, list) or any(not isinstance(item, dict) for item in proposal):
             raise ClaimSourceError("invalid proposal")
+        if scope.provider != "opencode":
+            items = external_write_items(scope)
     except (OSError, ValueError, TypeError, RecursionError):
         return error("source_unavailable")
 
     try:
+        if scope.provider != "opencode":
+            plan = AcceptedPlan(session, external_items=items)
+            check_accepted_write(plan, items, proposal, [], has_head=True, detail_new_terminal=True)
+            return 0
+
         revision, items = read_accepted_head(session)
         parent = os.environ.get("TODO_GATE_PARENT")
         if parent is not None and parent != str(revision):
             raise RoadmapRefusal("stale_parent")
         artifacts = []
         if uses_accepted_plan(items, proposal):
-            check_accepted_write(session, revision, items, proposal, artifacts)
+            plan = AcceptedPlan(session)
+            check_accepted_write(plan, items, proposal, artifacts, has_head=bool(revision))
             reserve_write(session, revision, artifacts)
             return 0
         if items and not retains_open_items(items, proposal):
