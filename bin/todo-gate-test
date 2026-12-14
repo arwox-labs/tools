@@ -64,8 +64,8 @@ PY
   printf 'todo-gate-test: authority unavailable: no isolated OpenCode profile\n' >&2
   exit 2
 fi
-if [[ $# -ne 0 && ! ( $# -eq 1 && $1 == --closure ) ]]; then
-  echo 'usage: todo-gate-test [--authority | --closure]' >&2
+if [[ $# -ne 0 && ! ( $# -eq 1 && ( $1 == --closure || $1 == --autoclose ) ) ]]; then
+  echo 'usage: todo-gate-test [--authority | --closure | --autoclose]' >&2
   exit 2
 fi
 exec python3 - "$candidate_root" "$@" <<'PY'
@@ -749,6 +749,135 @@ def run_closure(directory, run, seed_roadmap, env):
     return int(count != 13 or len(cases) != 13)
 
 
+def run_autoclose(directory, run, seed_roadmap, database):
+    session = "autoclose-test"
+    claims = directory / "claims.sqlite"
+    plan_path = directory / "accepted-plan.json"
+    writer = directory / "todowrite-fixture"
+    source = directory / "check.py"
+    source.write_text("import sys\nprint(sys.argv[1], end='')\nraise SystemExit(int(sys.argv[2]))\n")
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    revision = hashlib.sha256(json.dumps({source.name: source_sha}, separators=(",", ":")).encode()).hexdigest()
+    rows = [dict(id="T1", criterion_id="C1", content="Verify the composite result", status="in_progress"),
+            dict(id="T2", criterion_id="C2", content="Keep the next item", status="pending")]
+    proposal = [dict(rows[0], status="completed"), rows[1]]
+    request = dict(event_id="valid", session=session, item="T1", criterion="C1",
+                   revision=10, code_revision=revision)
+    env = dict(TODO_GATE_ACCEPTED_PLAN=str(plan_path), TODO_GATE_TODOWRITE=str(writer))
+    guard = [sys.executable, "-c", launcher, gate, str(directory), "", str(claims)]
+    # Isolated host double for the native todowrite boundary. The checker reads
+    # back the accepted session_part independently and never publishes to it.
+    writer.write_text(f"#!{sys.executable}\n" + """
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+
+payload = json.load(sys.stdin)
+session = payload["session"]
+todos = payload["todos"]
+with sqlite3.connect(os.environ["TODO_GATE_DB"]) as db:
+    db.execute("BEGIN IMMEDIATE")
+    revision, data = db.execute(
+        "SELECT time_updated, data FROM session_part WHERE session_id = ? ORDER BY time_updated DESC LIMIT 1",
+        (session,)).fetchone()
+    if revision != payload["expected_revision"] or json.loads(data)["state"]["input"]["todos"] != payload["expected_items"]:
+        sys.exit(4)
+    verdict = subprocess.run(GUARD + ["--check-writes", "--session", session],
+                             input=json.dumps(todos), capture_output=True, text=True)
+    if verdict.returncode:
+        sys.stderr.write(verdict.stderr)
+        sys.exit(verdict.returncode)
+    part = dict(name="todowrite", state=dict(input=dict(todos=todos), status="completed"))
+    db.execute("INSERT INTO session_part VALUES (?, ?, ?, ?, ?)",
+               (session, "tool", revision + 1, 1, json.dumps(part)))
+# Simulate a lost acknowledgement after the host committed the tool result.
+sys.exit(9)
+""".replace("GUARD", repr(guard)))
+    writer.chmod(0o700)
+
+    def accept(second_output="second PASS", second_rc=0):
+        checks = [dict(command=[sys.executable, str(source), output, str(rc)], expected=expected)
+                  for output, rc, expected in (("first PASS", 0, "first PASS"),
+                                               (second_output, second_rc, "second PASS"))]
+        plan = dict(session=session, baseline=rows, additions=[], criteria={"C1": {
+            "autoclose": dict(directory=str(directory), code_files=[source.name], checks=checks)
+        }})
+        plan_path.write_text(json.dumps(plan))
+
+    def accepted():
+        with closing(sqlite3.connect(database)) as db:
+            return [(rev, json.loads(data)["state"]["input"]["todos"])
+                    for rev, data in db.execute("SELECT time_updated, data FROM session_part "
+                                                "WHERE session_id = ? ORDER BY time_updated", (session,))]
+
+    def submit(payload, mode="--autoclose"):
+        return run([mode, "--session", session], stdin=json.dumps(payload).encode(),
+                   extra=env, claims=claims, timeout=10)
+
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE session_part(session_id, type, time_updated, ordinal, data)")
+    seed_roadmap(session, 10, rows)
+    original = accepted()
+    invalid_closed = 0
+    for index, (output, rc, alterations, reason) in enumerate((
+        ("second PASS", 7, {}, "check_failed"),
+        ("", 0, {}, "check_failed"),
+        ("other", 0, {}, "check_failed"),
+        ("second PASS", 0, {"item": "foreign"}, "evidence_unbound"),
+        ("second PASS", 0, {"session": "foreign"}, "evidence_unbound"),
+        ("second PASS", 0, {"revision": 9}, "stale_evidence"),
+        ("second PASS", 0, {"code_revision": "0" * 64}, "stale_evidence"),
+    )):
+        accept(output, rc)
+        invalid_closed += len(accepted()) - len(original)
+        code, stdout, stderr = submit(dict(request, event_id=f"invalid-{index}", **alterations))
+        if (code, stdout, stderr) != (1, "", f"TODO-GATE: DENY reason={reason}\n"):
+            print(f"autoclose invalid case: expected {reason}, got {(code, stdout, stderr)!r}", file=sys.stderr)
+            invalid_closed += 1
+    invalid_closed += int(accepted() != original)
+
+    accept()
+    manual = [proposal, [dict(rows[0], content="Rewritten"), rows[1]], rows[1:]]
+    manual_writes = 0
+    for attempted, reason in zip(manual, ("manual_write", "manual_write", "dropped_item")):
+        code, stdout, stderr = submit(attempted, "--check-writes")
+        if (code, stdout, stderr) != (1, "", f"TODO-GATE: DENY reason={reason}\n"):
+            print(f"autoclose manual case: expected {reason}, got {(code, stdout, stderr)!r}", file=sys.stderr)
+            manual_writes += 1
+    manual_writes += int(accepted() != original)
+    result = submit(request)
+    if result != (0, "", ""):
+        print(f"autoclose publication: {result!r}", file=sys.stderr)
+    after = accepted()
+    changed = sum(before != current for before, current in zip(rows, after[-1][1]))
+    unexpected = int(result != (0, "", "")) + int(after != [*original, (11, proposal)])
+    replay = submit(request)
+    duplicate = int(replay != (0, "", "")) + abs(len(accepted()) - len(after))
+    with closing(sqlite3.connect(claims)) as db:
+        event = db.execute("SELECT event, session, item, parent, published FROM autoclose_events "
+                           "WHERE published IS NOT NULL").fetchall()
+        unexpected += int(len(event) != 1 or event[0][1:] != (session, "T1", 10, 11))
+        receipts = db.execute("SELECT session, item, sha256, reason FROM evidence_journal "
+                              "WHERE path LIKE 'autoclose:%/%' ORDER BY rowid").fetchall()
+        receipts = receipts[-2:]
+        unexpected += int(len(receipts) != 2)
+        for index, (bound_session, item, digest, raw) in enumerate(receipts):
+            receipt = json.loads(raw)
+            expected = ("first PASS", "second PASS")[index]
+            unexpected += int(
+                (bound_session, item, digest) != (session, "T1", hashlib.sha256(expected.encode()).hexdigest())
+                or any(receipt[key] != value for key, value in request.items())
+                or receipt["output"] != expected or receipt["rc"] != 0
+                or receipt["command"] != [sys.executable, str(source), expected, "0"])
+        manual_writes += abs(db.execute("SELECT count(*) FROM evidence_journal "
+                                        "WHERE reason = 'manual_write'").fetchone()[0] - len(manual))
+    print(f"autoclose changed={changed} unexpected={unexpected} duplicate={duplicate} "
+          f"invalid_closed={invalid_closed} manual_writes={manual_writes}")
+    return int((changed, unexpected, duplicate, invalid_closed, manual_writes) != (1, 0, 0, 0, 0))
+
+
 with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     sentinel = Path(tmp) / 'gate.off'
     db_path = Path(tmp) / 'legacy.db'
@@ -791,6 +920,8 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
 
     if closure_mode:
         sys.exit(run_closure(Path(tmp), run, seed_roadmap, env))
+    if sys.argv[2:] == ["--autoclose"]:
+        sys.exit(run_autoclose(Path(tmp), run, seed_roadmap, db_path))
 
     roadmap = Path(tmp) / 'auto-todos.json'
     fresh = Path(tmp) / 'check result.txt'

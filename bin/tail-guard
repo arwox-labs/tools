@@ -75,6 +75,10 @@ fi
 if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
   usage
   printf 'Exit code 4: completion deferred because a verdict source is unavailable.\n'
+  printf '%s\n' \
+    'AGREE-BLOCK (exit 1): agreement markers are matched case-insensitively and require evidence.' \
+    'Evidence: a Проверка: line, an eligible RUNNER line with rc=<number>, a file:line citation,' \
+    'or a fenced command with output (a $ prompt or a shell-language fence for an unprompted command).'
   exit 0
 fi
 allow_raw=0
@@ -132,10 +136,48 @@ else:
   fi
   return "$previous_status"
 }
+check_agreement() {
+  python3 -c '
+import re
+import sys
+
+text = sys.stdin.read()
+marker = re.search(
+    r"\b(?:(?:понял так|понял вас|понял тебя|вас понял|принято|принял|вы правы|"
+    r"ты прав|согласен|согласна|соглашусь|услышал|да, именно так|конечно, вы правы)\b"
+    r"|понял\.|верно говор)",
+    text,
+    re.IGNORECASE,
+)
+if not marker:
+    sys.exit(0)
+
+if re.search(r"^Проверка:|^RUNNER .* rc=\d+\b", text, re.MULTILINE):
+    sys.exit(0)
+if re.search(r"[A-Za-z0-9_./-]+\.(?:php|sh|md|js|py|json|neon|tsv):[0-9]+", text):
+    sys.exit(0)
+
+fences = re.finditer(r"^ {0,3}(`{3,}|~{3,})([^\n]*)\n(.*?)^ {0,3}\1[ \t]*$",
+                     text, re.MULTILINE | re.DOTALL)
+for fence in fences:
+    lines = [line.strip() for line in fence[3].splitlines() if line.strip()]
+    if len(lines) < 2:
+        continue
+    language = fence[2].strip().lower()
+    prompted = lines[0].startswith("$ ")
+    if prompted or (language in {"bash", "sh", "shell", "zsh"} and not lines[0].startswith("#")):
+        if any(not line.startswith("$ ") for line in lines[1:]):
+            sys.exit(0)
+
+print(f"AGREE-BLOCK: согласие без доказательства ({marker[0]})", file=sys.stderr)
+sys.exit(1)
+' <<< "$text"
+}
+
 # Detect repeated answer text before metadata and tail checks.
 answer_guard="$(dirname "${BASH_SOURCE[0]}")/answer-guard"
 printf '%s' "$text" | "$answer_guard" || exit "$?"
-trap 'check_terminal_block; exit "$?"' EXIT
+trap 'check_terminal_block && check_agreement; exit "$?"' EXIT
 
 # Reject runner and execution metadata in ordinary owner-facing answers.
 if (( ! allow_raw )); then

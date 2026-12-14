@@ -76,9 +76,11 @@ exit "${TAILS_RC-0}"
     env.update(TODO_PROVIDER='P', TODO_TASK_ID='A', CALL_LOG=str(calls),
                CANDIDATE_TODO_GATE=str(candidate))
 
-    def run(record=base, extra=None, processes='0', text=None):
+    def run(record=base, extra=None, processes='0', text=None, allow_raw=False):
         calls.write_text('')
         args = [str(guard), '-'] if text is not None else [str(guard), '--complete', '--session', 'S', '--passport', str(passport)]
+        if text is not None and allow_raw:
+            args.insert(1, '--allow-raw')
         if text is None and processes is not None:
             args += ['--processes', processes]
         with tempfile.TemporaryFile() as source:
@@ -135,6 +137,31 @@ exit "${TAILS_RC-0}"
         result, count = run(record=None, text=text, extra={'TODO_GATE_OFF': '1'})
         check(label + ' code', result.returncode, code)
         check(label + ' message', message in result.stdout + result.stderr, True)
+        check(label + ' no roadmap read', count, 0)
+
+    agreement = 'Понял так, и это ваш приказ. Обновляем только изменённое.\n'
+    agreement_error = 'AGREE-BLOCK: согласие без доказательства (Понял так)\n'
+    for label, suffix, code, stderr, allow_raw in [
+        ('no evidence', '', 1, agreement_error, False),
+        ('case insensitive even with raw and permissive modes', '', 1, agreement_error, True),
+        ('verification line', 'Проверка: docs/specs/20261214-booking-delta/spec.md\n', 0, '', False),
+        ('runner line with raw mode', 'RUNNER role=builder rc=12\n', 0, '', True),
+        ('file and line', 'См. docs/spec.md:12.\n', 0, '', False),
+        ('shell transcript', '```text\n$ printf ok\nok\n```\n', 0, '', False),
+        ('unprompted shell transcript', '```bash\nprintf ok\nok\n```\n', 0, '', False),
+        ('prose fence', '```\nтекст\nещё текст\n```\n', 1, agreement_error, False),
+        ('fenced command without output', '```sh\n$ printf ok\n```\n', 1, agreement_error, False),
+        ('terminal block has precedence', '**Дальше**\nтекст\n', 1,
+         'TAIL-BLOCK: Дальше requires a numbered line\n', False),
+        ('green marker has precedence', '✅\n', 1, 'GREEN-MARKER: маркер без доказательства\n', False),
+        ('tail phrase has precedence', 'Дело не завершено\n', 1, 'TAIL-PHRASE: не завершено\n', False),
+    ]:
+        cases += 1
+        extra = {'TAIL_PERMISSIVE': '1'} if allow_raw else None
+        result, count = run(record=None, text=agreement + suffix, allow_raw=allow_raw, extra=extra)
+        check(label + ' code', result.returncode, code)
+        check(label + ' stdout', result.stdout, '')
+        check(label + ' stderr', result.stderr, stderr)
         check(label + ' no roadmap read', count, 0)
 
     # F6: each open state, including delivery and an unresolved replacement.
@@ -208,5 +235,6 @@ exit "${TAILS_RC-0}"
 
 print(f'tail-guard-test: {passed} passed, {failed} failed')
 print(f'tail-guard-test: {cases} cases')
+print(f'FAILED: {failed}')
 sys.exit(1 if failed else 0)
 PY
