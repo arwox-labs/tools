@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
+import { mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -12,12 +14,13 @@ const fixtureURL = "data:text/javascript," + encodeURIComponent(`
   export const fixture = {}
   export const statSync = (...args) => fixture.stat(...args)
   export const DatabaseSync = function (...args) { return fixture.open(...args) }
+  export const execFile = (...args) => fixture.execFile(...args)
   export default { statSync }
 `)
 
 const loader = registerHooks({
   resolve(specifier, context, next) {
-    if ((context.parentURL === pluginURL.href && ["node:fs", "node:sqlite"].includes(specifier)) ||
+    if ((context.parentURL === pluginURL.href && ["node:child_process", "node:fs", "node:sqlite"].includes(specifier)) ||
         (context.parentURL === gateURL.href && specifier === "node:fs")) {
       return { url: fixtureURL, shortCircuit: true }
     }
@@ -29,6 +32,7 @@ const { fixture } = await import(fixtureURL)
 const { default: plugin, decide, createHooks } = await import(pluginURL.href)
 const { default: gate } = await import(gateURL.href)
 const temp = mkdtempSync(join(tmpdir(), "todo-required-test-"))
+process.on("exit", () => rmSync(temp, { recursive: true, force: true }))
 const database = join(temp, "opencode.db")
 const db = new DatabaseSync(database)
 db.exec(`
@@ -50,10 +54,22 @@ fixture.open = (...args) => {
   return { prepare: (sql) => db.prepare(sql), close() {} }
 }
 
-const originalSwitch = process.env.TODO_REQUIRED_OFF
+const gateCLI = join(temp, "todo-gate")
+const gateSource = readFileSync(new URL("./todo-gate", import.meta.url), "utf8")
+const claimsPath = 'Path(SENTINEL).with_name("todo-gate-claims.sqlite")'
+assert.equal(gateSource.split(claimsPath).length, 2)
+// These hook cases validate individual writes, including retries without a published revision.
+writeFileSync(gateCLI, gateSource.replace(claimsPath, 'Path(":memory:")'))
+const gateEnv = { PATH: process.env.PATH, TODO_GATE_DB: database, TODO_GATE_EVIDENCE_ROOT: temp }
+fixture.execFile = (file, args, { timeout, killSignal }, callback) => {
+  assert.equal(file, "/root/workspaces/tools/bin/todo-gate")
+  assert.deepEqual(args.slice(0, 2), ["--check-writes", "--session"])
+  assert.equal(args.length, 3)
+  return execFile("python3", [gateCLI, ...args], { timeout, killSignal, env: gateEnv }, callback)
+}
+
 delete process.env.TODO_REQUIRED_OFF
-process.env.TODO_GATE_DB = database
-delete process.env.TODO_GATE_TODOS_JSON
+delete process.env.TODO_GATE_OFF
 
 const callbacks = new Map()
 await plugin.setup({ tool: { hook: (name, callback) => callbacks.set(name, callback) } })
@@ -81,9 +97,9 @@ const droppedItem = {
   code: "dropped_item",
   message: /\nTODO-GATE: DENY reason=dropped_item\b/,
 }
-const sourceUnavailable = {
-  code: "source_unavailable",
-  message: /^TODO-REQUIRED\[DENY\]: source_unavailable: TODO-GATE: DENY reason=source_unavailable$/,
+const unreadableDatabase = {
+  code: "db_unreadable",
+  message: /^TODO-REQUIRED\[DENY\]: db_unreadable: TODO-GATE: DENY reason=db_unreadable$/,
 }
 
 function seed(sessionID, time, status, todos, name = "todowrite", type = "tool") {
@@ -288,7 +304,11 @@ await check("todowrite allows dropping a failed item", async () => {
   const sessionID = "drop-failed"
   const open = { id: "failed-task", content: "Attempt", status: "in_progress" }
   seed(sessionID, 1, "completed", [open])
-  const failed = [{ ...open, status: "failed" }]
+  const path = join(temp, "failed-task.txt")
+  const evidence = "Attempt failed"
+  writeFileSync(path, evidence)
+  const sha256 = createHash("sha256").update(evidence).digest("hex")
+  const failed = [{ ...open, status: "failed", evidence: [{ path, sha256 }] }]
   await before("todowrite", sessionID, failed, "mark-failed")
   seed(sessionID, 2, "completed", failed)
   after(sessionID, { status: "completed", todos: failed }, "mark-failed")
@@ -470,7 +490,7 @@ await check("a plugin SQLite error allows work until a write is confirmed", asyn
   db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
   try {
     await before("shell", "db-error")
-    await assert.rejects(before("todowrite", "db-error", []), sourceUnavailable)
+    await assert.rejects(before("todowrite", "db-error", []), unreadableDatabase)
   } finally {
     db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part")
   }
@@ -482,17 +502,15 @@ await check("a plugin SQLite error allows work until a write is confirmed", asyn
 })
 
 await check("todowrite is denied when the roadmap database is missing", async () => {
-  process.env.TODO_GATE_DB = join(temp, "missing.db")
+  gateEnv.TODO_GATE_DB = join(temp, "missing.db")
   try {
-    await assert.rejects(before("todowrite", "unseen", []), sourceUnavailable)
+    await assert.rejects(before("todowrite", "unseen", []), unreadableDatabase)
   } finally {
-    process.env.TODO_GATE_DB = database
+    gateEnv.TODO_GATE_DB = database
   }
 })
 
 db.close()
 loader.deregister()
-rmSync(temp, { recursive: true, force: true })
-if (originalSwitch !== undefined) process.env.TODO_REQUIRED_OFF = originalSwitch
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
 process.exitCode = failed === 0 && passed === 36 ? 0 : 1
