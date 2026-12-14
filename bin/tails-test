@@ -39,12 +39,15 @@ test_close_and_check_ok() {
 }
 test_legacy_and_missing_session() (
     unset OPENCODE_SESSION_ID
+    local output rc=0
     printf '%s\n' '[{"id":"legacy","text":"old record","status":"open"}]' > "$tmp/registry.json"
-    output="$(run check)" &&
-        [[ "$output" == 'TAILS: open=0 total=1' ]] &&
-        run add 'unassigned record' --id unassigned >/dev/null &&
-        output="$(run check)" &&
-        [[ "$output" == 'TAILS: open=0 total=2' ]] &&
+    # bdd34bf makes a check without a session report all open records and exit 1.
+    output="$(run check)" || rc=$?
+    [[ $rc -eq 1 && "$output" == $'TAILS: open=1 total=1\nOPEN legacy old record' ]] || return 1
+    run add 'unassigned record' --id unassigned >/dev/null || return 1
+    rc=0
+    output="$(run check)" || rc=$?
+    [[ $rc -eq 1 && "$output" == $'TAILS: open=2 total=2\nOPEN legacy old record\nOPEN unassigned unassigned record' ]] &&
         python3 -c '
 import json
 import sys

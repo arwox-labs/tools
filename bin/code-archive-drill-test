@@ -6,9 +6,10 @@ passed=0
 failed=0
 
 # Create temp directory
-T="/root/workspaces/sandbox/test-code-archive-drill-$$"
+T=$(mktemp -d /tmp/test-code-archive-drill.XXXXXX) || exit 1
 trap 'rm -rf "$T"' EXIT INT TERM
 mkdir -p "$T"/{github,repos,gitlab,state,work} || exit 1
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # Get script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +18,7 @@ DRILL_SCRIPT="$SCRIPT_DIR/code-archive-drill"
 # Env file
 ENV_FILE="$T/.env"
 cat > "$ENV_FILE" <<EOF
+export CA_ENV_FILE=/dev/null
 export CA_GITHUB_BASE="$T/github"
 export CA_GITHUB_SRC="$T/%s"
 export CA_GITHUB_BASES=github
@@ -27,21 +29,23 @@ export CA_LOG="$T/drill.log"
 export CA_DRILL_DIR="$T/drill"
 EOF
 
-# Create initial repo with commits
+# Build a fixture commit directly so hooks and signing cannot leave HEAD unborn.
 (
   cd "$T/work" || exit 1
-  git init >/dev/null 2>&1
-  git config user.email "test@test.com"
-  git config user.name "Test User"
-  echo "test content" > file.txt
-  git add file.txt
-  git commit -m "initial commit" >/dev/null 2>&1
-  git clone --bare . "$T/github/demo.git" >/dev/null 2>&1
-) 2>/dev/null
+  git init -q --initial-branch=main &&
+    git config user.email "test@test.com" &&
+    git config user.name "Test User" &&
+    echo "test content" > file.txt &&
+    git add file.txt &&
+    tree=$(git write-tree) &&
+    commit=$(git commit-tree "$tree" -m "initial commit") &&
+    git update-ref HEAD "$commit" &&
+    git clone -q --bare . "$T/github/demo.git"
+) || exit 1
 
 # Clone github to gitlab and repos
-git clone --bare "$T/github/demo.git" "$T/gitlab/demo.git" 2>/dev/null || cp -r "$T/github/demo.git" "$T/gitlab/demo.git"
-git clone --bare "$T/github/demo.git" "$T/repos/demo.git" 2>/dev/null || cp -r "$T/github/demo.git" "$T/repos/demo.git"
+git clone -q --bare "$T/github/demo.git" "$T/gitlab/demo.git" || exit 1
+git clone -q --bare "$T/github/demo.git" "$T/repos/demo.git" || exit 1
 
 # Create marker
 echo "2026-10-02T10:00:00Z" > "$T/state/demo.pushed_at"
