@@ -613,6 +613,13 @@ PY
             "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
         return 1
     fi
+    if LC_ALL=C.UTF-8 grep -Eiqw -- 'готово|выполнено|закрыто|принято|PASSPORT:[[:blank:]]*PASS|DONE' "$artifact" &&
+        grep -Eq -- '^[[:blank:]]*-[[:blank:]]+\[ \]' "$atom"; then
+        printf 'codex-role: completion claim with unchecked items in %s\n' "$atom" >&2
+        printf -v runner_line 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s verdict=completion-claim-with-open-items tree=%s transcript=%s\n' \
+            "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"
+        return 1
+    fi
     if ! grep -qiE '^[[:space:]]*((PASSPORT|VERDICT|RESULT|OUTCOME)[[:space:]]*:[[:space:]]*)?PASS[[:space:]]*$' "$artifact"; then
         printf -v runner_line 'RUNNER role=%s model=%s sandbox=%s rc=1 bytes=%s atom_sha=%s runner_sha=%s out=%s verdict=missing-pass tree=%s transcript=%s\n' \
             "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$transcript"

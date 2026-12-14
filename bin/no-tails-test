@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "$0")/.."
+node --input-type=module <<'JS'
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { setup } from "./opencode-plugins/no-tails/index.js"
+
+const scratch = mkdtempSync(join(process.cwd(), ".agent-work", "no-tails-test."))
+const stubDir = join(scratch, "bin")
+const project = join(scratch, "project")
+const artifactDir = join(scratch, "artifacts")
+const card = join(scratch, "atom.md")
+const answer = "Задание выполнено.\nPASSPORT: PASS"
+const sessionID = "ses_completion_test"
+const messages = [{ info: { role: "assistant", id: "final" }, parts: [{ type: "text", text: answer }] }]
+let failed = 0
+
+try {
+  mkdirSync(stubDir)
+  mkdirSync(project)
+  writeFileSync(join(stubDir, "codex"), '#!/bin/sh\nprintf "%s\\n" "$NO_TAILS_TEST_ANSWER"\n', { mode: 0o700 })
+  writeFileSync(join(stubDir, "bd"), "#!/bin/sh\necho '[]'\n", { mode: 0o700 })
+  writeFileSync(join(stubDir, "find"), '#!/bin/sh\n[ "$1" = /root/.codex/sessions ] && exit 0\nexec /usr/bin/find "$@"\n', { mode: 0o700 })
+
+  for (const [label, box, blocked] of [["open item", " ", true], ["closed item", "x", false]]) {
+    try {
+      const description = `## Roadmap\n- [${box}] Verify work\n- [x] Record evidence\n`
+      writeFileSync(card, description)
+      const env = {
+        ...process.env,
+        PATH: `${stubDir}:${process.env.PATH}`,
+        CODEX_ROLE_EXEC_BIN: join(stubDir, "codex"),
+        CODEX_ROLE_TIMEOUT: "10",
+        CODEX_LAUNCH_RIGHT_OFF: "1",
+        GATES_MODE: "warn",
+        NO_TAILS_TEST_ANSWER: answer,
+      }
+      delete env.CODEX_LOCK_SCOPE
+      delete env.CODEX_SANDBOX
+      const result = spawnSync("./bin/codex-role", ["plan", card, "--project", project, "--out", artifactDir], { env, encoding: "utf8" })
+      assert.equal(result.status, blocked ? 1 : 0, result.stdout + result.stderr)
+      if (blocked) {
+        assert.match(result.stdout, /^RUNNER .* rc=1 .* verdict=completion-claim-with-open-items /m)
+        assert.match(result.stderr, /completion claim with unchecked items/)
+      } else {
+        assert.match(result.stdout, /^RUNNER .* rc=0 /m)
+      }
+
+      process.env.GATES_MODE = "strict"
+      const storage = new Map()
+      const prompts = []
+      let contextHook
+      let settle
+      const finished = new Promise((resolve) => { settle = resolve })
+      const stop = await setup({
+        location: { directory: join(scratch, "absent") },
+        options: { bdList: async () => [{ id: "atom", metadata: { session: sessionID }, description }] },
+        event: { async *subscribe() {
+          yield { type: "session.execution.succeeded", data: { sessionID } }
+          yield { type: "session.execution.succeeded", data: { sessionID } }
+          settle()
+        } },
+        session: {
+          hook: async (name, callback) => { assert.equal(name, "context"); contextHook = callback },
+          context: async () => messages,
+          prompt: async (prompt) => { prompts.push(prompt) },
+        },
+        storage: {
+          get: async (key) => storage.get(key),
+          set: async (key, value) => storage.set(key, value),
+        },
+      })
+      try {
+        const event = { system: [], sessionID, messages }
+        const correction = await contextHook(event)
+        await finished
+        assert.equal(storage.get("tail-error/" + sessionID), undefined)
+        assert.equal(prompts.length, blocked ? 1 : 0)
+        if (blocked) {
+          assert.match(correction, /^CORRECTION: Completion claim rejected/)
+          assert.equal(event.system.at(-1).text, correction)
+          assert.deepEqual(prompts[0], { sessionID, text: correction })
+        } else {
+          assert.equal(correction, undefined)
+          assert.equal(event.system.length, 1)
+        }
+      } finally {
+        stop()
+      }
+
+      console.log(`PASS ${label}`)
+    } catch (error) {
+      failed++
+      console.error(`FAIL ${label}: ${error.message}`)
+    }
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true })
+}
+
+console.log(`no-tails-test: ${2 - failed} passed, ${failed} failed`)
+process.exitCode = failed ? 1 : 0
+JS
