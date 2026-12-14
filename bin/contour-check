@@ -1,6 +1,109 @@
 #!/usr/bin/env bash
 # Сводная проверка контура на 06.12.2026
 set -u
+
+case "${1-}" in
+    --help)
+        cat <<'HELP'
+Usage: contour-check [--help | verify-dedup-files [tree] | verify-dedup-entries [tree]]
+  With no arguments      Run the existing contour checks.
+  verify-dedup-files     Report tracked files with identical Git blobs.
+  verify-dedup-entries   Check executable siblings and copies for *-test files.
+  Both modes inspect the named Git tree in the current repository (default: HEAD).
+  Exit codes: 0 clean, 1 violations, 2 check error.
+HELP
+        exit 0
+        ;;
+    verify-dedup-files|verify-dedup-entries)
+        if (( $# > 2 )); then
+            printf 'DUP_CHECK_ERROR expected at most one Git tree\n' >&2
+            exit 2
+        fi
+        if ! command -v python3 >/dev/null; then
+            printf 'DUP_CHECK_ERROR python3 is unavailable\n' >&2
+            exit 2
+        fi
+        python3 -B - "$1" "${2-HEAD}" <<'PY'
+import os
+import subprocess
+import sys
+
+
+def git(*args, data=None):
+    return subprocess.run(
+        ["git", "--no-replace-objects", *args],
+        input=data, capture_output=True, check=True,
+    ).stdout
+
+
+def read_blobs(tree):
+    listing = git("ls-tree", "-rz", "--full-tree", "--", tree)
+    blobs = {}
+    for row in listing.split(b"\0")[:-1]:
+        metadata, path = row.split(b"\t", 1)
+        permissions, kind, oid = metadata.split()
+        if kind == b"blob":
+            blobs[path] = (permissions, oid)
+
+    oids = dict.fromkeys(oid for _, oid in blobs.values())
+    objects = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
+                  data=b"".join(oid + b"\n" for oid in oids))
+    if objects.splitlines() != [oid + b" blob" for oid in oids]:
+        raise ValueError("Git tree contains an unavailable or invalid blob")
+    return blobs
+
+
+def display(path):
+    value = os.fsdecode(path)
+    if not value.isprintable() or any(char.isspace() for char in value):
+        return ascii(value)
+    return value
+
+
+def check_files(blobs):
+    canonical = {}
+    found = False
+    for path, (_, oid) in blobs.items():
+        first = canonical.setdefault(oid, path)
+        if first != path:
+            print(f"DUP_FILE_COPY canonical={display(first)} conflict={display(path)}")
+            found = True
+    return found
+
+
+def check_entries(blobs):
+    found = False
+    for path, (_, oid) in blobs.items():
+        if not path.endswith(b"-test"):
+            continue
+        base = path[:-len(b"-test")]
+        permissions, base_oid = blobs.get(base, (None, None))
+        if permissions != b"100755":
+            component = base.rsplit(b"/", 1)[-1]
+            print(f"DUP_TEST_ENTRY component={display(component)} "
+                  f"canonical={display(base)} conflict={display(path)}")
+            found = True
+        if oid == base_oid:
+            print(f"DUP_TEST_FAKE canonical={display(base)}")
+            found = True
+    return found
+
+
+try:
+    blobs = read_blobs(sys.argv[2])
+    check = check_files if sys.argv[1] == "verify-dedup-files" else check_entries
+    sys.exit(int(check(blobs)))
+except subprocess.CalledProcessError as error:
+    print(f"DUP_CHECK_ERROR {os.fsdecode(error.stderr).strip()}", file=sys.stderr)
+    sys.exit(2)
+except (OSError, ValueError) as error:
+    print(f"DUP_CHECK_ERROR {error}", file=sys.stderr)
+    sys.exit(2)
+PY
+        exit $?
+        ;;
+esac
+
 fail=0
 chk() { local name=$1 got=$2 want=$3; if [[ "$got" == "$want" ]]; then printf 'OK %-28s %s\n' "$name" "$got"; else printf 'FAIL %-26s got=%s want=%s\n' "$name" "$got" "$want"; fail=1; fi; }
 

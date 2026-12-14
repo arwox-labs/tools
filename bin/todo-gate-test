@@ -534,6 +534,21 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     seed_roadmap('shortened-text', 1, [proposal[-1] | {'status': 'pending'}])
     writes('writes allows shortening to 12 characters', [by_containment], session='shortened-text')
 
+    closed_by_text = dict(content='  SHORT\t task  ', status='completed', evidence='suite')
+    writes('writes closes existing item without ID', [proposal[0], closed_by_text, proposal[2]])
+    writes('writes retains existing terminal item without ID', [*proposal, done])
+    for status in ('completed', 'failed', 'cancelled'):
+        phantom = dict(content='ФАНТОМ без id', status=status)
+        invalid_transition = (1, '', f'TODO-GATE: DENY id=- status={status} '
+                              f'reason=invalid_transition item={json.dumps(phantom["content"])}\n')
+        writes('writes denies new terminal item without ID ' + status, [*proposal, phantom],
+               invalid_transition)
+        writes('writes denies new terminal item without a roadmap ' + status, [phantom],
+               invalid_transition, session='missing')
+    for status in ('pending', 'in_progress'):
+        writes('writes accepts new open item without ID ' + status,
+               [*proposal, dict(content='New roadmap item', status=status)])
+
     # C1 regression fixtures: each requested defect has an explicit witness.
     for key in ('reason', 'replacement_id'):
         bad = copy.deepcopy(base)
