@@ -16,13 +16,23 @@ const instructions = {
 const recovery = '1. Use todowrite with an item whose status is "in_progress". ' +
   '2. If the list is missing or empty, use todowrite with a single "in_progress" item to restore it.'
 
-function skipWriteCheck(reason) {
-  try {
-    appendFileSync(logFile, `${new Date().toISOString()} todo-gate check skipped: ${reason}\n`)
-  } catch {
-    // A logging failure must also leave todowrite available.
+function enforce({ code, message }) {
+  const strict = (process.env.GATES_MODE || "warn") === "strict"
+  if (code === "dropped_item" || strict) {
+    throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
   }
-  return null
+
+  const warning = `TODO-REQUIRED[WARN] ${code}`
+  console.error(warning)
+  try {
+    appendFileSync(logFile, `${new Date().toISOString()} ${warning}\n`)
+  } catch {
+    // A logging failure must leave tools available in warn mode.
+  }
+}
+
+function gateUnavailable(reason) {
+  return { code: "gate_unavailable", message: `todo-gate check skipped: ${reason}` }
 }
 
 async function checkWrite(sessionID, proposed) {
@@ -33,22 +43,24 @@ async function checkWrite(sessionID, proposed) {
         { env: process.env, timeout: 2000, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
           const detail = stderr.trim() || stdout.trim()
           if (!error && (!detail || detail === "TODO-GATE: PASS reason=no_roadmap")) return resolve(null)
-          if (error?.killed && error.signal === "SIGKILL") return resolve(skipWriteCheck("gate_timeout"))
-          if (error?.signal) return resolve(skipWriteCheck(error.signal))
-          if (typeof error?.code === "string") return resolve(skipWriteCheck(error.code))
+          if (error?.killed && error.signal === "SIGKILL") return resolve(gateUnavailable("gate_timeout"))
+          if (error?.signal) return resolve(gateUnavailable(error.signal))
+          if (typeof error?.code === "string") return resolve(gateUnavailable(error.code))
 
-          const report = /^TODO-GATE: (DENY|ERROR) reason=(\w+)$/.exec(detail)
-          const code = report?.[2]
-          if (error?.code === 1 && report?.[1] === "DENY" && Object.hasOwn(instructions, code)) {
-            return resolve({ code, detail })
+          const denial = /^TODO-GATE: DENY (?:id=.* status=.* )?reason=(\w+)(?: item="(?:[^"\\]|\\.)*")?$/.exec(detail)
+          const code = denial?.[1]
+          if (error?.code === 1 && code && code !== "db_unreadable" && code !== "source_unavailable") {
+            const instruction = instructions[code]
+            return resolve({ code, message: instruction ? `${instruction}\n${detail}` : detail })
           }
-          resolve(skipWriteCheck(code ?? (detail ? "unrecognized_output" : "missing_output")))
+          const diagnostic = /^TODO-GATE: (?:ERROR|WARN) reason=(\w+)$/.exec(detail)?.[1]
+          resolve(gateUnavailable(code ?? diagnostic ?? (detail ? "unrecognized_output" : "missing_output")))
         })
       child.stdin.on("error", reject)
       child.stdin.end(payload)
     })
   } catch (error) {
-    return skipWriteCheck(error.code ?? error.name)
+    return gateUnavailable(error.code ?? error.name)
   }
 }
 
@@ -125,12 +137,7 @@ export function createHooks({ readParentID, readTodos }) {
       const args = output?.args ?? input?.args ?? input?.input
       const proposed = Array.isArray(args?.todos) ? structuredClone(args.todos) : undefined
       const denial = await checkWrite(sessionID, proposed)
-      if (denial) {
-        const { code, detail } = denial
-        const instruction = instructions[code]
-        const message = instruction ? `${instruction}\n${detail}` : detail
-        throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
-      }
+      if (denial) enforce(denial)
       if (!pending.has(sessionID)) pending.set(sessionID, new Map())
       pending.get(sessionID).set(input.id ?? input.callID, proposed)
       return
@@ -140,23 +147,24 @@ export function createHooks({ readParentID, readTodos }) {
     try {
       if (workTools.has(tool) && !isDisabled()) {
         if (!parents.has(sessionID)) {
-          // Concurrent calls share the lookup. A cached DB error keeps this session fail-open.
+          // Concurrent calls share the parent lookup, including failures.
           parents.set(sessionID, Promise.resolve().then(() => readParentID(sessionID)))
         }
         if ((await parents.get(sessionID)) != null) return
 
         // A write that aborts before execute.after can still leave a pending entry.
         const todos = await (pending.has(sessionID) ? readTodos(sessionID) : confirmedTodos(sessionID))
-        denial = decide({ tool, todos })
+        const result = decide({ tool, todos })
+        if (result) {
+          const { code } = result
+          denial = { code, message: `${instructions[code]}. ${recovery}` }
+        }
       }
     } catch {
-      return
+      denial = gateUnavailable("db_unreadable")
     }
 
-    if (denial) {
-      const { code } = denial
-      throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${instructions[code]}. ${recovery}`), { code })
-    }
+    if (denial) enforce(denial)
   }
 
   function afterExecute(input, output) {
