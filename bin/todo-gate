@@ -366,9 +366,23 @@ def open_reason(item):
     return None
 
 
+def cancellation_note(item):
+    content = item.get("content")
+    if item.get("status") == "cancelled" and isinstance(content, str):
+        # Keep the accepted item text and append " [cancel] <reason>".
+        original, marker, reason = content.partition(" [cancel]")
+        if marker and nonblank(original) and (not reason or reason[0].isspace()):
+            return original, reason.strip()
+    return content, ""
+
+
+def has_cancellation_reason(item):
+    return nonblank(item.get("reason")) or bool(cancellation_note(item)[1])
+
+
 def write_identity(item):
     item_id = item.get("id")
-    content = item.get("content")
+    content, _ = cancellation_note(item)
     return (item_id if nonblank(item_id) else None,
             " ".join(content.lower().split()) if isinstance(content, str) else "")
 
@@ -701,7 +715,7 @@ def check_accepted_write(session, revision, items, proposal, artifacts):
             raise RoadmapRefusal("invalid_transition")
         if before is not None and before["status"] in TERMINAL and item != before:
             raise RoadmapRefusal("terminal_immutable")
-        if status == "cancelled" and not nonblank(item.get("reason")):
+        if status == "cancelled" and not has_cancellation_reason(item):
             if before is not None or position is not None:
                 raise RoadmapRefusal("reason_required")
         if status in TERMINAL and before is None:
@@ -723,6 +737,8 @@ def check_accepted_write(session, revision, items, proposal, artifacts):
             if "evidence" not in item and not requires_receipts(plan.rows[position]):
                 record_unproven(artifacts, plan.rows[position])
             else:
+                if item["status"] == "cancelled" and not nonblank(item.get("reason")):
+                    item = dict(item, reason=cancellation_note(item)[1])
                 validate_closure(item, plan, position, included, verify_evidence)
 
 
@@ -787,7 +803,14 @@ def check_writes():
             matched.add(index)
             before = items[index]
             if status in TERMINAL and item != before:
-                if status == "cancelled" and not nonblank(item.get("reason")):
+                # The tool echoes legacy terminal rows without their stored metadata.
+                if (status == before["status"] and accepted[index][0] is None
+                        and not requires_receipts(before)
+                        and item.get("content") == before["content"]
+                        and item.keys() <= {"content", "status", "priority"}
+                        and (status != "cancelled" or has_cancellation_reason(before))):
+                    continue
+                if status == "cancelled" and not has_cancellation_reason(item):
                     raise RoadmapRefusal("reason_required")
                 # OpenCode's schema has no ID or evidence field.
                 if ("evidence" not in item and item_id is None and accepted[index][0] is None

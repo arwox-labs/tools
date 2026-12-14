@@ -592,6 +592,15 @@ def e04(f, plain):
     plain.write("empty supplied receipts", [dict(terminal, evidence=[])], "evidence_required")
     plain.write("invalid supplied path", [dict(terminal, evidence=str(plain.path / "missing"))],
                 "evidence_path_absent")
+    plain.write("schema-only failure", [dict(row, status="failed")])
+    cancelled = dict(row, status="cancelled")
+    plain.write("schema-only cancellation without reason", [cancelled], "reason_required")
+    plain.write("schema-only cancellation with blank note",
+                [dict(cancelled, content=row["content"] + " [cancel] \t")], "reason_required")
+    plain.write("schema-only cancellation with a note",
+                [dict(cancelled, content=row["content"] + " [cancel] Scope withdrawn")])
+    plain.write("cancellation note does not allow rewording",
+                [dict(cancelled, content="Other work [cancel] Scope withdrawn")], "content_changed")
     journal = plain.path / "todo-gate-claims.sqlite"
     with closing(sqlite3.connect(journal)) as db, db:
         db.execute("""CREATE TABLE evidence_journal (
@@ -1127,6 +1136,20 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     writes('writes refuses missing path on existing terminal item',
            [*proposal, dict(done, evidence=str(Path(tmp) / 'absent'))],
            (1, '', 'TODO-GATE: DENY reason=evidence_path_absent\n'))
+    pending = dict(content='Pending task', status='pending')
+    old_cancelled = {key: cancelled[key] for key in ('content', 'status', 'reason', 'replacement_id')}
+    old_failed = dict(content='Failed legacy task', status='failed')
+    seed_roadmap('schema-rewrite', 1, [pending, old_cancelled, done, old_failed])
+    echoed = [dict(content=row['content'], status=row['status'], priority='medium')
+              for row in (old_cancelled, done, old_failed)]
+    writes('writes closes pending item while echoing terminal rows without metadata',
+           [dict(pending, status='completed', priority='medium'), *echoed], session='schema-rewrite')
+    writes('writes refuses a new cancellation without a reason',
+           [dict(pending, status='cancelled'), *echoed],
+           (1, '', 'TODO-GATE: DENY reason=reason_required\n'), session='schema-rewrite')
+    writes('writes accepts a new cancellation with an inline reason',
+           [dict(pending, status='cancelled', content='Pending task [cancel] No longer needed'), *echoed],
+           session='schema-rewrite')
     for status in ('completed', 'failed', 'cancelled'):
         phantom = dict(content='ФАНТОМ без id', status=status)
         invalid_transition = (1, '', f'TODO-GATE: DENY id=- status={status} '
