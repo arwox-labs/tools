@@ -7,6 +7,7 @@ export GA_NO_BD=1
 export GA_LOCK_DIR="$d/locks"
 export GA_LOG_DIR="$d/logs"
 export GA_PROJECTS="$d/projects"
+export GA_PROJECTS_GITDIR="$d/projects.git"
 export GA_TOOLS="$d/tools"
 export GA_CONTOUR_GITDIR="$d/contour.git"
 export GA_CONTOUR_WT="$d/contour-wt"
@@ -73,8 +74,9 @@ grep -qF 'skip:hh-scoring' <<<"$out" && p 2 || f 2
 
 # 3: ok — main clean, origin up to date
 repo "$GA_PROJECTS/p-ok"; mkbare "$GA_PROJECTS/p-ok" "$d/origin-p-ok.git"
-out=$(cd "$GA_PROJECTS/p-ok" && "$bin/git-sync" p-ok 2>&1)
-grep -qF 'p-ok ok' <<<"$out" && p 3 || f 3
+out=$(cd "$GA_PROJECTS/p-ok" && "$bin/git-sync" p-ok 2>&1); rc=$?
+printf '%s\n' "$out"
+{ (( rc == 0 )) && grep -qF 'p-ok ok' <<<"$out"; } && p 3 || f 3
 
 # 4: ff — origin advanced
 repo "$GA_PROJECTS/p-ff"; mkbare "$GA_PROJECTS/p-ff" "$d/origin-p-ff.git"
@@ -86,16 +88,34 @@ out=$(cd "$GA_PROJECTS/p-ff" && "$bin/git-sync" p-ff 2>&1)
 h=$(git -C "$GA_PROJECTS/p-ff" rev-parse HEAD); o=$(git -C "$d/origin-p-ff.git" rev-parse main)
 { grep -qF 'p-ff ff' <<<"$out" && [[ $h == "$o" ]]; } && p 4 || f 4
 
-# 5: rescued main-local — local main diverged from origin
+# 5: divergent main stays intact by default; --force restores the old rescue and reset
 repo "$GA_PROJECTS/p-main1"; mkbare "$GA_PROJECTS/p-main1" "$d/origin-p-main1.git"
-git -C "$GA_PROJECTS/p-main1" commit -q --allow-empty -m local
+printf 'local\n' > "$GA_PROJECTS/p-main1/f"
+git -C "$GA_PROJECTS/p-main1" add f
+git -C "$GA_PROJECTS/p-main1" commit -q -m local
 git clone -q "$d/origin-p-main1.git" "$d/advance-m1"
 git -C "$d/advance-m1" config user.email t@t; git -C "$d/advance-m1" config user.name t
 git -C "$d/advance-m1" commit -q --allow-empty -m remote
 git -C "$d/advance-m1" push -q origin main
-out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 2>&1)
+before=$(git -C "$GA_PROJECTS/p-main1" log -1)
+status=$(git -C "$GA_PROJECTS/p-main1" status --porcelain)
+out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 2>&1); rc=$?
+printf '%s\n' "$out"
+kept=0
+{ (( rc == 0 )) && grep -qF 'p-main1 skip:unpushed count=1' <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" log -1) == "$before" ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" status --porcelain) == "$status" ]]; } && kept=1
+printf 'dirty\n' >> "$GA_PROJECTS/p-main1/f"
+status=$(git -C "$GA_PROJECTS/p-main1" status --porcelain)
+out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 --min-idle 0 2>&1); rc=$?
+{ (( rc == 0 )) && grep -qF 'p-main1 skip:unpushed count=1' <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" log -1) == "$before" ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" status --porcelain) == "$status" ]] \
+	&& [[ $(cat "$GA_PROJECTS/p-main1/f") == $'local\ndirty' ]]; } || kept=0
+printf 'local\n' > "$GA_PROJECTS/p-main1/f"
+out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 --force 2>&1)
 h=$(git -C "$GA_PROJECTS/p-main1" rev-parse HEAD); o=$(git -C "$d/origin-p-main1.git" rev-parse main)
-{ grep -qF rescued <<<"$out" && grep -qF main-local <<<"$out" && [[ $h == "$o" ]]; } && p 5 || f 5
+{ (( kept )) && grep -qF rescued <<<"$out" && grep -qF main-local <<<"$out" && [[ $h == "$o" ]]; } && p 5 || f 5
 
 # 6: rescued wip+tip — dirty (old) file on non-main branch
 repo "$GA_PROJECTS/p-wip"
@@ -108,7 +128,10 @@ git -C "$GA_PROJECTS/p-wip" checkout -q feature
 printf 'b\n' >> "$GA_PROJECTS/p-wip/f"
 touch -d '2 hours ago' "$GA_PROJECTS/p-wip/f"
 out=$(cd "$GA_PROJECTS/p-wip" && "$bin/git-sync" p-wip 2>&1)
-{ grep -qF rescued <<<"$out" && grep -qF feature-wip <<<"$out" && grep -qF feature-tip <<<"$out"; } && p 6 || f 6
+{ grep -qF rescued <<<"$out" && grep -qF feature-wip <<<"$out" && grep -qF feature-tip <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-wip" branch --show-current) == feature ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-wip" status --porcelain) == ' M f' ]] \
+	&& [[ $(cat "$GA_PROJECTS/p-wip/f") == $'a\nb' ]]; } && p 6 || f 6
 
 # 7: skip:active — recently touched dirty file on main
 repo "$GA_PROJECTS/p-active"
@@ -234,11 +257,11 @@ usnap 15 git -C "$GA_PROJECTS/p-squash" ls-files --others
 out=$(cd "$GA_PROJECTS/p-squash" && "$bin/git-sync" p-squash 2>&1)
 sq1=$(git -C "$GA_PROJECTS/p-squash" rev-parse codex/x)
 { grep -qF rescued <<<"$out" \
-	&& [[ $(git -C "$GA_PROJECTS/p-squash" symbolic-ref --short -q HEAD) == main ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-squash" symbolic-ref --short -q HEAD) == codex/x ]] \
 	&& [[ $sq0 == "$sq1" ]] \
-	&& [[ $(git -C "$GA_PROJECTS/p-squash" rev-parse HEAD) == $(git -C "$d/origin-squash.git" rev-parse main) ]]; } && p 15 || f 15
+	&& [[ $(git -C "$GA_PROJECTS/p-squash" rev-parse HEAD) == "$sq0" ]]; } && p 15 || f 15
 
-# 16: err:untracked — untracked clash.txt (diff content vs origin/main) blocks switch
+# 16: rescue the current branch even when an untracked file differs from origin/main
 repo "$GA_PROJECTS/p-clash16"
 git -C "$GA_PROJECTS/p-clash16" commit -q --allow-empty -m base
 git -C "$GA_PROJECTS/p-clash16" branch old
@@ -259,7 +282,7 @@ printf 'keepme\n' > "$GA_PROJECTS/p-clash16/clash.txt"
 usnap 16 git -C "$GA_PROJECTS/p-clash16" ls-files --others
 out=$(cd "$GA_PROJECTS/p-clash16" && "$bin/git-sync" p-clash16 2>&1)
 br16=$(git -C "$GA_PROJECTS/p-clash16" symbolic-ref --short -q HEAD)
-{ grep -qF 'err:untracked' <<<"$out" \
+{ grep -qF 'rescued' <<<"$out" && grep -qF 'old-tip' <<<"$out" \
 	&& [[ $br16 == old ]] \
 	&& [[ $(cat "$GA_PROJECTS/p-clash16/clash.txt") == keepme ]]; } && p 16 || f 16
 
@@ -329,12 +352,12 @@ oldm20=$(git -C "$GA_PROJECTS/p-20" rev-parse HEAD); git -C "$GA_PROJECTS/p-20" 
 git clone -q "$d/origin-20.git" "$d/adv-20"; git -C "$d/adv-20" config user.email t@t; git -C "$d/adv-20" config user.name t
 git -C "$d/adv-20" commit -q --allow-empty -m remote && git -C "$d/adv-20" push -q origin main
 out=$(cd "$GA_PROJECTS/p-20" && "$bin/git-sync" p-20 2>&1)
-{ grep -qvF 'err:' <<<"$out" \
-	&& [[ $(git -C "$GA_PROJECTS/p-20" symbolic-ref --short -q HEAD) == main ]] \
-	&& [[ $(git -C "$GA_PROJECTS/p-20" rev-parse HEAD) == "$(git -C "$d/origin-20.git" rev-parse main)" ]] \
+{ grep -qF 'rescued' <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-20" symbolic-ref --short -q HEAD) == feat ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-20" rev-parse main) == "$oldm20" ]] \
 	&& [[ $(git -C "$GA_PROJECTS/p-20" for-each-ref --format='%(refname) %(objectname)' refs/rescue | awk '$1 ~ /main-local/ {print $2; exit}') == "$oldm20" ]]; } && p 20 || f 20
 
-# 21: same + new.txt added in origin/main, untracked on disk; a) byte-identical b) differing
+# 21: untracked files stay untouched on feat, whether identical to origin/main or differing
 for c in a b; do
 	repo "$GA_PROJECTS/p-21$c"; mkbare "$GA_PROJECTS/p-21$c" "$d/origin-21$c.git"
 	git -C "$GA_PROJECTS/p-21$c" branch feat && git -C "$GA_PROJECTS/p-21$c" checkout -q feat
@@ -348,22 +371,22 @@ for c in a b; do
 	if [[ $c == a ]]; then
 		printf 'hello\n' > "$GA_PROJECTS/p-21a/new.txt"
 		out=$(cd "$GA_PROJECTS/p-21a" && "$bin/git-sync" p-21a 2>&1)
-		{ grep -qvF 'err:' <<<"$out" \
-			&& [[ $(git -C "$GA_PROJECTS/p-21a" symbolic-ref --short -q HEAD) == main ]] \
-			&& [[ $(git -C "$GA_PROJECTS/p-21a" rev-parse HEAD) == "$(git -C "$d/origin-21a.git" rev-parse main)" ]] \
-			&& [[ $(git -C "$GA_PROJECTS/p-21a" rev-parse HEAD:new.txt) == "$(git -C "$d/origin-21a.git" rev-parse main:new.txt)" ]]; } && p 21a || f 21a
+		{ grep -qF 'rescued' <<<"$out" \
+			&& [[ $(git -C "$GA_PROJECTS/p-21a" symbolic-ref --short -q HEAD) == feat ]] \
+			&& [[ $(git -C "$GA_PROJECTS/p-21a" status --porcelain) == '?? new.txt' ]] \
+			&& [[ $(cat "$GA_PROJECTS/p-21a/new.txt") == hello ]]; } && p 21a || f 21a
 	else
 		printf 'conflict\n' > "$GA_PROJECTS/p-21b/new.txt"
 		h0=$(git -C "$GA_PROJECTS/p-21b" rev-parse HEAD)
 		out=$(cd "$GA_PROJECTS/p-21b" && "$bin/git-sync" p-21b 2>&1)
-		{ grep -qF 'err:untracked' <<<"$out" \
+		{ grep -qF 'rescued' <<<"$out" \
 			&& [[ $(git -C "$GA_PROJECTS/p-21b" rev-parse HEAD) == "$h0" ]] \
 			&& [[ $(cat "$GA_PROJECTS/p-21b/new.txt") == conflict ]]; } && p 21b || f 21b
 	fi
 done
 
 # 22: live on feat (delivered, ancestor of main); local main lags origin (ancestor);
-# new.txt added in origin/main, byte-identical untracked on disk -> one run rescued
+# new.txt added in origin/main stays untracked on disk
 repo "$GA_PROJECTS/p-22"; mkbare "$GA_PROJECTS/p-22" "$d/origin-22.git"
 git -C "$GA_PROJECTS/p-22" branch feat && git -C "$GA_PROJECTS/p-22" checkout -q feat
 old22=$(date -d '2 hours ago' +%s)
@@ -376,9 +399,8 @@ git -C "$d/adv-22" add new.txt && git -C "$d/adv-22" commit -q -m remote && git 
 printf 'hello\n' > "$GA_PROJECTS/p-22/new.txt"
 out=$(cd "$GA_PROJECTS/p-22" && "$bin/git-sync" p-22 2>&1)
 { grep -qF rescued <<<"$out" \
-	&& [[ $(git -C "$GA_PROJECTS/p-22" symbolic-ref --short -q HEAD) == main ]] \
-	&& [[ $(git -C "$GA_PROJECTS/p-22" rev-parse HEAD) == "$(git -C "$d/origin-22.git" rev-parse main)" ]] \
-	&& [[ -z $(git -C "$GA_PROJECTS/p-22" status --porcelain -uno) ]]; } && p 22 || f 22
+	&& [[ $(git -C "$GA_PROJECTS/p-22" symbolic-ref --short -q HEAD) == feat ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-22" status --porcelain) == '?? new.txt' ]]; } && p 22 || f 22
 
 # 24: skip:no-remote — repo without origin
 repo "$GA_PROJECTS/p-noremote"
@@ -447,8 +469,8 @@ git -C "$GA_PROJECTS/p-errline" add f
 old30=$(date -d '2 hours ago' +%s)
 GIT_COMMITTER_DATE="@$old30" GIT_AUTHOR_DATE="@$old30" git -C "$GA_PROJECTS/p-errline" commit -q -m base
 mkbare "$GA_PROJECTS/p-errline" "$d/origin-errline.git"
-git -C "$GA_PROJECTS/p-errline" branch old HEAD~1
-git -C "$GA_PROJECTS/p-errline" checkout -q old
+printf 'dirty\n' >> "$GA_PROJECTS/p-errline/f"
+touch -d '2 hours ago' "$GA_PROJECTS/p-errline/f"
 git clone -q "$d/origin-errline.git" "$d/adv-errline"
 git -C "$d/adv-errline" config user.email t@t; git -C "$d/adv-errline" config user.name t
 mkdir "$d/adv-errline/d"; printf 'remote\n' > "$d/adv-errline/d/x"
@@ -458,7 +480,8 @@ out=$(cd "$GA_PROJECTS/p-errline" && "$bin/git-sync" p-errline 2>&1)
 log=$GA_LOG_DIR/git-sync.log
 { grep -qE '^[^ ]+ p-errline err:checkout ' <<<"$out" \
 	&& grep -qF 'p-errline err:checkout' "$log" && grep -qF 'would be overwritten' "$log" \
-	&& [[ $(cat "$GA_PROJECTS/p-errline/d") == blocker ]]; } && p '30 err-line-carries-git-message' || f '30 err-line-carries-git-message'
+	&& [[ $(cat "$GA_PROJECTS/p-errline/d") == blocker ]] \
+	&& [[ $(cat "$GA_PROJECTS/p-errline/f") == $'a\ndirty' ]]; } && p '30 err-line-carries-git-message' || f '30 err-line-carries-git-message'
 
 # 31: local main ahead of origin — a) local commit kept, nothing reset; b) origin merge containing it -> ff
 repo "$GA_PROJECTS/p-localahead"; mkbare "$GA_PROJECTS/p-localahead" "$d/origin-localahead.git"
@@ -467,7 +490,8 @@ lc=$(git -C "$GA_PROJECTS/p-localahead" rev-parse HEAD)
 out=$(cd "$GA_PROJECTS/p-localahead" && "$bin/git-sync" p-localahead 2>&1)
 ha=$(git -C "$GA_PROJECTS/p-localahead" rev-parse HEAD)
 oka=0
-{ ! grep -qE 'err:|rescued' <<<"$out" && [[ $ha == "$lc" ]] && [[ -z $(git -C "$GA_PROJECTS/p-localahead" for-each-ref refs/rescue) ]]; } && oka=1
+{ grep -qF 'p-localahead skip:unpushed count=1' <<<"$out" \
+	&& [[ $ha == "$lc" ]] && [[ -z $(git -C "$GA_PROJECTS/p-localahead" for-each-ref refs/rescue) ]]; } && oka=1
 git clone -q "$d/origin-localahead.git" "$d/adv-localahead"
 git -C "$d/adv-localahead" config user.email t@t; git -C "$d/adv-localahead" config user.name t
 git -C "$d/adv-localahead" fetch -q "$GA_PROJECTS/p-localahead" main
