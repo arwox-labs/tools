@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,10 +38,10 @@ def write_verdict(path, *files, safe=True):
     path.write_text(f"VERDICT: {verdict}\nfiles:\n{entries}", encoding="utf-8")
 
 
-def check(repo, args, expected, diagnostic="", *, home=None, env=None, stdout=None):
-    command = [str(GATE)]
+def check(repo, args, expected, diagnostic="", *, home=None, env=None, stdout=None, gate=GATE):
+    command = [str(gate)]
     if home is not None:
-        command = [sys.executable, "-c", RUN_WITH_TEST_HOME, str(home), str(GATE)]
+        command = [sys.executable, "-c", RUN_WITH_TEST_HOME, str(home), str(gate)]
     result = subprocess.run(
         [*command, "--repo", str(repo), *args], capture_output=True, text=True, env=env
     )
@@ -52,6 +53,7 @@ def check(repo, args, expected, diagnostic="", *, home=None, env=None, stdout=No
             f"expected diagnostic: {diagnostic!r}\n{result.stderr}"
             f"stdout: {result.stdout!r}"
         )
+    return result
 
 
 def stage(repo, name, content):
@@ -199,7 +201,47 @@ def main():
                     decision.write_text(f"VERDICT: APPROVED\n{fields}", encoding="utf-8")
                 status = ("APPROVED", "REJECTED", "INVALID")[code]
                 check(repo, args, code, f"ARCH-GATE: {code} {reason}",
+                      env=dict(os.environ, GATES_MODE="strict"),
                       stdout=f"ARCH-GATE: {status} atom={atom} sha={digest}\n")
+
+        def atom_gate_modes():
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            gate = Path(shutil.copy2(GATE, bin_dir))
+            library = Path(shutil.copy2(GATE.with_name("gates-mode"), bin_dir))
+            log = root / "state/gates.log"
+            log.parent.mkdir()
+            card = root / "mode-card.md"
+            atom = f"mode-{root.name}"
+            card.write_text(f"id: {atom}\n", encoding="utf-8")
+            args = ["--atom", str(card), "--project", str(repo)]
+            expected_log = []
+            for mode in ("", "warn", "strict", "unknown"):
+                env = dict(os.environ, GATES_MODE=mode, OPENCODE_SESSION_ID="gate-test")
+                if mode == "strict":
+                    result = check(repo, args, 1, "ARCH-GATE: 1 no architect decision", env=env, gate=gate)
+                    assert "GATE[reject] architect-gate" in result.stderr.splitlines(), result.stderr
+                else:
+                    check(repo, args, 0, "GATE[warn] architect-gate rc=1", env=env, gate=gate)
+                    reason = "invalid_mode" if mode == "unknown" else "check_failed"
+                    expected_log.append(f"session=gate-test operation=architect-gate gate=architect-gate "
+                                        f"reason={reason} rc=1 decision=warn")
+                assert log.read_text().splitlines() == expected_log
+                irreversible = subprocess.run(
+                    ["bash", "-p", "-c", 'source "$1" && gate_decision A irreversible 2',
+                     "gate-test", str(library)], capture_output=True, text=True, env=env,
+                )
+                assert irreversible.returncode == 2, irreversible
+                assert "GATE[reject] irreversible" in irreversible.stderr.splitlines(), irreversible.stderr
+
+            decision = repo / f"docs/decisions/a1b2c-architect-approve-{atom}.md"
+            digest = hashlib.sha256(card.read_bytes()).hexdigest()
+            decision.write_text(f"VERDICT: APPROVED\nsha256: {digest}\nproject: {repo}\n", encoding="utf-8")
+            written = log.read_text()
+            result = check(repo, args, 0, "ARCH-GATE: 0 matching architect approval",
+                           env=dict(os.environ, GATES_MODE="warn"), gate=gate)
+            assert "GATE[warn]" not in result.stderr, result.stderr
+            assert log.read_text() == written
 
         cases = [
             ("matching hash", lambda: check(repo, [PLUGIN], 0)),
@@ -224,6 +266,7 @@ def main():
             ("staged architect rules without verdict", staged_rules_without_verdict),
             ("staged architect rules matching digest", staged_rules_matching_digest),
             ("atom approval", atom_approval),
+            ("atom gate modes", atom_gate_modes),
         ]
         failed = 0
         for name, run in cases:

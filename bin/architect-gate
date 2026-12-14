@@ -162,9 +162,13 @@ def atom_gate(args):
     except (OSError, ValueError, RuntimeError) as error:
         code, reason = 2, str(error)
     status = ("APPROVED", "REJECTED", "INVALID")[code]
-    print(f"ARCH-GATE: {code} {reason}", file=sys.stderr)
-    print(f"ARCH-GATE: {status} atom={atom} sha={digest}")
-    return code
+    print(f"ARCH-GATE: {code} {reason}", file=sys.stderr, flush=True)
+    print(f"ARCH-GATE: {status} atom={atom} sha={digest}", flush=True)
+    library = Path(__file__).resolve().with_name("gates-mode")
+    os.execv("/bin/bash", [
+        "bash", "-p", "-c", 'source "$1" && gate_decision B architect-gate "$2"',
+        "architect-gate", str(library), str(code),
+    ])
 
 
 def main():
