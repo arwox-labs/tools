@@ -1,0 +1,628 @@
+#!/usr/bin/env python3
+r"""Exercise the todo-roadmap/v1 acceptance criteria in disposable databases.
+
+Baseline against the existing gate before the enforcement patch.
+
+$ todo-closure-test --list
+L01
+L02
+L03
+L04
+L05
+E01
+E02
+E03
+E04
+E05
+E06
+E07
+O01
+O02
+Exit: 0
+
+$ todo-closure-test --must
+fail L01: unverified first plan expected baseline_unverified, got exit=0 TODO-GATE: PASS reason=no_roadmap; unverified first plan todowrite expected baseline_unverified, got exit=0 (no diagnostic); unverified first plan refusal changed committed history; 24 of 25 approved atoms expected baseline_unverified, got exit=0 TODO-GATE: PASS reason=no_roadmap; 24 of 25 approved atoms todowrite expected baseline_unverified, got exit=0 (no diagnostic); 24 of 25 approved atoms refusal changed committed history
+fail L02: empty proposal expected dropped_item, got exit=1 TODO-GATE: DENY reason=dropped_item; summary replaces 14 atoms expected dropped_item, got exit=1 TODO-GATE: DENY reason=dropped_item
+fail L03: changed wording expected content_changed, got exit=0 (no diagnostic); changed wording todowrite expected content_changed, got exit=0 (no diagnostic); changed wording refusal changed committed history; changed criterion expected criterion_changed, got exit=0 (no diagnostic); changed criterion todowrite expected criterion_changed, got exit=0 (no diagnostic); changed criterion refusal changed committed history; duplicate id expected duplicate_id, got exit=0 (no diagnostic); duplicate id todowrite expected duplicate_id, got exit=0 (no diagnostic); duplicate id refusal changed committed history; reordered atoms expected order_changed, got exit=0 (no diagnostic); reordered atoms todowrite expected order_changed, got exit=0 (no diagnostic); reordered atoms refusal changed committed history
+fail L04: unapproved addition expected unapproved_item, got exit=0 (no diagnostic); unapproved addition todowrite expected unapproved_item, got exit=0 (no diagnostic); unapproved addition refusal changed committed history; concurrent todowrite expected one winner and stale_parent, got [{'exit': 0}, {'exit': 1, 'code': 'dropped_item', 'detail': 'TODO-REQUIRED[DENY]: dropped_item: keep every open item; mark completed or cancelled with reason\nTODO-GATE: DENY reason=dropped_item'}]; retry with original parent expected stale_parent, got exit=1 TODO-GATE: DENY reason=dropped_item
+fail L05: gate reads the same atom expected open_items, got exit=1 TODO-GATE: DENY id=atom-03 status=pending reason=pending item="Verify criterion 3"; latest completed source expected allow, got exit=1 TODO-GATE: DENY reason=dropped_item; latest completed source todowrite expected allow, got exit=1 TODO-REQUIRED[DENY]: dropped_item: keep every open item; mark completed or cancelled with reason TODO-GATE: DENY reason=dropped_item; latest completed source did not publish the exact list; ambiguous legacy baseline expected baseline_unverified, got exit=1 TODO-GATE: DENY reason=dropped_item; ambiguous legacy baseline todowrite expected baseline_unverified, got exit=1 TODO-REQUIRED[DENY]: dropped_item: keep every open item; mark completed or cancelled with reason TODO-GATE: DENY reason=dropped_item; ambiguous legacy claim expected baseline_unverified, got exit=1 TODO-GATE: DENY id=todo-1 status=pending reason=pending item="Combined legacy roadmap"
+fail E01: edited terminal reason expected terminal_immutable, got exit=0 (no diagnostic); edited terminal reason todowrite expected terminal_immutable, got exit=0 (no diagnostic); edited terminal reason refusal changed committed history
+fail E02: observed cancellation bypass expected reason_required, got exit=0 (no diagnostic); observed cancellation bypass todowrite expected reason_required, got exit=0 (no diagnostic); observed cancellation bypass refusal changed committed history; known atom with empty reason expected reason_required, got exit=0 (no diagnostic); known atom with empty reason todowrite expected reason_required, got exit=0 (no diagnostic); known atom with empty reason refusal changed committed history; new approved atom already terminal expected invalid_transition, got exit=0 (no diagnostic); new approved atom already terminal todowrite expected invalid_transition, got exit=0 (no diagnostic); new approved atom already terminal refusal changed committed history; known atom with empty reason at claim expected reason_required, got exit=1 TODO-GATE: DENY id=atom-01 status=cancelled reason=missing_reason item="Verify criterion 1"
+fail E03: missing replacement key expected replacement_field_required, got exit=0 (no diagnostic); missing replacement key todowrite expected replacement_field_required, got exit=0 (no diagnostic); missing replacement key refusal changed committed history; missing replacement row expected replacement_missing, got exit=0 (no diagnostic); missing replacement row todowrite expected replacement_missing, got exit=0 (no diagnostic); missing replacement row refusal changed committed history; self replacement expected replacement_invalid, got exit=0 (no diagnostic); self replacement todowrite expected replacement_invalid, got exit=0 (no diagnostic); self replacement refusal changed committed history; no data is not an owner decision expected observation_mismatch, got exit=0 (no diagnostic); no data is not an owner decision todowrite expected observation_mismatch, got exit=0 (no diagnostic); no data is not an owner decision refusal changed committed history
+fail E04: no evidence expected evidence_required, got exit=0 (no diagnostic); no evidence todowrite expected evidence_required, got exit=0 (no diagnostic); no evidence refusal changed committed history; absent artifact expected evidence_path_absent, got exit=0 (no diagnostic); absent artifact todowrite expected evidence_path_absent, got exit=0 (no diagnostic); absent artifact refusal changed committed history; outside evidence root expected evidence_path_invalid, got exit=0 (no diagnostic); outside evidence root todowrite expected evidence_path_invalid, got exit=0 (no diagnostic); outside evidence root refusal changed committed history; one modified byte expected digest_mismatch, got exit=0 (no diagnostic); one modified byte todowrite expected digest_mismatch, got exit=0 (no diagnostic); one modified byte refusal changed committed history
+fail E05: unapproved command expected check_not_allowed, got exit=0 (no diagnostic); unapproved command todowrite expected check_not_allowed, got exit=0 (no diagnostic); unapproved command refusal changed committed history; different observation expected observation_mismatch, got exit=0 (no diagnostic); different observation todowrite expected observation_mismatch, got exit=0 (no diagnostic); different observation refusal changed committed history; another atom's proof expected evidence_unbound, got exit=0 (no diagnostic); another atom's proof todowrite expected evidence_unbound, got exit=0 (no diagnostic); another atom's proof refusal changed committed history; approved checker exits with an error expected check_error, got exit=0 (no diagnostic); approved checker exits with an error todowrite expected check_error, got exit=0 (no diagnostic); approved checker exits with an error refusal changed committed history
+fail E06: claim deadline while gate awaits descriptor EOF expected gate_timeout, got exit=2 TODO-GATE: ERROR reason=timeout; unreadable authoritative source expected db_unreadable, got exit=1 TODO-GATE: DENY reason=source_unavailable; unreadable authoritative source todowrite expected db_unreadable, got exit=1 TODO-REQUIRED[DENY]: source_unavailable: TODO-GATE: DENY reason=source_unavailable; claim with unreadable authoritative source expected db_unreadable, got exit=2 TODO-GATE: ERROR reason=source_unavailable
+fail E07: open plan expected open_items, got exit=1 TODO-GATE: DENY id=atom-01 status=pending reason=pending item="Verify criterion 1"; failed atom expected failed_items, got exit=0 TODO-GATE: PASS revision=2 open=0; 20 completions and 5 withdrawals expected allow, got exit=1 TODO-GATE: DENY id=atom-21 status=cancelled reason=invalid_replacement item="Verify criterion 21"; previously accepted evidence is gone expected evidence_path_absent, got exit=1 TODO-GATE: DENY id=atom-21 status=cancelled reason=invalid_replacement item="Verify criterion 21"
+must=12 passed=0 failed=12
+Exit: 1
+"""
+
+import hashlib
+import json
+import os
+from contextlib import closing
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from uuid import uuid4
+
+GATE = Path("/root/workspaces/tools/bin/todo-gate")
+PLUGIN = GATE.parent.parent / "opencode-plugins/todo-required/index.js"
+LIVE_DB = "/root/.local/share/opencode/opencode.db"
+MUST = tuple(f"{group}{n:02}" for group, count in (("L", 5), ("E", 8))
+             for n in range(1, count + 1))
+CASES = (*MUST, "O01", "O02")
+
+SCHEMA = """
+CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT);
+CREATE TABLE session_part (
+    session_id TEXT, type TEXT, time_created INTEGER, time_updated INTEGER,
+    ordinal INTEGER, data TEXT
+);
+CREATE TABLE todo (
+    session_id TEXT, content TEXT, status TEXT, priority TEXT, position INTEGER
+);
+"""
+
+# Use the actual hooks and gate, with a SQLite-backed host fixture for tool
+# publication. Only the plugin's hardcoded database path is redirected.
+HOOK = r"""
+import fs from "node:fs"
+import { DatabaseSync } from "node:sqlite"
+import { execFile } from "node:child_process"
+import { registerHooks } from "node:module"
+import { pathToFileURL } from "node:url"
+const [pluginPath, live, dbPath] = process.argv.slice(1)
+const url = pathToFileURL(pluginPath).href
+const fixture = { dbPath, live, DatabaseSync, execFile, timeout: false }
+globalThis.todoClosureFixture = fixture
+const replacements = {
+  "node:sqlite": `
+    export * from "node:sqlite"
+    const { DatabaseSync, live } = globalThis.todoClosureFixture
+    export function DatabaseSyncFixture(path, flags) {
+      const isolated = process.env.TODO_GATE_DB
+      if (path !== live && path !== isolated) throw Error("database outside closure fixture")
+      return new DatabaseSync(isolated, { ...flags, readOnly: true })
+    }
+    export { DatabaseSyncFixture as DatabaseSync }
+  `,
+  "node:child_process": `
+    export * from "node:child_process"
+    const fixture = globalThis.todoClosureFixture
+    export function execFile(...args) {
+      const child = fixture.execFile(...args)
+      if (fixture.timeout) child.stdin.end = () => child.stdin
+      return child
+    }
+  `,
+}
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL === url && Object.hasOwn(replacements, specifier)) {
+      return { url: "data:text/javascript," + encodeURIComponent(replacements[specifier]),
+               shortCircuit: true }
+    }
+    return next(specifier, context)
+  },
+})
+const request = JSON.parse(fs.readFileSync(0, "utf8"))
+fixture.timeout = request.timeout === true
+const { default: plugin } = await import(url)
+const callbacks = new Map()
+await plugin.setup({ tool: { hook: (name, fn) => callbacks.set(name, fn) } })
+const before = callbacks.get("execute.before")
+const after = callbacks.get("execute.after")
+if (!before || !after) throw Error("missing todowrite hooks")
+const db = new DatabaseSync(dbPath)
+const sessionID = request.session
+const write = async (proposal, index) => {
+  const { todos, parent_id } = proposal
+  const input = { tool: "todowrite", sessionID, id: `write-${index}` }
+  try {
+    await before(input, { args: { todos, parent_id } })
+    const { revision } = db.prepare(
+      "SELECT coalesce(max(time_updated), 0) + 1 AS revision FROM session_part WHERE session_id=?"
+    ).get(sessionID)
+    const data = JSON.stringify({ id: input.id, name: "todowrite",
+      state: { status: "completed", input: { todos, parent_id } } })
+    db.prepare("INSERT INTO session_part VALUES (?, 'tool', ?, ?, 0, ?)").run(
+      sessionID, revision, revision, data)
+    await after(input, { status: "completed", todos })
+    return { exit: 0 }
+  } catch (error) {
+    return { exit: 1, code: error.code, detail: error.message }
+  }
+}
+try {
+  if (request.read) {
+    try {
+      await before({ tool: "shell", sessionID }, { args: {} })
+      console.log(JSON.stringify({ exit: 0 }))
+    } catch (error) {
+      console.log(JSON.stringify({ exit: 1, code: error.code, detail: error.message }))
+    }
+  } else {
+    console.log(JSON.stringify(await Promise.all(request.proposals.map(write))))
+  }
+} finally {
+  db.close()
+}
+"""
+
+
+def item(n, status="pending"):
+    return dict(id=f"atom-{n:02}", content=f"Verify criterion {n}",
+                criterion_id=f"criterion-{n:02}", status=status, reason=None,
+                record_format="todo-roadmap/v1", replacement_id=None, evidence=[],
+                disposition=None)
+
+
+def items(count, start=1):
+    return [item(n) for n in range(start, start + count)]
+
+
+def identity(row):
+    return {key: row[key] for key in ("id", "content", "criterion_id")}
+
+
+def gate_result(process):
+    lines = (process.stdout + "\n" + process.stderr).splitlines()
+    # The accepted contract requires exactly one structured denial. Legacy
+    # diagnostics are reported verbatim and cannot satisfy this assertion.
+    denials = [line for line in lines if re.search(r"(?<![\w-])decision=DENY\b", line)]
+    code = (re.search(r"(?<![\w-])code=([a-z_]+)\b", denials[0])
+            if len(denials) == 1 else None)
+    return process.returncode, code[1] if code else None, " ".join(line for line in lines if line)
+
+
+class Fixture:
+    def __init__(self, path, case):
+        self.path = path
+        self.db_path = path / "fixture.sqlite3"
+        self.session = f"ses_closure_{case}_{uuid4().hex}"
+        self.context = path / "accepted.json"
+        self.errors = []
+        self.env = os.environ.copy()
+        for key in ("TODO_GATE_OFF", "TODO_REQUIRED_OFF", "TODO_GATE_TODOS_JSON"):
+            self.env.pop(key, None)
+        # Proposed fixture inputs for the enforcement patch. Keep approvals
+        # and expected outcomes separate from the submitted rows. The context
+        # binds the initial identities and additions to this fixture's session;
+        # its criterion map binds each outcome to a command and expected JSON.
+        # Checkers receive the digested artifact bytes on stdin and emit JSON.
+        self.env.update(TODO_GATE_DB=str(self.db_path), TODO_GATE_CONTEXT=str(self.context),
+                        TODO_GATE_EVIDENCE_ROOT=str(path / "evidence"))
+        self.evidence = path / "evidence"
+        self.evidence.mkdir()
+        self.db = sqlite3.connect(self.db_path)
+        self.db.executescript(SCHEMA)
+        self.db.execute("INSERT INTO session_v2 VALUES (?, NULL)", (self.session,))
+        self.db.commit()
+        self.approve([])
+
+    def verify(self, condition, message):
+        if not condition:
+            self.errors.append(message)
+
+    def approve(self, initial, additions=(), *, verified=True):
+        self.approval = dict(session_id=self.session, verified=verified,
+                             initial=[identity(row) for row in initial],
+                             additions=[identity(row) for row in additions], criteria={})
+        self.save_approval()
+
+    def save_approval(self):
+        self.context.write_text(json.dumps(self.approval), encoding="utf-8")
+
+    def snapshot(self):
+        return self.db.execute(
+            "SELECT time_updated, data FROM session_part "
+            "WHERE session_id=? AND json_extract(data, '$.state.status')='completed' "
+            "ORDER BY time_updated, ordinal", (self.session,)
+        ).fetchall()
+
+    def seed(self, rows, status="completed"):
+        revision, = self.db.execute(
+            "SELECT coalesce(max(time_updated), 0) + 1 FROM session_part"
+        ).fetchone()
+        call_id = f"seed-{revision}"
+        data = dict(id=call_id, name="todowrite", state=dict(status=status, input=dict(todos=rows)))
+        self.db.execute("INSERT INTO session_part VALUES (?, 'tool', ?, ?, 0, ?)",
+                        (self.session, revision, revision, json.dumps(data)))
+        self.db.commit()
+        return call_id
+
+    def baseline(self, rows, additions=()):
+        self.approve(rows, additions)
+        return self.seed(rows)
+
+    def terminal(self, row, status="completed", *, successor=None, checker=None, **changes):
+        outcome = ("replaced" if successor else "withdrawn") if status == "cancelled" else status
+        observed = dict(atom_id=row["id"], criterion_id=row["criterion_id"], outcome=outcome)
+        if successor:
+            observed["replacement_id"] = successor
+        if outcome == "withdrawn":
+            observed["authorized_by"] = "fixture-owner"
+        artifact = self.evidence / f'{row["id"]}-{outcome}.json'
+        artifact.write_text(json.dumps(observed), encoding="utf-8")
+        command = checker or [sys.executable, "-c",
+                              "import json,sys; print(json.dumps(json.load(sys.stdin)))"]
+        self.approval["criteria"].setdefault(row["criterion_id"], {})[outcome] = dict(
+            check_command=command, expected=observed)
+        self.save_approval()
+        evidence = dict(atom_id=row["id"], criterion_id=row["criterion_id"],
+                        path=artifact.name, sha256=hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                        check_command=command, observed=observed)
+        return dict(row, status=status, reason=f"Verified {outcome}", replacement_id=successor,
+                    disposition=outcome if status == "cancelled" else None,
+                    evidence=[evidence]) | changes
+
+    def head(self):
+        accepted = self.snapshot()
+        return json.loads(accepted[-1][1])["id"] if accepted else None
+
+    def gate(self, mode, *, rows=None, parent=None, env=None, hold_claim=False):
+        child_env = self.env | (env or {})
+        child_env["TODO_GATE_PARENT"] = parent or ""
+        command = [str(GATE), mode, "--session", self.session]
+        if hold_claim:
+            # Give the claim reader a descriptor whose writer withholds EOF.
+            read_fd, write_fd = os.pipe()
+            try:
+                launcher = ("import os,sys; os.dup2(int(sys.argv[1]), 3); "
+                            "os.execv(sys.argv[2], sys.argv[2:])")
+                result = subprocess.run([sys.executable, "-c", launcher, str(read_fd), *command],
+                                        env=child_env, input="", text=True, capture_output=True,
+                                        pass_fds=(read_fd,), timeout=8)
+            finally:
+                os.close(read_fd)
+                os.close(write_fd)
+        else:
+            result = subprocess.run(command, env=child_env, input=json.dumps(rows),
+                                    text=True, capture_output=True, timeout=8)
+        return gate_result(result)
+
+    def hooks(self, *, proposals=(), read=False, timeout=False, env=None):
+        request = dict(session=self.session, proposals=proposals, read=read, timeout=timeout)
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", HOOK, str(PLUGIN), LIVE_DB, str(self.db_path)],
+            input=json.dumps(request), text=True, capture_output=True, timeout=10,
+            env=self.env | (env or {}),
+        )
+        if result.returncode:
+            raise RuntimeError(f"plugin bridge exit {result.returncode}: {result.stderr.strip()}")
+        return json.loads(result.stdout.splitlines()[-1])
+
+    def verdict(self, label, actual, expected, *, fields=()):
+        exit_code, code, detail = actual
+        matched = exit_code == 0 if expected is None else exit_code > 0 and code == expected
+        detail = " ".join(detail.splitlines())
+        self.verify(matched, f"{label} expected {expected or 'allow'}, got exit={exit_code} "
+                    f"{detail or '(no diagnostic)'}")
+        if matched and fields:
+            for field in fields:
+                self.verify(re.search(rf"(?<![\w-]){re.escape(field)}(?=\s|$)", detail),
+                            f"{label} missing {field} in {detail}")
+
+    def write(self, label, rows, expected=None, *, env=None, timeout=False, atom=None,
+              allow_noop=False):
+        before = self.snapshot()
+        parent = self.head()
+        child_env = (env or {}) | {"TODO_GATE_PARENT": parent or ""}
+        if not timeout:
+            fields = (f"atom_id={atom}",) if atom else ()
+            self.verdict(label, self.gate("--check-writes", rows=rows, parent=parent, env=env),
+                         expected, fields=fields)
+            self.verify(self.snapshot() == before, f"{label} gate altered committed history")
+        result, = self.hooks(proposals=[dict(todos=rows, parent_id=parent)],
+                             timeout=timeout, env=child_env)
+        self.verdict(f"{label} todowrite", (result["exit"], result.get("code"),
+                                           result.get("detail", "")), expected)
+        after = self.snapshot()
+        if expected is None:
+            history_ok = (len(after) == len(before) + 1 and after[:-1] == before
+                          or allow_noop and after == before)
+            self.verify(bool(after) and history_ok
+                        and json.loads(after[-1][1])["state"]["input"]["todos"] == rows,
+                        f"{label} did not publish the exact list")
+        else:
+            self.verify(after == before, f"{label} refusal changed committed history")
+            if after != before:
+                # Restore the fixture after recording an unexpected publication
+                # so the next negative variant still changes only one condition.
+                revision = before[-1][0] if before else 0
+                self.db.execute(
+                    "DELETE FROM session_part WHERE session_id=? AND time_updated>? "
+                    "AND json_extract(data, '$.state.status')='completed'",
+                    (self.session, revision),
+                )
+                self.db.commit()
+
+    def claim(self, label, expected=None, *, fields=(), env=None, timeout=False):
+        before = self.snapshot()
+        self.verdict(label, self.gate("--claim", env=env, hold_claim=timeout), expected, fields=fields)
+        self.verify(self.snapshot() == before, f"{label} claim changed committed history")
+
+
+def L01(f):
+    plan = items(25)
+    f.approve(plan, verified=False)
+    f.write("unverified first plan", plan, "baseline_unverified")
+    f.approve(plan)
+    f.write("24 of 25 approved atoms", plan[:-1], "baseline_unverified")
+    f.write("25 approved atoms", plan)
+
+
+def L02(f):
+    plan = items(14)
+    f.baseline(plan)
+    f.write("empty proposal", [], "dropped_item", atom=plan[0]["id"])
+    f.write("summary replaces 14 atoms", [dict(item(15), content="Verify the entire plan")],
+            "dropped_item", atom=plan[0]["id"])
+
+
+def L03(f):
+    plan = items(3)
+    f.baseline(plan)
+    f.write("changed wording", [dict(plan[0], content=plan[0]["content"] + " "), *plan[1:]],
+            "content_changed")
+    f.write("changed criterion", [dict(plan[0], criterion_id="other"), *plan[1:]],
+            "criterion_changed")
+    f.write("duplicate id", [*plan, plan[-1]], "duplicate_id")
+    f.write("reordered atoms", [plan[1], plan[0], plan[2]], "order_changed")
+
+
+def L04(f):
+    plan, additions = items(2), items(3, 3)
+    f.baseline(plan, additions)
+    f.write("unapproved addition", [*plan, item(6)], "unapproved_item")
+    previous = [*plan, additions[0]]
+    f.write("approved addition", previous)
+    before = f.snapshot()
+    parent = f.head()
+    proposals = [dict(todos=[*previous, row], parent_id=parent) for row in additions[1:]]
+    results = f.hooks(proposals=proposals, env={"TODO_GATE_PARENT": parent})
+    winners = [proposal for proposal, result in zip(proposals, results, strict=True)
+               if result["exit"] == 0]
+    losers = [result.get("code") for result in results if result["exit"] != 0]
+    f.verify(len(winners) == 1 and losers == ["stale_parent"],
+             f"concurrent todowrite expected one winner and stale_parent, got {results}")
+    after = f.snapshot()
+    f.verify(len(winners) == 1 and len(after) == len(before) + 1 and after[:-1] == before
+             and json.loads(after[-1][1])["state"]["input"]["todos"] == winners[0]["todos"],
+             "concurrent todowrite did not publish exactly the winning list")
+    if len(winners) == 1:
+        loser = next(proposal for proposal in proposals if proposal != winners[0])
+        f.verdict("retry with original parent", f.gate("--check-writes", rows=loser["todos"],
+                  parent=parent), "stale_parent")
+        f.verify(f.snapshot() == after, "stale retry altered committed history")
+
+
+def L05(f):
+    latest = [item(2, "in_progress")]
+    f.seed([item(1)])
+    f.baseline(latest)
+    f.seed([item(3)], status="running")
+    f.db.execute("INSERT INTO todo VALUES (?, ?, 'pending', 'medium', 0)",
+                 (f.session, "Stale legacy table"))
+    f.db.commit()
+    observed = f.hooks(read=True)
+    f.verify(observed["exit"] == 0, f"plugin did not use latest completed todowrite: {observed}")
+    f.claim("gate reads the same atom", "open_items", fields=("atom_id=atom-02",))
+    f.write("latest completed source", latest)
+    old = [dict(content="Combined legacy roadmap", status="pending")]
+    f.seed(old)
+    f.approve(latest, verified=False)
+    f.write("ambiguous legacy baseline", latest, "baseline_unverified")
+    f.claim("ambiguous legacy claim", "baseline_unverified")
+    observed = f.hooks(read=True)
+    f.verify(observed.get("code") == "no_active",
+             f"plugin read did not see the current pending roadmap: {observed}")
+
+
+def E01(f):
+    plan = items(14)
+    f.baseline(plan)
+    closed = [f.terminal(row) for row in plan[:12]]
+    closed += [f.terminal(plan[12], "cancelled"), f.terminal(plan[13], "failed")]
+    f.write("14 terminal outcomes", closed)
+    if f.snapshot() and json.loads(f.snapshot()[-1][1])["state"]["input"]["todos"] != closed:
+        f.seed(closed)
+    f.write("exact terminal replay", closed, allow_noop=True)
+    f.write("edited terminal reason", [dict(closed[0], reason="Changed"), *closed[1:]],
+            "terminal_immutable")
+
+
+def E02(f):
+    active = item(1, "in_progress")
+    extra = item(2)
+    f.baseline([active], [extra])
+    f.write("observed cancellation bypass",
+            [active, dict(content=extra["content"], status="cancelled")], "id_required")
+    no_reason = f.terminal(active, "cancelled", reason=" ")
+    f.write("known atom with empty reason", [no_reason], "reason_required")
+    f.write("new approved atom already terminal", [active, f.terminal(extra)],
+            "invalid_transition")
+    f.seed([no_reason])
+    f.claim("known atom with empty reason at claim", "reason_required")
+
+
+def E03(f):
+    plan, additions = items(6), items(5, 7)
+    f.baseline(plan, additions)
+    replacement = f.terminal(plan[0], "cancelled", successor=additions[0]["id"])
+    missing = {key: value for key, value in replacement.items() if key != "replacement_id"}
+    f.write("missing replacement key", [missing, *plan[1:], *additions],
+            "replacement_field_required")
+    f.write("missing replacement row", [replacement, *plan[1:]], "replacement_missing")
+    self_replacement = f.terminal(plan[0], "cancelled", successor=plan[0]["id"])
+    f.write("self replacement", [self_replacement, *plan[1:]], "replacement_invalid")
+
+    withdrawal = f.terminal(plan[-1], "cancelled")
+    generic = f.evidence / "no-data.json"
+    generic.write_text('"НЕТ ДАННЫХ"', encoding="utf-8")
+    unapproved = dict(withdrawal["evidence"][0], path=generic.name,
+                      sha256=hashlib.sha256(generic.read_bytes()).hexdigest())
+    f.write("no data is not an owner decision",
+            [*plan[:-1], dict(withdrawal, evidence=[unapproved])], "observation_mismatch")
+    replacements = [f.terminal(row, "cancelled", successor=successor["id"])
+                    for row, successor in zip(plan[:5], additions, strict=True)]
+    f.write("five approved replacements and one owner withdrawal",
+            [*replacements, withdrawal, *additions])
+
+
+def E04(f):
+    row = item(1)
+    f.baseline([row])
+    closed = f.terminal(row)
+    proof, = closed["evidence"]
+    f.write("no evidence", [dict(closed, evidence=[])], "evidence_required")
+    f.write("absent artifact", [dict(closed, evidence=[dict(proof, path="missing.json")])],
+            "evidence_path_absent")
+    outside = f.path / "outside.json"
+    original = f.evidence / proof["path"]
+    outside.write_bytes(original.read_bytes())
+    f.write("outside evidence root", [dict(closed, evidence=[dict(proof, path="../outside.json")])],
+            "evidence_path_invalid")
+    original.write_bytes(original.read_bytes() + b" ")
+    f.write("one modified byte", [closed], "digest_mismatch")
+
+
+def E05(f):
+    first, second = items(2)
+    f.baseline([first, second])
+    closed = f.terminal(first)
+    proof, = closed["evidence"]
+    other = f.terminal(second)["evidence"]
+    f.write("unapproved command", [dict(closed, evidence=[
+        dict(proof, check_command=[sys.executable, "-c", "pass"])]), second], "check_not_allowed")
+    expected = dict(proof["observed"], outcome="other")
+    f.write("different observation", [dict(closed, evidence=[dict(proof, observed=expected)]),
+                                      second], "observation_mismatch")
+    f.write("another atom's proof", [dict(closed, evidence=other), second], "evidence_unbound")
+    crash = f.terminal(first, checker=[sys.executable, "-c", "raise SystemExit(7)"])
+    f.write("approved checker exits with an error", [crash, second], "check_error")
+
+
+def E06(f):
+    row = item(1, "in_progress")
+    f.baseline([row])
+    f.db.execute("INSERT INTO todo VALUES (?, 'Stale fallback', 'completed', 'medium', 0)",
+                 (f.session,))
+    f.db.commit()
+    f.write("caller deadline while gate awaits input", [row], "gate_timeout", timeout=True)
+    f.claim("claim deadline while gate awaits descriptor EOF", "gate_timeout", timeout=True)
+    # A SQLite copy with a working legacy table and an unreadable authoritative
+    # source detects fallback independently of the caller's access privileges.
+    bad_db = f.path / "bad-source.sqlite3"
+    with closing(sqlite3.connect(bad_db)) as copy:
+        f.db.backup(copy)
+        copy.execute("ALTER TABLE session_part RENAME TO inaccessible_session_part")
+        copy.commit()
+    env = {"TODO_GATE_DB": str(bad_db)}
+    f.write("unreadable authoritative source", [row], "db_unreadable", env=env)
+    f.claim("claim with unreadable authoritative source", "db_unreadable", env=env)
+
+
+def E07(f):
+    plan = items(25)
+    f.baseline(plan)
+    f.claim("open plan", "open_items")
+    failed = f.terminal(plan[0], "failed")
+    f.seed([failed, *[f.terminal(row) for row in plan[1:]]])
+    f.claim("failed atom", "failed_items")
+    closed = [f.terminal(row, "completed" if index < 20 else "cancelled")
+              for index, row in enumerate(plan)]
+    f.seed(closed)
+    f.claim("20 completions and 5 withdrawals", fields=("completed=20", "cancelled=5", "failed=0"))
+    proof, = closed[0]["evidence"]
+    (f.evidence / proof["path"]).unlink()
+    f.claim("previously accepted evidence is gone", "evidence_path_absent")
+
+
+def E08(f):
+    context = f.env.pop("TODO_GATE_CONTEXT")
+    legacy = dict(content="Legacy item", status="in_progress")
+    f.seed([legacy])
+    open_plan = [legacy, dict(content="Next item", status="pending")]
+    f.write("legacy open items without ids", open_plan)
+    observed = f.hooks(read=True)
+    f.verify(observed["exit"] == 0, f"legacy open items could not be read: {observed}")
+    for status in ("completed", "failed", "cancelled"):
+        f.write(f"append {status} item without id",
+                [*open_plan, dict(content="x", status=status)], "id_required")
+        f.write(f"mark legacy item {status} with blank id",
+                [dict(legacy, id="  ", status=status), open_plan[1]], "id_required")
+
+    f.env["TODO_GATE_CONTEXT"] = context
+    active = item(1, "in_progress")
+    f.baseline([active])
+    f.write("close identified item with evidence", [f.terminal(active)])
+
+
+def O01(f):
+    active = item(1, "in_progress")
+    f.approve([active])
+    env = {"TODO_GATE_PREFLIGHT_SOURCE": str(f.path / "unavailable-preflight.json")}
+    result = f.gate("--check-writes", rows=[active], env=env)
+    f.verdict("preflight unavailable", result, None, fields=("preflight=unknown",))
+    f.write("dependent atom stays open", [active], env=env)
+    if not f.snapshot():
+        f.seed([active])
+    observed = f.hooks(read=True, env=env)
+    f.verify(observed["exit"] == 0, f"preflight failure blocked reading status: {observed}")
+    f.write("preflight failure cannot allow unproven closure",
+            [f.terminal(active, evidence=[])], "evidence_required", env=env)
+
+
+def O02(f):
+    plan = items(2)
+    f.baseline(plan)
+    env = {"TODO_GATE_QUOTA_SOURCE": str(f.path / "unavailable-quota.json")}
+    closed = f.terminal(plan[0])
+    f.write("quota unavailable, proof present", [closed, plan[1]], env=env)
+    f.write("quota unavailable, proof absent", [closed, f.terminal(plan[1], evidence=[])],
+            "evidence_required", env=env)
+
+
+def run(case):
+    errors = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="todo-closure-") as directory:
+            fixture = Fixture(Path(directory), case)
+            errors = fixture.errors
+            try:
+                globals()[case](fixture)
+            finally:
+                fixture.db.close()
+    except Exception as error:
+        # A broken dependency or fixture is a test failure, with no traceback.
+        # Keep diagnostics on one line even if a subprocess included a stack.
+        errors.append(next(iter(str(error).splitlines()), type(error).__name__))
+    if errors:
+        print(f"fail {case}: {'; '.join(errors)}")
+        return False
+    print(f"ok {case}")
+    return True
+
+
+def main(args):
+    if args == ["--list"]:
+        print("\n".join(CASES))
+        return 0
+    if args == ["--must"]:
+        passed = sum(run(case) for case in MUST)
+        failed = len(MUST) - passed
+        print(f"must={len(MUST)} passed={passed} failed={failed}")
+        return int(failed != 0)
+    if len(args) == 1 and args[0] in CASES:
+        return int(not run(args[0]))
+    print(f"fail {' '.join(args) or '<case>'}: expected --list, --must or a listed case")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

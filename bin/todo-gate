@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 import argparse
 import errno
+import hashlib
 import json
 import os
 import re
 import signal
+import socket
 import sqlite3
 import stat
+import subprocess
 import sys
-from contextlib import closing
+import time
+from contextlib import ExitStack, closing
+from pathlib import Path
 from urllib.parse import quote
 
 
@@ -20,8 +25,14 @@ INPUT_LIMIT = 1024 * 1024
 SENTINEL = "/root/workspaces/tools/state/gate.off"
 DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
+TERMINAL = STATUSES[:3]
+ROADMAP_FORMAT = "todo-roadmap/v1"
 MANDATORY_MODES = ("--claim", "--check-writes")
 ERROR_MODES = (*MANDATORY_MODES, "--append")
+
+
+def strict_context():
+    return "TODO_GATE_CONTEXT" in os.environ
 
 
 def error(reason):
@@ -36,6 +47,8 @@ def warn(reason):
 
 def timeout_exit(_signum, _frame):
     # SystemExit deliberately bypasses source-error handlers (including OSError).
+    if strict_context() and any(flag in sys.argv[1:] for flag in MANDATORY_MODES):
+        sys.exit(deny_write("gate_timeout"))
     sys.exit(error("timeout") if any(flag in sys.argv[1:] for flag in ERROR_MODES) else warn("timeout"))
 
 
@@ -142,19 +155,28 @@ def open_database(path):
     return sqlite3.connect("file:" + quote(path, safe="/") + "?mode=ro", uri=True, timeout=2)
 
 
-def database_roadmap(session):
+def database_roadmap(session, *, completed_only=False):
     with closing(open_database(os.environ.get("TODO_GATE_DB", DATABASE))) as db:
+        columns = {column[1] for column in db.execute("PRAGMA table_info(session_part)")}
+        order = "time_updated DESC, ordinal DESC"
+        state_filter = ""
+        if completed_only and "time_created" in columns:
+            order = "time_created DESC, ordinal DESC, time_updated DESC"
+        if completed_only:
+            state_filter = "AND json_extract(data, '$.state.status') = 'completed'"
         row = db.execute(
-            """SELECT time_updated, json_extract(data, '$.state.input.todos')
+            f"""SELECT time_updated, json_extract(data, '$.id'),
+                      json_extract(data, '$.state.input.todos')
                FROM session_part
                WHERE session_id = ? AND type = 'tool'
                  AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
+                 {state_filter}
                  AND json_type(data, '$.state.input.todos') IS NOT NULL
-               ORDER BY time_updated DESC, ordinal DESC
+               ORDER BY {order}
                LIMIT 1""", (session,)).fetchone()
     if row is None:
-        return 0, []
-    revision, raw = row
+        return 0, None, []
+    revision, head, raw = row
     if type(revision) is not int or revision < 0 or not isinstance(raw, str):
         raise ClaimSourceError("invalid roadmap row")
     items = decode_record(raw)
@@ -163,7 +185,7 @@ def database_roadmap(session):
         for item in items
     ):
         raise ClaimSourceError("invalid roadmap items")
-    return revision, items
+    return revision, head, items
 
 
 def database_claim_record(scope, revision, items):
@@ -193,6 +215,12 @@ def deny(reason, item=None):
     content = json.dumps(content if isinstance(content, str) else "")
     print(f"TODO-GATE: DENY id={item_id} status={status} reason={reason} item={content}",
           file=sys.stderr)
+    return 1
+
+
+def deny_write(reason, atom_id=None):
+    atom = " atom_id=" + json.dumps(atom_id)[1:-1] if nonblank(atom_id) else ""
+    print(f"TODO-GATE: DENY reason={reason} decision=DENY code={reason}{atom}", file=sys.stderr)
     return 1
 
 
@@ -312,7 +340,9 @@ def claim():
                 raise ClaimSourceError("missing caller scope")
             return validate_claim(scope, load_claim(raw, scope))
 
-        revision, items = database_roadmap(scope["session"])
+        revision, _, items = database_roadmap(scope["session"], completed_only=strict_context())
+        if strict_context() or any(is_versioned(item) for item in items):
+            return roadmap_claim(scope["session"], revision, items)
         if not items:
             return deny("no_roadmap")
         record = database_claim_record(scope, revision, items)
@@ -322,7 +352,11 @@ def claim():
                 return deny(reason, item)
         print(f'TODO-GATE: PASS revision={record["revision"]} open=0')
         return 0
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+    except sqlite3.Error:
+        return deny_write("db_unreadable") if strict_context() else error("source_unavailable")
+    except (OSError, ValueError, TypeError, RecursionError):
+        if strict_context():
+            return deny_write("invalid_record")
         return error("source_unavailable")
 
 
@@ -350,8 +384,9 @@ def write_identity(item):
 def same_write_item(old, new):
     old_id, old_text = old
     new_id, new_text = new
-    return ((old_id is not None and old_id == new_id)
-            or bool(old_text and old_text == new_text)
+    if old_id is not None and new_id is not None:
+        return old_id == new_id
+    return (bool(old_text and old_text == new_text)
             or (min(len(old_text), len(new_text)) >= 12
                 and (old_text in new_text or new_text in old_text)))
 
@@ -390,16 +425,34 @@ def check_writes():
         if not isinstance(proposal, list) or any(not isinstance(item, dict) for item in proposal):
             raise ClaimSourceError("invalid proposal")
     except (OSError, ValueError, TypeError, RecursionError):
-        return error("source_unavailable")
+        return deny_write("invalid_record") if strict_context() else error("source_unavailable")
 
     try:
-        _, items = database_roadmap(session)
+        # A session using the default database may not clear its persisted list.
+        if not proposal and not strict_context() and "TODO_GATE_DB" not in os.environ:
+            return deny("dropped_item")
+        _, head, items = database_roadmap(session, completed_only=True)
+        parent = os.environ.get("TODO_GATE_PARENT")
+        if parent and parent != head:
+            return deny_write("stale_parent")
+        if strict_context() or any(is_versioned(row) for row in (*items, *proposal)):
+            return roadmap_write(session, head, items, proposal)
+        for row in proposal:
+            if ("TODO_GATE_EVIDENCE_ROOT" in os.environ and row.get("status") in TERMINAL
+                    and not nonblank(row.get("id"))):
+                return deny_write("id_required")
+            if not nonblank(row.get("content")) or row.get("status", "pending") not in STATUSES:
+                return deny_write("invalid_record")
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
         elif not retains_open_items(items, proposal):
             return deny("dropped_item")
         return 0
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+    except sqlite3.Error:
+        return deny_write("db_unreadable") if strict_context() else deny("source_unavailable")
+    except (OSError, ValueError, TypeError, RecursionError):
+        if strict_context():
+            return deny_write("invalid_record")
         return deny("source_unavailable")
 
 
