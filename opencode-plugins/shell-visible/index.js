@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { resolve } from "node:path";
 
 const switchFile = "/root/workspaces/tools/state/shell-visible.off";
+const warningLog = "/root/workspaces/tools/state/shell-visible.log";
 const database = "/root/.local/share/opencode/opencode.db";
 const leadSessions = new Map();
 const detachProgram = /^(?:setsid|nohup|daemonize|systemd-run|disown)$/;
@@ -59,7 +60,12 @@ function sedDestinations(args) {
   return inPlace ? operands.slice(hasScript ? 0 : 1).filter((arg) => arg !== "-") : [];
 }
 
-function commandDestinations([program, ...args]) {
+function isSecretPath(path, directory) {
+  return typeof path === "string" && path.length > 0 &&
+    /(?:^|\/)secrets(?:\/|$)/.test(resolve(directory ?? process.cwd(), path.replace(/^~\//, "/root/")));
+}
+
+function commandDestinations([program, ...args], includeSecretOnlyWriters) {
   switch (program) {
     case "cp":
     case "mv":
@@ -72,6 +78,10 @@ function commandDestinations([program, ...args]) {
       return args.filter((arg, index) =>
         arg === "-" || !arg.startsWith("-") || (optionsEnd !== -1 && index > optionsEnd));
     }
+    case "mkdir":
+    case "touch":
+    case "truncate":
+      return includeSecretOnlyWriters ? args.filter((arg) => !arg.startsWith("-")) : [];
     default:
       return [];
   }
@@ -117,7 +127,7 @@ function* destinationTokens(command) {
   }
 }
 
-function* shellDestinations(command) {
+function* shellDestinations(command, includeSecretOnlyWriters = false) {
   const tokens = [...destinationTokens(command)];
   let words = [];
   for (let index = 0; index < tokens.length; index += 1) {
@@ -130,7 +140,7 @@ function* shellDestinations(command) {
       if (write && !descriptor) yield [target, true];
       index += 1;
     } else if (separator) {
-      for (const target of commandDestinations(words)) yield [target, words[0] !== "install"];
+      for (const target of commandDestinations(words, includeSecretOnlyWriters)) yield [target, words[0] !== "install"];
       words = [];
     } else if (word !== undefined) {
       if (!words.length && /^[a-zA-Z_]\w*=/.test(word)) continue;
@@ -138,7 +148,7 @@ function* shellDestinations(command) {
       words.push(words.length ? literal : literal.split("/").at(-1));
     }
   }
-  for (const target of commandDestinations(words)) yield [target, words[0] !== "install"];
+  for (const target of commandDestinations(words, includeSecretOnlyWriters)) yield [target, words[0] !== "install"];
 }
 
 function shellWriteDenial(command, directory) {
@@ -227,26 +237,44 @@ function* shellCommands(tokens) {
   if (words.length) yield words;
 }
 
-function commandBypassesGitHooks([program, ...args]) {
-  if (program !== "git") return false;
+function gitDenial(args) {
+  const hooksBypass = ["hooks_bypass", "git hooks cannot be bypassed; commit through the normal path"];
+  const mutation = ["git_mutation", "use an authorized form for Git mutations"];
 
   let index = 0;
   while (args[index]?.startsWith("-")) {
     const option = args[index++];
-    if (option === "-c" && /^core\.hooksPath=/i.test(args[index])) return true;
+    if (/^(?:-c|--config-env=)core\.hooksPath=/i.test(option) ||
+        (["-c", "--config-env"].includes(option) && /^core\.hooksPath=/i.test(args[index]))) return hooksBypass;
     if (["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"].includes(option)) index += 1;
   }
 
   const subcommand = args[index++];
-  if (subcommand !== "commit" && subcommand !== "push") return false;
+  const operands = args.slice(index);
+  if (/^(?:clean|filter-repo|filter-branch|revert|restore|rm|stash)$/.test(subcommand) ||
+      (subcommand === "reset" && operands.includes("--hard")) ||
+      (subcommand === "checkout" && (operands.includes("--") || operands.includes(".") || operands.some((arg) => arg.includes("opencode"))) &&
+        !(operands[0] === "-b" && operands[1]?.includes("wip-snapshot"))) ||
+      (subcommand === "worktree" && operands[0] === "remove")) return mutation;
+  if (subcommand === "config" && operands.some((arg) => /^core\.hooksPath$/i.test(arg)) &&
+      operands.join(" ") !== "--global core.hooksPath /root/workspaces/projects/.githooks" &&
+      !operands.includes("--get")) return hooksBypass;
+  if (subcommand !== "commit" && subcommand !== "push") return;
   const valueOptions = subcommand === "commit"
     ? ["-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message", "-t", "--template", "--author", "--date", "--fixup", "--squash", "--cleanup", "--trailer", "--pathspec-from-file"]
     : ["--repo", "--receive-pack", "--exec", "-o", "--push-option"];
   for (; index < args.length && args[index] !== "--"; index += 1) {
-    if (args[index] === "--no-verify") return true;
+    if (args[index] === "--no-verify" || (subcommand === "commit" && args[index] === "-n")) return hooksBypass;
+    if (subcommand === "push" && /^(?:--force(?:-|=|$)|-[a-zA-Z]*f[a-zA-Z]*$|\+)/.test(args[index])) {
+      return ["force_push", "force-push is prohibited"];
+    }
     if (valueOptions.includes(args[index])) index += 1;
   }
-  return false;
+  if (subcommand === "push") {
+    const remoteIndex = operands.findIndex((arg) => !["-u", "-q", "--quiet", "--set-upstream"].includes(arg));
+    const refs = operands.slice(remoteIndex + 1);
+    if (operands[remoteIndex] !== "origin" || !refs.length || refs.some((ref) => /^(?:[-+])|:/.test(ref))) return mutation;
+  }
 }
 
 function readSessionParent(sessionID) {
@@ -271,15 +299,19 @@ function isLeadSession(sessionID) {
   }
 }
 
-function findDenial(input, output, ctx) {
-  if (process.env.SHELL_VISIBLE_OFF === "1" || fs.existsSync(switchFile)) return;
+function visibilityDisabled() {
+  return process.env.SHELL_VISIBLE_OFF === "1" || fs.existsSync(switchFile);
+}
 
+function findFinding(input, output, ctx) {
   const tool = input?.tool ?? input?.name;
   const directory = input?.directory ?? input?.cwd ?? ctx?.directory ?? ctx?.cwd;
+  const secretWrite = ["secret_write", "writing to secrets is prohibited"];
   if (tool === "write" || tool === "edit") {
     const path = output?.args?.filePath ?? output?.args?.path ?? input.args?.filePath ?? input.args?.path;
-    if (isProtectedPath(path, directory) && isLeadSession(input.sessionID)) {
-      return ["lead_tool_write", "delegate repo writes to codex-role builder"];
+    if (isSecretPath(path, directory)) return secretWrite;
+    if (!visibilityDisabled() && isProtectedPath(path, directory) && isLeadSession(input.sessionID)) {
+      return ["lead_tool_write", "delegate repo writes to codex-role builder", `${tool} ${path}`];
     }
     return;
   }
@@ -292,46 +324,69 @@ function findDenial(input, output, ctx) {
 
   const tokens = [...command.matchAll(writeToken)];
   const commands = [...shellCommands(tokens)];
+  for (const [program, ...operands] of commands) {
+    if (program === "rm") return ["unsafe_remove", "use safe-delete for file deletion"];
+    if (/^(?:kill|killall|pkill)$/.test(program) && !(program === "kill" && operands[0] === "-0")) {
+      return ["agent_stop", "stopping processes requires operator authorization"];
+    }
+    if (program === "git") {
+      const finding = gitDenial(operands);
+      if (finding) return finding;
+    }
+  }
+  for (const [path] of shellDestinations(command, true)) {
+    if (isSecretPath(path, directory)) return secretWrite;
+  }
+
+  if (visibilityDisabled()) return;
   if (commands.some(([program]) => detachProgram.test(program))) {
-    return ["detach", "keep the process attached to the Shell"];
+    return ["detach", "keep the process attached to the Shell", command];
   }
   if (args.background !== true && commands.some(([program, subcommand]) =>
     codexProgram.test(program) || (program === "codex" && subcommand === "exec")
   )) {
-    return ["codex_foreground", "retry with background: true"];
+    return ["codex_foreground", "retry with background: true", command];
   }
 
   if (tokens.some(([, , , separator]) => separator === "&")) {
-    return ["background_chain", "use the Shell background option"];
+    return ["background_chain", "use the Shell background option", command];
   }
 
   if (isLeadSession(input.sessionID)) {
     const writeDenial = shellWriteDenial(command, directory);
-    if (writeDenial) return writeDenial;
+    if (writeDenial) return [...writeDenial, command];
   }
 
   if (commands.some(commandUsesLauncher)) {
-    return ["launcher", "start long-lived processes outside the agent: they are operator-owned services"];
-  }
-  if (commands.some(commandBypassesGitHooks)) {
-    return ["hooks_bypass", "git hooks cannot be bypassed; commit through the normal path"];
+    return ["launcher", "start long-lived processes outside the agent: they are operator-owned services", command];
   }
 }
 
 function beforeExecute(input, output, ctx) {
-  let denial;
+  let finding;
   try {
-    denial = findDenial(input, output, ctx);
+    finding = findFinding(input, output, ctx);
   } catch {
     return;
   }
 
-  if (denial) {
-    const [code, reason] = denial;
-    const error = new Error(`VISIBLE[DENY] ${code}: ${reason}`);
-    error.code = code;
-    throw error;
+  if (!finding) return;
+  // Class B includes the operation for logging. Class A is denied in every mode.
+  const [code, reason, operation] = finding;
+  if (operation !== undefined && process.env.GATES_MODE !== "strict") {
+    const warning = `VISIBLE[WARN] ${code}: ${operation}\n`;
+    process.stderr.write(warning);
+    try {
+      fs.appendFileSync(warningLog, warning, { mode: 0o600 });
+    } catch {
+      process.stderr.write("VISIBLE[WARN] could not write shell-visible.log\n");
+    }
+    return;
   }
+
+  const error = new Error(`VISIBLE[DENY] ${code}: ${reason}`);
+  error.code = code;
+  throw error;
 }
 
 export function createHooks(ctx) {

@@ -69,7 +69,9 @@ async function main() {
   );
 
   const originalSwitch = process.env.SHELL_VISIBLE_OFF;
+  const originalMode = process.env.GATES_MODE;
   delete process.env.SHELL_VISIBLE_OFF;
+  process.env.GATES_MODE = "strict";
   let fileSwitch = false;
   let failSwitchCheck = false;
   const exists = mock.method(fs, "existsSync", (path) => {
@@ -107,6 +109,57 @@ async function main() {
     ["Git no-verify denied", () => {
       for (const command of ["git commit --no-verify -m x", "git push --no-verify -u origin x"]) {
         deny("hooks_bypass", () => shell(command), "git hooks cannot be bypassed; commit through the normal path");
+      }
+    }],
+    ["hard denials in warn and strict", () => {
+      try {
+        for (const mode of ["warn", "strict"]) {
+          process.env.GATES_MODE = mode;
+          deny("unsafe_remove", () => shell("rm -rf /tmp/example"));
+          deny("unsafe_remove", () => shell("nohup task; /bin/rm -rf /tmp/example"));
+          deny("hooks_bypass", () => shell(`${repositoryRedirect}; git -c core.hooksPath=/dev/null commit -m x`, false, "build-session"));
+          deny("hooks_bypass", () => shell("git push --no-verify origin topic"));
+          deny("force_push", () => shell("git -C /tmp/repo push --force-with-lease origin topic"));
+          deny("force_push", () => shell("git push origin +topic"));
+          deny("git_mutation", () => shell("git reset --hard"));
+          deny("git_mutation", () => shell("git push unexpected topic"));
+          deny("agent_stop", () => shell("pkill codex"));
+          deny("secret_write", () => shell('echo hi > "$OUT"; echo hi > ../secrets/example', false, "build-session"));
+          deny("secret_write", () => write("worker-session", "/root/workspaces/secrets/example"));
+          assert.doesNotThrow(() => shell("safe-delete /tmp/example"));
+        }
+      } finally {
+        process.env.GATES_MODE = "strict";
+      }
+    }],
+    ["warn and default allow writes and log the operation", () => {
+      const stderr = mock.method(process.stderr, "write", () => true);
+      const append = mock.method(fs, "appendFileSync", () => {});
+      try {
+        for (const mode of ["warn", "", undefined]) {
+          if (mode === undefined) delete process.env.GATES_MODE;
+          else process.env.GATES_MODE = mode;
+          for (const [code, command] of [
+            ["lead_write", repositoryRedirect],
+            ["write_unknown", 'echo hi > "$OUT"'],
+            ["codex_foreground", "codex exec task"],
+          ]) {
+            const warning = `VISIBLE[WARN] ${code}: ${command}\n`;
+            assert.doesNotThrow(() => shell(command, false, "build-session"));
+            assert.equal(stderr.mock.calls.at(-1)?.arguments[0], warning);
+            assert.deepEqual(append.mock.calls.at(-1)?.arguments.slice(0, 2), [
+              "/root/workspaces/tools/state/shell-visible.log", warning,
+            ]);
+          }
+        }
+        assert.equal(stderr.mock.callCount(), 9);
+        process.env.GATES_MODE = "strict";
+        deny("lead_write", () => shell(repositoryRedirect, false, "build-session"));
+        assert.equal(append.mock.callCount(), 9);
+      } finally {
+        append.mock.restore();
+        stderr.mock.restore();
+        process.env.GATES_MODE = "strict";
       }
     }],
     ["ordinary Git commit allowed", () => assert.doesNotThrow(() => {
@@ -451,6 +504,8 @@ async function main() {
     database.mock.restore();
     if (originalSwitch === undefined) delete process.env.SHELL_VISIBLE_OFF;
     else process.env.SHELL_VISIBLE_OFF = originalSwitch;
+    if (originalMode === undefined) delete process.env.GATES_MODE;
+    else process.env.GATES_MODE = originalMode;
   }
   console.log(`shell-visible-test: ${cases.length - failed} passed, ${failed} failed`);
   process.exitCode = failed === 0 ? 0 : 1;
