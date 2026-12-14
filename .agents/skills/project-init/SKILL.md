@@ -35,6 +35,23 @@ The project is only the current directory (`.`). From the project root, run `/ro
 - The split is recorded in `docs/decisions/context-spend.md` and in the constitution section `Контекст и локальные правила проекта` (version 1.7.0).
 - Re-running on a project that already satisfies a rule changes nothing for that rule and records it as satisfied.
 
+## Typed local rules
+
+Only `project-init` writes this section in the project's `AGENTS.md`. After the status checks, inspect the live section in that file. If it is absent during FULL initialization, use the runner's `--dry-run` preview to insert it exactly once before calling the runner in FULL. During contract re-sync, read the current global contract version from the file used by `init-flag` and update the existing section in place. Preserve unrelated sections and carry the typed section forward if a scaffold template supplies additional content for `AGENTS.md`. Use the generated check and protected path when no project-specific entries apply.
+
+```markdown
+## Local rules (contract v<N>)
+- global: <path>@<version>
+- check: <command> [slow=<seconds>]
+- never-copy: <path>
+```
+
+Supply exactly 1 `global` record. Its absolute path and version must match the global initialization contract used by `init-flag`. Supply at least 1 `check` and 1 `never-copy` record. Each `never-copy` takes 1 literal path without spaces. Prefix a single-component name without an extension with `./`. A path to an executable command in `never-copy` is refused.
+
+Commands belong in `check` records. Quote arguments as needed. The runner executes the command and its arguments directly from the project root. For shell syntax, explicitly invoke the shell. The optional final `slow=<seconds>` sets a positive whole-second time limit. The default is 60 seconds. Each command must exit 0 within its limit.
+
+`--dry-run` previews the block and checks its structure when present. It creates no project files or analysis artifacts and does not execute project commands. FULL validates the installed block and runs every declared check in record order before producing artifacts. If checks fail, the runner reports the first failure in record order. Refusals exit 2 with `RULES_BLOCK_MISSING`, `RULES_BLOCK_DUPLICATED`, `RULES_FIELD_UNKNOWN`, `RULES_COMMAND_MISSING`, `RULES_COMMAND_FAILED`, `RULES_COMMAND_TIMEOUT`, or `GLOBAL_COPY_DETECTED`. A sentence copied from the global contract belongs behind the `global` link and triggers `GLOBAL_COPY_DETECTED` even if it appears inside a typed record.
+
 ## Result and output channels
 
 Evaluate 4 facts independently: checker verdict (`READY`, `NEEDS`, `INVALID`, `CONFLICT`, `OFF`), runner exit code, stdout, and stderr. Read the verdict from `PROJECT-INIT ... verdict=...`; the process code is the command exit status; `PASSPORT` is only the stdout line when the runner reaches that print. stderr does not replace the verdict, stdout, or exit code.
@@ -54,7 +71,7 @@ If directory creation fails (`mkdir -p "$id_dir"` or `mkdir "$candidate"`), the 
 
 `PASSPORT: ...` is printed to stdout. The external `report.md` contains the heading `Project initialization report` and fields `Generated`, `Root`, `Verdict`, `Class`, and, when there is a diagnosis, `Diagnosis`. `proposal.json` contains `schema_version`, `rules_version`, `root`, `inputs`, `class`, `findings`, `open_questions`, and `reused_from`; `open_questions` starts as an empty list. The runner creates and validates these artifacts and finds/reuses prior analyses. Reuse requires a valid proposal with matching root, class, and inputs, a nonempty `report.md`, and `content_budget_exceeded=false`; `inputs` includes `tree_truncated`, so a truncated fingerprint is reused only when that value is identical (`bin/project-init-run:144,158-201,225-240` and `bin/_project_init.py`). For an existing project in `FULL`, create `architecture.md`, `gaps.md`, and an empty `files/`; the runner does not write materials into `files/` or produce a destination map.
 
-Code `2` can mean a command-interface error or `INVALID` in `FULL`; distinguish them using “Result and output channels.” Checker-code/verdict mapping is shown in `/root/workspaces/tools/bin/project-init-run:41-45`. `--dry-run` places analysis outside the project. The only permitted `.gitignore` change is inserting the managed block from `/root/workspaces/tools/templates/gitignore.baseline` as described in “FULL: existing project,” and all other `.gitignore` changes are forbidden.
+Code `2` can mean a command-interface error, an `INVALID` checker verdict, or a rules refusal. Use the runner's reported verdict or refusal code to distinguish them. FULL places analysis outside the project. The only permitted `.gitignore` change is inserting the managed block from `/root/workspaces/tools/templates/gitignore.baseline` as described in “FULL: existing project,” and all other `.gitignore` changes are forbidden.
 
 ## Proposals: --logs is the only channel
 
@@ -100,9 +117,9 @@ Before choosing a branch, call:
 Parse the JSON and exit code. Apply these rules:
 
 - `OFF`: stop immediately without questions or writes.
-- `INVALID` or `CONFLICT`: in `FULL`, stop with the diagnosis from JSON; do not fix or write anything in the project. In dry-run, record the state and diagnosis in the external report.
+- `INVALID` or `CONFLICT`: in `FULL`, stop with the diagnosis from JSON; do not fix or write anything in the project. In dry-run, read the diagnosis from the runner output.
 - `READY` and `NEEDS`: continue classifying contents. `NEEDS` alone does not mean the project is empty.
-- Unknown checker status, invalid JSON, or checker failure: `FULL` stops with a diagnosis and writes nothing; `DRY-RUN` may write only an external diagnostic report, then reports failure.
+- Unknown checker status, invalid JSON, or checker failure: report the diagnostic and stop without writes.
 
 For `AGENTS.md`, the checker uses `.agent/init.json` key `agents_max_lines`; if missing or invalid, the default limit is 120 lines. If required contract rules are missing from the indexed `AGENTS.md`, the checker reports readiness reason `index_missing_rules`; treat it as a conflict requiring diagnosis and do not fix it automatically.
 
@@ -113,7 +130,7 @@ When the verdict is `READY` and the recorded stack contains `pending-decision`, 
 ## Classification
 
 The cascade runs only over the gaps recorded in the previous run's `gaps.md`.
-Scan only the project root and contents; do not follow external directories or links. Exclude `.git/` and your confirmed artifacts (which are outside the project in any case). The root is empty if no objects remain after excluding `.git/`. A `README`, any user file, unknown object, user content in `.agent-work/`, or any other content means this is an existing project. Preserve the list of checked inputs and their fingerprints.
+Scan only the project root and contents; do not follow external directories or links. Exclude `.git/` and your confirmed artifacts (which are outside the project in any case). For FULL classification, also exclude an `AGENTS.md` that consists only of the validated local rules block. The root is empty if no objects remain after these exclusions. A `README`, any user file, unknown object, user content in `.agent-work/`, or any other content means this is an existing project. Preserve the list of checked inputs and their fingerprints.
 
 Before recording a stack, read `references/stacks-and-practices.md` for stack guidance and how to obtain a ready solution with a citation. The stack templates are `agents-php.md`, `agents-python.md`, `agents-go.md`, and `agents-js.md`. When writing the project `AGENTS.md`, add only project facts and never restate a global rule.
 Методология контура — `projects/docs/methodology/20261211-method-catalog.md`; перед планированием проекта выбери метод из неё и назови его в паспорте.
@@ -144,7 +161,7 @@ Use the following priority 6.3 checks on normalized JSON intake evidence. Requir
 
 Apply [Shared FULL intake](#shared-full-intake) before choosing a design for the existing project.
 
-For an existing project, changes to contents are limited to the following baseline step and the 2 metadata writes permitted above when their conditions are met.
+For an existing project, changes to contents are limited to the following baseline step and the metadata writes permitted above when their conditions are met.
 
 - Insert the managed block from `/root/workspaces/tools/templates/gitignore.baseline` into the project `.gitignore` when it is absent.
 
