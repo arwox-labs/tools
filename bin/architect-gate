@@ -15,6 +15,7 @@ ARCHITECT_RULE_SUFFIX = "/architect-confirmation.md"
 PROTECTED_ROOTS = ("/root/.config/opencode/", "/root/.codex/", "/root/.agents/")
 CONFIG_PREFIXES = (".config/opencode/", ".codex/", ".agents/")
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+GLOBAL_DECISIONS = Path("/root/workspaces/projects/docs/decisions")
 
 
 def protected_path(path, repo, config):
@@ -96,6 +97,76 @@ def file_hash(path):
     return digest.hexdigest()
 
 
+def atom_field(lines, key):
+    values = [line.partition(":")[2].strip() for line in lines if line.startswith(key + ":")]
+    if len(values) != 1 or not values[0]:
+        raise ValueError(f"expected exactly one {key} field")
+    return values[0]
+
+
+def atom_verdict(project, atom, digest):
+    suffix = f"-architect-approve-{atom}.md"
+    decisions = []
+    roots = ((project / "docs/decisions").resolve(), GLOBAL_DECISIONS.resolve())
+    for directory in dict.fromkeys(roots):
+        try:
+            for path in directory.iterdir():
+                if path.name.endswith(suffix) and len(path.name) == len(suffix) + 5:
+                    decisions.append(path)
+        except FileNotFoundError:
+            continue
+    if not decisions:
+        return 1, "no architect decision"
+    if len(decisions) != 1:
+        return 1, "multiple architect decisions"
+    path = decisions[0]
+    if not path.is_file():
+        raise OSError(f"not a regular decision file: {path}")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    verdict = atom_field(lines, "VERDICT")
+    expected_digest = atom_field(lines, "sha256")
+    expected_project = Path(atom_field(lines, "project")).resolve()
+    if verdict not in ("APPROVED", "REJECTED") or not SHA256.fullmatch(expected_digest):
+        raise ValueError(f"invalid decision fields in {path}")
+    if verdict == "REJECTED":
+        return 1, "architect rejected atom"
+    if expected_project != project:
+        return 1, "project mismatch"
+    if expected_digest.lower() != digest:
+        return 1, "card sha256 mismatch"
+    return 0, "matching architect approval"
+
+
+def atom_gate(args):
+    atom = digest = "-"
+    try:
+        if args.atom is None or args.project is None or args.staged or args.paths or args.verdict:
+            raise ValueError("use --atom CARD --project DIR separately from legacy checks")
+        if not args.atom.is_file():
+            raise OSError(f"not a regular card file: {args.atom}")
+        card = args.atom.read_bytes()
+        digest = hashlib.sha256(card).hexdigest()
+        lines = card.decode("utf-8").splitlines()
+        if any(line.startswith("id:") for line in lines):
+            candidate = atom_field(lines, "id")
+        else:
+            heading = re.fullmatch(r"# Atom:\s*(.+)", lines[0]) if lines else None
+            candidate = re.sub(r"[\W_]+", "-", heading[1].lower()).strip("-") if heading else ""
+        if not re.fullmatch(r"\w[\w.-]*", candidate):
+            raise ValueError("invalid or missing atom ID")
+        atom = candidate
+        project = args.project.resolve(strict=True)
+        if not project.is_dir():
+            raise OSError(f"not a project directory: {project}")
+        code, reason = atom_verdict(project, atom, digest)
+    except (OSError, ValueError, RuntimeError) as error:
+        code, reason = 2, str(error)
+    status = ("APPROVED", "REJECTED", "INVALID")[code]
+    print(f"ARCH-GATE: {code} {reason}", file=sys.stderr)
+    print(f"ARCH-GATE: {status} atom={atom} sha={digest}")
+    return code
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Require an architect verdict for protected OpenCode changes, including bin/architect-*.",
@@ -108,8 +179,13 @@ def main():
         help="verdict file (default: newest docs/codex-audit/*/*.architect.md in the repository)",
     )
     parser.add_argument("--staged", action="store_true", help="check protected Git index entries")
+    parser.add_argument("--atom", type=Path, metavar="CARD", help="check an atom's architect approval")
+    parser.add_argument("--project", type=Path, metavar="DIR", help="project directory for --atom")
     parser.add_argument("paths", metavar="path", nargs="*", help="working-tree paths to check")
     args = parser.parse_intermixed_args()
+
+    if args.atom is not None or args.project is not None:
+        return atom_gate(args)
 
     try:
         repo = args.repo.resolve(strict=True)
