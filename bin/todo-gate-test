@@ -140,7 +140,8 @@ def delayed_claim(*args, **kwargs):
     import time
     time.sleep(60)
 def connect(path, *args, **kwargs):
-    if path == directory + '/todo-gate-claims.sqlite':
+    if path in (directory + '/todo-gate-claims.sqlite',
+                'file:' + directory + '/todo-gate-claims.sqlite?mode=ro'):
         path = claims
     if '/root/.local/share/opencode/opencode.db' in path:
         assert path == 'file:/root/.local/share/opencode/opencode.db?mode=ro' and kwargs.get('uri')
@@ -335,10 +336,10 @@ class ClosureCase:
         env.update(extra or {})
         return env
 
-    def run(self, mode, rows=None, *, env=None, session=None, timeout=6):
+    def run(self, mode, rows=None, *, env=None, session=None, timeout=6, claims=":memory:"):
         return self.run_cli([mode, "--session", session or self.session],
                             stdin=json.dumps(rows).encode(), timeout=timeout,
-                            extra=self.env() if env is None else env)
+                            extra=self.env() if env is None else env, claims=claims)
 
     def expect(self, condition, message):
         check(f"{self.session} {message}", condition, True)
@@ -549,7 +550,7 @@ def e03(f):
              "replacement batch did not publish all rows together")
 
 
-def e04(f):
+def e04(f, plain):
     first = roadmap_item(1)
     f.accept_plan([first])
     f.start([first])
@@ -582,6 +583,48 @@ def e04(f):
              and stored[0][:4] == (f.session, first["id"], str(path), digest)
              and before <= stored[0][4] <= after, "plain path digest journal")
     f.claim("plain path cannot authorize delivery", "evidence_required")
+
+    row = dict(content="Close schema-only roadmap item", status="in_progress", priority="high")
+    terminal = dict(row, status="completed")
+    plain.plan_path.write_text(json.dumps(dict(session=plain.session, baseline=[row],
+                                               additions=[], criteria={})))
+    plain.start([row])
+    plain.write("empty supplied receipts", [dict(terminal, evidence=[])], "evidence_required")
+    plain.write("invalid supplied path", [dict(terminal, evidence=str(plain.path / "missing"))],
+                "evidence_path_absent")
+    journal = plain.path / "todo-gate-claims.sqlite"
+    with closing(sqlite3.connect(journal)) as db, db:
+        db.execute("""CREATE TABLE evidence_journal (
+                       session TEXT NOT NULL, item TEXT NOT NULL, path TEXT NOT NULL,
+                       sha256 TEXT NOT NULL, ts REAL NOT NULL
+                   )""")
+        db.execute("INSERT INTO evidence_journal VALUES (?, ?, ?, ?, ?)", stored[0])
+
+    plain.write("schema-only closure", [terminal], claims=str(journal))
+    plain.claim("unproven closure blocks claims before publication", "unproven_items",
+                claims=str(journal))
+    plain.seed([terminal], 2)
+    plain.claim("unproven closure blocks delivery", "unproven_items", claims=str(journal))
+    plain.write("unproven terminal is immutable", [dict(terminal, status="failed")],
+                "terminal_immutable")
+    with closing(sqlite3.connect(journal)) as db:
+        rows = db.execute("SELECT session, item, path, sha256, ts, reason "
+                          "FROM evidence_journal ORDER BY rowid").fetchall()
+    plain.expect(len(rows) == 2 and rows[0] == (*stored[0], None)
+                 and rows[1][:4] == (plain.session, row["content"], "", None)
+                 and rows[1][-1] == "unproven", "migration preserves receipts and records unproven")
+    f.claim("another session's unproven item leaves claim result intact", "evidence_required",
+            claims=str(journal))
+
+    legacy = dict(row, content="Close without an explicit plan")
+    plain.plan_path.unlink()
+    plain.seed([legacy], 3)
+    plain.write("schema-only closure without explicit plan", [dict(legacy, status="completed")],
+                claims=str(journal))
+    with closing(sqlite3.connect(journal)) as db:
+        count = db.execute("SELECT count(*) FROM evidence_journal WHERE session = ? "
+                           "AND sha256 IS NULL AND reason = 'unproven'", (plain.session,)).fetchone()
+    plain.expect(count == (2,), "schema-only legacy closure recorded as unproven")
 
 
 def e05(f):
@@ -685,6 +728,8 @@ def run_closure(directory, run, seed_roadmap, env):
             fixtures = [fixture(name)]
             if case is e07:
                 fixtures.append(fixture("E07-complete"))
+            if case is e04:
+                fixtures.append(fixture("E04-plain"))
             case(*fixtures)
         except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             check(name, str(exc), "fixture completed")
@@ -702,7 +747,8 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     env = {k: v for k, v in os.environ.items() if not k.startswith(excluded)}
     env.update(TODO_GATE_DB=str(db_path), OPENCODE_SESSION_ID='S')
 
-    def run(args=(), record=None, stdin=b'', extra=None, closed_stdin=False, fault='', timeout=5):
+    def run(args=(), record=None, stdin=b'', extra=None, closed_stdin=False, fault='', timeout=5,
+            claims=':memory:'):
         call_env = dict(env, **(extra or {}))
         # TemporaryFile prevents pipe capacity deadlocks; only child fd 3 is read.
         with tempfile.TemporaryFile() as source:
@@ -715,7 +761,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                 script += ' 0<&-'
             # Standalone probes check verdicts without publishing a revision.
             result = subprocess.run(['bash', '-c', script, '_', str(fd), sys.executable, '-c',
-                                     launcher, gate, tmp, fault, ':memory:', *args],
+                                     launcher, gate, tmp, fault, str(claims), *args],
                                     pass_fds=(fd,), input=stdin, env=call_env,
                                     capture_output=True, timeout=timeout)
         return result.returncode, result.stdout.decode(), result.stderr.decode()
