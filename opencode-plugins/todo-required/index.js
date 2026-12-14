@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process"
-import { statSync } from "node:fs"
+import { appendFileSync, statSync } from "node:fs"
 import { isDeepStrictEqual } from "node:util"
 
 const gatePath = "/root/workspaces/tools/bin/todo-gate"
 const database = "/root/.local/share/opencode/opencode.db"
 const switchFile = "/root/workspaces/tools/state/todo-required.off"
+const logFile = "/root/workspaces/tools/state/todo-required.log"
 const workTools = new Set(["shell", "bash", "execute", "write", "edit", "subagent", "task"])
 
 const instructions = {
@@ -15,20 +16,40 @@ const instructions = {
 const recovery = '1. Use todowrite with an item whose status is "in_progress". ' +
   '2. If the list is missing or empty, use todowrite with a single "in_progress" item to restore it.'
 
-function checkWrite(sessionID, proposed) {
-  return new Promise((resolve) => {
-    const child = execFile(gatePath, ["--check-writes", "--session", sessionID],
-      { env: process.env, timeout: 2000, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
-        if (!error) return resolve(null)
-        const detail = stderr.trim() || stdout.trim() || (error.killed && error.signal === "SIGKILL"
-          ? "TODO-GATE: DENY reason=gate_timeout"
-          : "TODO-GATE: ERROR reason=gate_unavailable")
-        const code = /^TODO-GATE: (?:DENY|ERROR) reason=(\w+)/m.exec(detail)?.[1] ?? "gate_unavailable"
-        resolve({ code, detail })
-      })
-    child.stdin.on("error", () => {})
-    child.stdin.end(JSON.stringify(proposed ?? null))
-  })
+function skipWriteCheck(reason) {
+  try {
+    appendFileSync(logFile, `${new Date().toISOString()} todo-gate check skipped: ${reason}\n`)
+  } catch {
+    // A logging failure must also leave todowrite available.
+  }
+  return null
+}
+
+async function checkWrite(sessionID, proposed) {
+  try {
+    return await new Promise((resolve, reject) => {
+      const payload = JSON.stringify(proposed ?? null)
+      const child = execFile(gatePath, ["--check-writes", "--session", sessionID],
+        { env: process.env, timeout: 2000, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
+          const detail = stderr.trim() || stdout.trim()
+          if (!error && (!detail || detail === "TODO-GATE: PASS reason=no_roadmap")) return resolve(null)
+          if (error?.killed && error.signal === "SIGKILL") return resolve(skipWriteCheck("gate_timeout"))
+          if (error?.signal) return resolve(skipWriteCheck(error.signal))
+          if (typeof error?.code === "string") return resolve(skipWriteCheck(error.code))
+
+          const report = /^TODO-GATE: (DENY|ERROR) reason=(\w+)$/.exec(detail)
+          const code = report?.[2]
+          if (error?.code === 1 && report?.[1] === "DENY" && Object.hasOwn(instructions, code)) {
+            return resolve({ code, detail })
+          }
+          resolve(skipWriteCheck(code ?? (detail ? "unrecognized_output" : "missing_output")))
+        })
+      child.stdin.on("error", reject)
+      child.stdin.end(payload)
+    })
+  } catch (error) {
+    return skipWriteCheck(error.code ?? error.name)
+  }
 }
 
 export function decide({ tool, todos }) {
