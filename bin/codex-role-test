@@ -292,7 +292,9 @@ write_card empty $'## Allowed files\n- no paths here\n## Notes\n- `ignored.txt`'
 legacy_lock=$tmp/project/.agent-work/codex-role.lock
 printf '%s\n' "$$" >"$legacy_lock"
 output=$(run_builder first CODEX_LOCK_WAIT=0 2>&1); rc=$?
-check "$( [[ $rc -eq 3 && "$output" == "lock busy (pid $$)" && $(cat "$legacy_lock") == "$$" && ! -e "$tmp/first.args" ]] && echo 1 || echo 0 )" \
+# The architect gate can emit warnings before the lock check (ffec682).
+check "$( [[ $rc -eq 3 && $(cat "$legacy_lock") == "$$" && ! -e "$tmp/first.args" ]] &&
+    grep -Fxq -- "lock busy (pid $$)" <<< "$output" && echo 1 || echo 0 )" \
     'legacy lock without CODEX_LOCK_SCOPE'
 output=$(run_builder first CODEX_ROLE_TIMEOUT=1 2>&1); rc=$?
 check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ! -e "$tmp/first.args" ]] && echo 1 || echo 0 )" \
