@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,6 +13,7 @@ const gateURL = new URL("../opencode-plugins/todo-gate/index.js", import.meta.ur
 const fixtureURL = "data:text/javascript," + encodeURIComponent(`
   export const fixture = {}
   export const statSync = (...args) => fixture.stat(...args)
+  export const appendFileSync = (...args) => fixture.append(...args)
   export const DatabaseSync = function (...args) { return fixture.open(...args) }
   export const execFile = (...args) => fixture.execFile(...args)
   export default { statSync }
@@ -42,6 +43,11 @@ db.exec(`
 
 const opens = []
 const switchFile = join(temp, "todo-required.off")
+const logFile = join(temp, "todo-required.log")
+fixture.append = (path, line) => {
+  assert.equal(path, "/root/workspaces/tools/state/todo-required.log")
+  appendFileSync(logFile, line)
+}
 fixture.stat = (path, options) => {
   if (path === "/root/workspaces/tools/state/gate.off") {
     return statSync(join(temp, "gate.off"), options)
@@ -97,11 +103,6 @@ const droppedItem = {
   code: "dropped_item",
   message: /\nTODO-GATE: DENY reason=dropped_item\b/,
 }
-const unreadableDatabase = {
-  code: "db_unreadable",
-  message: /^TODO-REQUIRED\[DENY\]: db_unreadable: TODO-GATE: DENY reason=db_unreadable$/,
-}
-
 function seed(sessionID, time, status, todos, name = "todowrite", type = "tool") {
   db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, 0, ?)").run(
     sessionID, type, time, time, JSON.stringify({ name, state: { status, input: { todos } } }),
@@ -155,6 +156,7 @@ await check("a top-level session with an empty list is denied", async () => {
 })
 
 await check("other tools are always allowed", async () => {
+  assert.deepEqual([...callbacks.keys()], ["execute.before", "execute.after"])
   const openCount = opens.length
   for (const tool of ["read", "todowrite", "webfetch"]) {
     assert.equal(decide({ tool }), null)
@@ -490,7 +492,8 @@ await check("a plugin SQLite error allows work until a write is confirmed", asyn
   db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
   try {
     await before("shell", "db-error")
-    await assert.rejects(before("todowrite", "db-error", []), unreadableDatabase)
+    await before("todowrite", "db-error", [])
+    assert.match(readFileSync(logFile, "utf8"), /check skipped: db_unreadable\n/)
   } finally {
     db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part")
   }
@@ -501,12 +504,42 @@ await check("a plugin SQLite error allows work until a write is confirmed", asyn
   await assert.rejects(before("shell", "db-error"), noActive)
 })
 
-await check("todowrite is denied when the roadmap database is missing", async () => {
+await check("todowrite allows and logs gate failures", async () => {
   gateEnv.TODO_GATE_DB = join(temp, "missing.db")
   try {
-    await assert.rejects(before("todowrite", "unseen", []), unreadableDatabase)
+    await before("todowrite", "unseen", [])
+    assert.match(readFileSync(logFile, "utf8"), /check skipped: db_unreadable\n$/)
   } finally {
     gateEnv.TODO_GATE_DB = database
+  }
+
+  const execGate = fixture.execFile
+  const appendLog = fixture.append
+  const denial = "TODO-GATE: DENY reason=dropped_item"
+  try {
+    for (const [error, output, reason] of [
+      [{ killed: true, signal: "SIGKILL" }, denial, "gate_timeout"],
+      [{ code: "ENOENT" }, "", "ENOENT"],
+      [{ code: 1 }, "malformed output", "unrecognized_output"],
+      [{ code: 1 }, "TODO-GATE: DENY reason=invalid_transition", "invalid_transition"],
+      [{ code: 2 }, denial, "dropped_item"],
+      [{ code: 1 }, "TODO-GATE: ERROR reason=no_list", "no_list"],
+    ]) {
+      fixture.execFile = (_file, _args, _options, callback) => ({
+        stdin: { on() {}, end() { callback(error, "", output) } },
+      })
+      await before("todowrite", "unseen", [])
+      assert.ok(readFileSync(logFile, "utf8").endsWith(`check skipped: ${reason}\n`))
+    }
+
+    fixture.execFile = () => { throw Object.assign(new Error("Cannot spawn"), { code: "EACCES" }) }
+    await before("todowrite", "unseen", [])
+    assert.match(readFileSync(logFile, "utf8"), /check skipped: EACCES\n$/)
+    fixture.append = () => { throw new Error("Cannot append") }
+    await before("todowrite", "unseen", [])
+  } finally {
+    fixture.execFile = execGate
+    fixture.append = appendLog
   }
 })
 
