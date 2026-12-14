@@ -76,6 +76,7 @@ fixture.execFile = (file, args, { timeout, killSignal }, callback) => {
 
 delete process.env.TODO_REQUIRED_OFF
 delete process.env.TODO_GATE_OFF
+process.env.GATES_MODE = "strict"
 
 const callbacks = new Map()
 await plugin.setup({ tool: { hook: (name, callback) => callbacks.set(name, callback) } })
@@ -101,7 +102,7 @@ const noActive = {
 }
 const droppedItem = {
   code: "dropped_item",
-  message: /\nTODO-GATE: DENY reason=dropped_item\b/,
+  message: /^TODO-REQUIRED\[DENY\]: dropped_item: .*\nTODO-GATE: DENY reason=dropped_item\b/,
 }
 function seed(sessionID, time, status, todos, name = "todowrite", type = "tool") {
   db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, 0, ?)").run(
@@ -119,6 +120,22 @@ async function check(name, run) {
     failed += 1
     console.error(`${name}: ${error.stack}`)
   }
+}
+
+async function expectWarning(run, reason) {
+  const messages = []
+  const logSize = statSync(logFile, { throwIfNoEntry: false })?.size ?? 0
+  const report = console.error
+  console.error = (message) => messages.push(message)
+  try {
+    await run()
+  } finally {
+    console.error = report
+  }
+  const warning = `TODO-REQUIRED[WARN] ${reason}`
+  assert.deepEqual(messages, [warning])
+  const appended = readFileSync(logFile).subarray(logSize).toString("utf8")
+  assert.ok(appended.endsWith(` ${warning}\n`))
 }
 
 for (const tool of workTools) {
@@ -207,9 +224,19 @@ await check("the environment kill switch allows work", async () => {
   await assert.rejects(before("shell", "missing"), noList)
 })
 
-await check("shell hook denies work when the reader has no list", async () => {
+await check("shell hook warns without a list unless mode is strict", async () => {
   const { beforeExecute } = createHooks({ readParentID, readTodos: () => undefined })
   await assert.rejects(shell(beforeExecute), noList)
+  try {
+    for (const mode of [undefined, "", "warn"]) {
+      if (mode === undefined) delete process.env.GATES_MODE
+      else process.env.GATES_MODE = mode
+      await expectWarning(() => shell(beforeExecute), "no_list")
+      await expectWarning(() => before("shell", "inactive"), "no_active")
+    }
+  } finally {
+    process.env.GATES_MODE = "strict"
+  }
 })
 
 await check("shell hook denies work when all items are completed", async () => {
@@ -273,6 +300,12 @@ await check("todowrite refuses to drop an open item", async () => {
   const replacement = { content: "Replacement", status: "pending" }
   seed(sessionID, 1, "completed", [open])
   await assert.rejects(before("todowrite", sessionID, [replacement]), droppedItem)
+  process.env.GATES_MODE = "warn"
+  try {
+    await assert.rejects(before("todowrite", sessionID, [replacement]), droppedItem)
+  } finally {
+    process.env.GATES_MODE = "strict"
+  }
 
   await before("todowrite", sessionID, [open], "keep-open")
   after(sessionID, { status: "completed", todos: [open] }, "keep-open")
@@ -475,14 +508,16 @@ await check("both denial reasons give 2 shell-free recovery steps", async () => 
   }
 })
 
-await check("a SQLite error reading the parent allows work", async () => {
+await check("a SQLite error reading the parent follows the configured mode", async () => {
   db.exec("ALTER TABLE session_v2 RENAME TO unavailable_session_v2")
   const openCount = opens.length
   try {
-    await before("shell", "parent-db-error")
-    await before("edit", "parent-db-error")
+    await assert.rejects(before("shell", "parent-db-error"), { code: "gate_unavailable" })
+    process.env.GATES_MODE = "warn"
+    await expectWarning(() => before("edit", "parent-db-error"), "gate_unavailable")
     assert.deepEqual(opens.slice(openCount), [readOnlyDB])
   } finally {
+    process.env.GATES_MODE = "strict"
     db.exec("ALTER TABLE unavailable_session_v2 RENAME TO session_v2")
   }
 })
@@ -490,11 +525,12 @@ await check("a SQLite error reading the parent allows work", async () => {
 await check("a plugin SQLite error allows work until a write is confirmed", async () => {
   const openCount = opens.length
   db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
+  process.env.GATES_MODE = "warn"
   try {
-    await before("shell", "db-error")
-    await before("todowrite", "db-error", [])
-    assert.match(readFileSync(logFile, "utf8"), /check skipped: db_unreadable\n/)
+    await expectWarning(() => before("shell", "db-error"), "gate_unavailable")
+    await expectWarning(() => before("todowrite", "db-error", []), "gate_unavailable")
   } finally {
+    process.env.GATES_MODE = "strict"
     db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part")
   }
   assert.equal(opens.length, openCount + 2)
@@ -504,40 +540,37 @@ await check("a plugin SQLite error allows work until a write is confirmed", asyn
   await assert.rejects(before("shell", "db-error"), noActive)
 })
 
-await check("todowrite allows and logs gate failures", async () => {
-  gateEnv.TODO_GATE_DB = join(temp, "missing.db")
-  try {
-    await before("todowrite", "unseen", [])
-    assert.match(readFileSync(logFile, "utf8"), /check skipped: db_unreadable\n$/)
-  } finally {
-    gateEnv.TODO_GATE_DB = database
-  }
-
+await check("todowrite warnings and gate failures follow the configured mode", async () => {
   const execGate = fixture.execFile
   const appendLog = fixture.append
   const denial = "TODO-GATE: DENY reason=dropped_item"
   try {
     for (const [error, output, reason] of [
-      [{ killed: true, signal: "SIGKILL" }, denial, "gate_timeout"],
-      [{ code: "ENOENT" }, "", "ENOENT"],
-      [{ code: 1 }, "malformed output", "unrecognized_output"],
-      [{ code: 1 }, "TODO-GATE: DENY reason=invalid_transition", "invalid_transition"],
-      [{ code: 2 }, denial, "dropped_item"],
-      [{ code: 1 }, "TODO-GATE: ERROR reason=no_list", "no_list"],
+      [{ killed: true, signal: "SIGKILL" }, denial, "gate_unavailable"],
+      [{ code: "ENOENT" }, "", "gate_unavailable"],
+      [{ code: 1 }, "malformed output", "gate_unavailable"],
+      [{ code: 2 }, denial, "gate_unavailable"],
+      [{ code: 2 }, "TODO-GATE: ERROR reason=db_unreadable", "gate_unavailable"],
+      [{ code: 1 }, "TODO-GATE: DENY reason=stale_parent", "stale_parent"],
+      [{ code: 1 }, "TODO-GATE: DENY reason=evidence_required", "evidence_required"],
+      [{ code: 1 }, 'TODO-GATE: DENY id=item-1 status=completed reason=invalid_transition item="Update"', "invalid_transition"],
     ]) {
       fixture.execFile = (_file, _args, _options, callback) => ({
         stdin: { on() {}, end() { callback(error, "", output) } },
       })
-      await before("todowrite", "unseen", [])
-      assert.ok(readFileSync(logFile, "utf8").endsWith(`check skipped: ${reason}\n`))
+      const write = () => before("todowrite", "unseen", [])
+      process.env.GATES_MODE = "strict"
+      await assert.rejects(write, { code: reason })
+      process.env.GATES_MODE = "warn"
+      await expectWarning(write, reason)
     }
 
     fixture.execFile = () => { throw Object.assign(new Error("Cannot spawn"), { code: "EACCES" }) }
-    await before("todowrite", "unseen", [])
-    assert.match(readFileSync(logFile, "utf8"), /check skipped: EACCES\n$/)
+    await expectWarning(() => before("todowrite", "unseen", []), "gate_unavailable")
     fixture.append = () => { throw new Error("Cannot append") }
     await before("todowrite", "unseen", [])
   } finally {
+    process.env.GATES_MODE = "strict"
     fixture.execFile = execGate
     fixture.append = appendLog
   }
