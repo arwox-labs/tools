@@ -54,7 +54,7 @@ rules_case(){
   shift 4
   before=$(snapshot "$tmp")
   out=$(cd "$project" && "$runner" --state-root "$tmp/rules-state" "$@" 2>&1); rc=$?
-  if ((rc != expected_rc)) || [[ $out != *"$expected_output"* ]]; then
+  if ((rc != expected_rc)) || [[ $out != *"$expected_output"* || ( $expected_rc == 2 && $out != "$expected_output" ) ]]; then
     fail "$name" "unexpected rc/output: rc=$rc $out"
   elif [[ $before != "$(snapshot "$tmp")" ]]; then
     fail "$name" 'project or state changed'
@@ -120,16 +120,44 @@ write_rules "$rules" '- check: true' '- unknown: ./path'
 rules_case rules_unknown_field 2 RULES_FIELD_UNKNOWN "$rules"
 write_rules "$rules" '- check: true' 'true'
 rules_case rules_untyped_command 2 RULES_FIELD_UNKNOWN "$rules"
-write_rules "$rules" '- check: true'
+printf '%s\n' '## Local rules (contract v1)' '- never-copy: ./protected' '- check:' > "$rules/AGENTS.md"
+rules_case rules_global_missing 2 GLOBAL_LINK_MISSING "$rules"
+write_rules "$rules" '- global:' '- check:'
+rules_case rules_global_duplicate 2 GLOBAL_LINK_DUPLICATED "$rules"
+write_rules "$rules" '- check:'
 sed -i 's/@1$/@999/' "$rules/AGENTS.md"
-rules_case rules_global_version 2 RULES_FIELD_UNKNOWN "$rules"
+rules_case rules_global_version 2 GLOBAL_LINK_VERSION_MISMATCH "$rules"
+printf 'Outside contract fixture\n' > "$rules/outside-contract.md"
+write_rules "$rules" '- check: touch outside-link-marker'
+sed -i "s|^- global:.*|- global: $rules/outside-contract.md@1|" "$rules/AGENTS.md"
+out=$("$runner" --root "$rules" --state-root "$tmp/outside-link-state" 2>&1); rc=$?
+if ((rc == 2)) && [[ $out == GLOBAL_LINK_OUTSIDE_ROOT && ! -e $rules/outside-link-marker && ! -e $tmp/outside-link-state ]]; then
+  printf 'rules_global_outside: exit %s, %s, marker absent\n' "$rc" "$out"
+  pass rules_global_outside
+else
+  fail rules_global_outside "unexpected rc/output or side effects: rc=$rc $out"
+fi
 write_rules "$rules" '- check: true'
-sed -i 's/^- global:.*/- global: true@1/' "$rules/AGENTS.md"
-rules_case rules_command_in_global 2 RULES_FIELD_UNKNOWN "$rules"
-write_rules "$rules" '- check: true' '- Глобальные правила не дублируются — только ссылка на них.'
-rules_case rules_global_copy 2 GLOBAL_COPY_DETECTED "$rules"
-write_rules "$rules" '- check: sh -c "true" "Глобальные правила не дублируются — только ссылка на них."'
-rules_case rules_global_copy_in_field 2 GLOBAL_COPY_DETECTED "$rules"
+sed -i "s|^- global:.*|- global: $global_contract/missing@1|" "$rules/AGENTS.md"
+rules_case rules_global_missing_target 2 GLOBAL_LINK_OUTSIDE_ROOT "$rules"
+write_rules "$rules" '- check: true' '- unknown: value'
+sed -i '/^- global:/d' "$rules/AGENTS.md"
+rules_case rules_unknown_precedes_missing_global 2 RULES_FIELD_UNKNOWN "$rules"
+copied_line=$(awk '/^Правило одного раза:/ && NF >= 12 {print; exit}' "$global_contract")
+if [[ -n $copied_line ]]; then
+  write_rules "$rules" '- check:'
+  printf '\n## Notes\n\n%s\n' "$copied_line" >> "$rules/AGENTS.md"
+  rules_case rules_global_copy_outside_block 2 GLOBAL_COPY_DETECTED "$rules"
+  write_rules "$rules" '- check: true'
+  printf '\n## Notes\n\n%s\n' "$copied_line" >> "$rules/AGENTS.md"
+  rules_case rules_global_copy_dry_run 2 GLOBAL_COPY_DETECTED "$rules" --dry-run
+  sed -i 's|^- global:.*|- global: /root/workspaces/projects/docs/agent-rules/global/context.md@1|' "$rules/AGENTS.md"
+  rules_case rules_global_copy_uses_referenced_file 0 '- check: true' "$rules" --dry-run
+else
+  fail rules_global_copy_outside_block 'expected a contract line of at least 12 words'
+fi
+write_rules "$rules" '- check: false' '- check: ./missing-command'
+rules_case rules_missing_command_precedes_failure 2 RULES_COMMAND_MISSING "$rules"
 out=$("$runner" --logs 2>&1); rc=$?
 if ((rc == 2)) && [[ $out == *'"code":"E_LOG_CARD_REQUIRED"'* ]]; then
   pass logs_intake_unchanged

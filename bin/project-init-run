@@ -110,19 +110,32 @@ def refuse(code):
     raise SystemExit(2)
 
 
-def plain(text):
-    return " ".join(text.replace("**", "").replace("`", "").split())
-
-
-def contains_copy(block, contract):
-    # A paragraph may contain several sentences or wrap across source lines.
-    block = plain(block)
-    for paragraph in re.split(r"\n\s*\n", contract):
-        prose = re.sub(r"(?m)^(?:#{1,6} |[-*] |\d+\. )", "", paragraph)
-        for sentence in re.findall(r"(?:^|(?<=[.!?])\s+)(\S.*?[.!?])(?=\s|$)", plain(prose)):
-            if re.search(r"(?<!\w)" + re.escape(sentence) + r"(?!\w)", block):
-                return True
-    return False
+def read_global_contract(links, version):
+    if not links or links == [""]:
+        refuse("GLOBAL_LINK_MISSING")
+    if len(links) > 1:
+        refuse("GLOBAL_LINK_DUPLICATED")
+    path_text, separator, link_version = links[0].rpartition("@")
+    path = Path(path_text if separator else links[0])
+    allowed_roots = (
+        Path("/root/workspaces/projects/docs"),
+        Path("/root/.config/opencode"),
+        Path("/root/.agents"),
+    )
+    if not any(path.is_relative_to(base) for base in allowed_roots):
+        refuse("GLOBAL_LINK_OUTSIDE_ROOT")
+    try:
+        resolved = path.resolve(strict=True)
+        if not any(resolved.is_relative_to(base) for base in allowed_roots) or not resolved.is_file():
+            refuse("GLOBAL_LINK_OUTSIDE_ROOT")
+    except (OSError, RuntimeError, ValueError):
+        refuse("GLOBAL_LINK_OUTSIDE_ROOT")
+    if link_version != str(version):
+        refuse("GLOBAL_LINK_VERSION_MISMATCH")
+    try:
+        return resolved.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        refuse("GLOBAL_LINK_OUTSIDE_ROOT")
 
 
 def parse_command(value):
@@ -140,8 +153,6 @@ def parse_command(value):
             refuse("RULES_FIELD_UNKNOWN")
     if any(arg.startswith("slow=") for arg in args):
         refuse("RULES_FIELD_UNKNOWN")
-    if not args or not args[0]:
-        refuse("RULES_COMMAND_MISSING")
     return args, limit
 
 
@@ -202,13 +213,6 @@ sys.path.insert(0, runner_dir)
 init_flag = runpy.run_path(str(Path(runner_dir) / "init-flag"))
 contract_file = init_flag["CONTRACT_FILE"]
 version = init_flag["contract_version"]()
-if version is None:
-    refuse("RULES_FIELD_UNKNOWN")
-try:
-    contract = contract_file.read_text(encoding="utf-8")
-except (OSError, UnicodeError):
-    refuse("RULES_FIELD_UNKNOWN")
-
 agents = Path(root) / "AGENTS.md"
 try:
     lines = agents.read_text(encoding="utf-8").splitlines() if agents.is_file() else []
@@ -218,26 +222,24 @@ sections = list(section_headings(lines))
 headings = [i for i in sections if re.match(r"^ {0,3}##[ \t]+Local rules\b", lines[i])]
 if len(headings) > 1:
     refuse("RULES_BLOCK_DUPLICATED")
-heading = f"## Local rules (contract v{version})"
-global_link = f"{contract_file}@{version}"
-if not headings:
-    if dry_run == "1":
-        print(f"{heading}\n- global: {global_link}\n- check: test -s AGENTS.md\n- never-copy: {contract_file}")
-        raise SystemExit(0)
+if not headings and dry_run != "1":
     refuse("RULES_BLOCK_MISSING")
+if version is None:
+    refuse("RULES_FIELD_UNKNOWN")
+heading = f"## Local rules (contract v{version})"
+if not headings:
+    print(f"{heading}\n- global: {contract_file}@{version}\n- check: test -s AGENTS.md\n- never-copy: {contract_file}")
+    raise SystemExit(0)
 
 start = headings[0]
 end = next((i for i in sections if i > start), len(lines))
-body = lines[start + 1:end]
-if contains_copy("\n".join(body), contract):
-    refuse("GLOBAL_COPY_DETECTED")
 if lines[start] != heading:
     refuse("RULES_FIELD_UNKNOWN")
 
 checks = []
-global_seen = False
-protected_paths = 0
-for line in body:
+global_links = []
+protected_path_seen = False
+for line in lines[start + 1:end]:
     if not line.strip():
         continue
     record = re.fullmatch(r"- (global|check|never-copy):[ \t]*(.*)", line)
@@ -246,25 +248,29 @@ for line in body:
     field, value = record.groups()
     value = value.strip()
     if field == "global":
-        if global_seen or value != global_link:
-            refuse("RULES_FIELD_UNKNOWN")
-        global_seen = True
+        global_links.append(value)
     elif field == "check":
         checks.append(parse_command(value))
     else:
         if not is_protected_path(value, root):
             refuse("RULES_FIELD_UNKNOWN")
-        protected_paths += 1
-if not checks:
-    refuse("RULES_COMMAND_MISSING")
-if not global_seen or not protected_paths:
+        protected_path_seen = True
+if not protected_path_seen:
     refuse("RULES_FIELD_UNKNOWN")
+
+contract = read_global_contract(global_links, version)
+contract_lines = {line for line in contract.splitlines() if len(line.split()) >= 12}
+if any(line in contract_lines for line in lines):
+    refuse("GLOBAL_COPY_DETECTED")
+if not checks or any(not args or not args[0] for args, _ in checks):
+    refuse("RULES_COMMAND_MISSING")
+
 if dry_run == "1":
     print("\n".join(lines[start:end]).rstrip())
 else:
-    failures = [check_command(args, limit, root) for args, limit in checks]
-    for failure in failures:
-        if failure is not None:
+    failures = {check_command(args, limit, root) for args, limit in checks}
+    for failure in ("RULES_COMMAND_MISSING", "RULES_COMMAND_FAILED", "RULES_COMMAND_TIMEOUT"):
+        if failure in failures:
             refuse(failure)
     if not any(line.strip() for line in lines[:start] + lines[end:]):
         print("BLOCK_ONLY")
