@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -u
+
+bin_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
+deadline=$((SECONDS + 1800))
+ok=0
+total=0
+
+run_bounded() {
+  local remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || return 124
+  if (( remaining > 600 )); then
+    remaining=600
+  fi
+  timeout --signal=KILL "${remaining}s" "$@" </dev/null
+}
+
+check_test() {
+  local id=$1 expected=$2 output status=fail
+  shift 2
+  total=$((total + 1))
+  if output=$(run_bounded "$bin_dir/$1" "${@:2}" 2>&1) &&
+      [[ $'\n'$output$'\n' =~ $'\n'$expected$'\n' ]]; then
+    status=ok
+    ok=$((ok + 1))
+  fi
+  printf '%s %s %s\n' "$id" "$status" "$*"
+}
+
+zero_failed=': [0-9]+ passed, 0 failed'
+check_test T01 'autoclose changed=1 unexpected=0 duplicate=0 invalid_closed=0 manual_writes=0' todo-gate-test --autoclose
+check_test T02 "todo-gate-test$zero_failed" todo-gate-test
+check_test T03 "report-guard-test$zero_failed" report-guard-test
+check_test T04 "answer-guard-test$zero_failed" answer-guard-test
+check_test T05 'FAILED: 0' tail-guard-test
+check_test T06 "shell-visible-test$zero_failed" shell-visible-test
+check_test T07 "(claim-guard-test$zero_failed|все пройдены: [0-9]+)" claim-guard-test
+check_test T08 "architect-gate-test$zero_failed" architect-gate-test
+check_test T09 "atom-gate-test$zero_failed" atom-gate-test
+
+roadmap=fail
+if output=$(run_bounded "$bin_dir/todo-gate" --mandatory 2>&1) && [[ -z $output ]]; then
+  roadmap=ok
+fi
+printf 'ROADMAP %s todo-gate --mandatory\n' "$roadmap"
+
+processes=fail
+if output=$(run_bounded ps -ww -eo stat=,args= 2>&1) && [[ -n $output ]] &&
+    awk '
+      $1 !~ /^Z/ {
+        cmd = 2
+        if ($cmd ~ /(^|\/)(bash|sh|node|nodejs)$/) cmd++
+        if ($cmd ~ /(^|\/)codex-role$/ ||
+            ($cmd ~ /(^|\/)codex(\.js)?$/ && $(cmd+1) == "exec")) exit 1
+      }
+    ' <<<"$output"; then
+  processes=ok
+fi
+printf 'PROCESSES %s ps -ww -eo stat=,args=\n' "$processes"
+
+if [[ $ok -eq $total && $roadmap == ok && $processes == ok ]] &&
+    (( SECONDS < deadline )); then
+  printf 'ACCEPTANCE: PASS %d/%d\nPASS ALL DONE\n' "$ok" "$total"
+  exit 0
+fi
+printf 'ACCEPTANCE: FAIL %d/%d\n' "$ok" "$total"
+exit 1
