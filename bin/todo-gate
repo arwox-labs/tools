@@ -8,6 +8,7 @@ import re
 import signal
 import sqlite3
 import stat
+import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -317,9 +318,11 @@ def claim():
                 raise ClaimSourceError("missing caller scope")
             return validate_claim(scope, load_claim(raw, scope))
 
-        revision, items = database_roadmap(scope["session"])
+        revision, items = database_roadmap(scope["session"], accepted_only=True)
         if not items:
             return deny("no_roadmap")
+        if any(row.get("record_format") == ROADMAP_FORMAT for row in items):
+            return claim_roadmap(scope["session"], revision, items)
         record = database_claim_record(scope, revision, items)
         for item in record["items"]:
             reason = open_reason(item)
@@ -327,7 +330,9 @@ def claim():
                 return deny(reason, item)
         print(f'TODO-GATE: PASS revision={record["revision"]} open=0')
         return 0
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+    except sqlite3.Error:
+        return error("db_unreadable")
+    except (OSError, ValueError, TypeError, RecursionError):
         return error("source_unavailable")
 
 
@@ -408,13 +413,79 @@ def write_rejection(items, proposal):
     return None
 
 
-def roadmap_evidence_error(evidence, withdrawal=None):
+def accepted_checks(session):
+    path = os.environ.get("TODO_GATE_ACCEPTED_PLAN")
+    if not nonblank(path):
+        return {}
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as plan_file:
+        if not stat.S_ISREG(os.fstat(plan_file.fileno()).st_mode):
+            raise ClaimSourceError("invalid plan file")
+        plan = decode_record(bounded_input(plan_file.fileno()))
+    if (not isinstance(plan, dict) or plan.get("session") != session
+            or not isinstance(plan.get("criteria"), dict)):
+        raise ClaimSourceError("invalid plan")
+    checks = {}
+    for group in ("baseline", "additions"):
+        rows = plan.get(group)
+        if not isinstance(rows, list):
+            raise ClaimSourceError("invalid plan rows")
+        for row in rows:
+            if (not isinstance(row, dict) or not nonblank(row.get("id"))
+                    or not nonblank(row.get("criterion_id")) or row["id"] in checks):
+                raise ClaimSourceError("invalid plan item")
+            criterion_id = row["criterion_id"]
+            checks[row["id"]] = (criterion_id, plan["criteria"].get(criterion_id))
+    return checks
+
+
+def checker_error(command, raw, expected):
+    try:
+        result = subprocess.run(command, input=raw, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, check=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "check_error"
+    if len(result.stdout) > INPUT_LIMIT:
+        return "observation_mismatch"
+    try:
+        observed = decode_record(result.stdout.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return "observation_mismatch"
+    return None if structurally_equal(observed, expected) else "observation_mismatch"
+
+
+def roadmap_evidence_error(row, checks, *, run_check):
+    evidence = row.get("evidence")
     if not isinstance(evidence, list) or not evidence:
         return "evidence_required"
 
+    item_id = row.get("id")
+    criterion_id = row.get("criterion_id")
+    if not nonblank(item_id) or not nonblank(criterion_id):
+        return "evidence_unbound"
+    approved_id, check = checks.get(item_id, (None, None))
+    if criterion_id != approved_id or not isinstance(check, dict):
+        return "evidence_unbound"
+    outcome = row["status"] if row["status"] != "cancelled" else row.get("disposition")
+    expected = dict(atom_id=item_id, criterion_id=criterion_id, outcome=outcome)
+    if outcome == "withdrawn":
+        expected["actor"] = "owner"
+    elif outcome == "replaced":
+        expected["replacement_id"] = row.get("replacement_id")
+    observations = check.get("expected")
+    if (outcome not in ("completed", "failed", "withdrawn", "replaced")
+            or not isinstance(observations, dict)
+            or not structurally_equal(observations.get(outcome), expected)):
+        return "observation_mismatch"
+    command = check.get("check_command")
     root = os.environ.get("TODO_GATE_EVIDENCE_ROOT")
     for record in evidence:
-        path = record.get("path") if isinstance(record, dict) else None
+        if (not isinstance(record, dict) or record.get("atom_id") != item_id
+                or record.get("criterion_id") != criterion_id):
+            return "evidence_unbound"
+        if (not isinstance(command, list) or not command or not all(map(nonblank, command))
+                or not structurally_equal(record.get("check_command"), command)):
+            return "check_not_allowed"
+        path = record.get("path")
         if not nonblank(root) or not nonblank(path):
             return "evidence_path_invalid"
         try:
@@ -428,27 +499,26 @@ def roadmap_evidence_error(evidence, withdrawal=None):
                     name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)) as proof:
                 if not stat.S_ISREG(os.fstat(proof.fileno()).st_mode):
                     return "evidence_path_invalid"
-                if withdrawal is None:
-                    digest = hashlib.file_digest(proof, "sha256").hexdigest()
-                else:
-                    raw = proof.read(INPUT_LIMIT + 1)
-                    if len(raw) > INPUT_LIMIT:
-                        return "observation_mismatch"
-                    digest = hashlib.sha256(raw).hexdigest()
+                raw = proof.read(INPUT_LIMIT + 1)
+                if len(raw) > INPUT_LIMIT:
+                    return "observation_mismatch"
         except FileNotFoundError:
             return "evidence_path_absent"
         except (OSError, ValueError, RuntimeError):
             return "evidence_path_invalid"
-        if digest != record.get("sha256"):
+        if hashlib.sha256(raw).hexdigest() != record.get("sha256"):
             return "digest_mismatch"
-        if withdrawal is not None:
-            try:
-                observation = decode_record(raw)
-            except (ValueError, RecursionError):
-                return "observation_mismatch"
-            if not (structurally_equal(observation, withdrawal)
-                    and structurally_equal(record.get("observed"), observation)):
-                return "observation_mismatch"
+        try:
+            observation = decode_record(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return "observation_mismatch"
+        if not (structurally_equal(observation, expected)
+                and structurally_equal(record.get("observed"), observation)):
+            return "observation_mismatch"
+        if run_check:
+            reason = checker_error(command, raw, expected)
+            if reason:
+                return reason
     return None
 
 
@@ -462,12 +532,50 @@ def terminal_immutability_error(items, proposal_by_id):
     return None
 
 
-def terminal_write_rejection(items, proposal, proposal_by_id):
+def terminal_item_error(row, by_id):
+    if row["status"] != "cancelled":
+        return None
+    if not nonblank(row.get("reason")):
+        return "reason_required"
+    replacement_id = row.get("replacement_id")
+    if row.get("disposition") == "replaced" or replacement_id is not None:
+        if not nonblank(replacement_id):
+            return "replacement_field_required"
+        if replacement_id == row.get("id"):
+            return "replacement_invalid"
+        if replacement_id not in by_id:
+            return "replacement_missing"
+    return None
+
+
+def claim_roadmap(session, revision, items):
+    for status in ("in_progress", "pending", "failed"):
+        for row in items:
+            if row["status"] == status:
+                return deny("failed_items" if status == "failed" else "open_items", row)
+
+    by_id = {row["id"]: row for row in items if nonblank(row.get("id"))}
+    if len(by_id) != len(items):
+        return error("source_unavailable")
+    checks = accepted_checks(session)
+    for row in items:
+        reason = terminal_item_error(row, by_id) or roadmap_evidence_error(
+            row, checks, run_check=False)
+        if reason:
+            return deny(reason, row)
+    completed = sum(row["status"] == "completed" for row in items)
+    print(f"TODO-GATE: PASS revision={revision} open=0 completed={completed} "
+          f"cancelled={len(items) - completed} failed=0")
+    return 0
+
+
+def terminal_write_rejection(session, items, proposal, proposal_by_id):
     # Legacy todo lists have no versioned evidence records.
     if not any(row.get("record_format") == ROADMAP_FORMAT
                for rows in (items, proposal) for row in rows):
         return None
     retained = {row["id"]: row for row in items if nonblank(row.get("id"))}
+    checks = None
     for row in proposal:
         status = row.get("status")
         if status not in TERMINAL_STATUSES:
@@ -481,21 +589,12 @@ def terminal_write_rejection(items, proposal, proposal_by_id):
             return "reason_required"
         if previous is None:
             return "invalid_transition"
-        withdrawal = None
-        if status == "cancelled":
-            replacement_id = row.get("replacement_id")
-            disposition = row.get("disposition")
-            if disposition == "replaced" or replacement_id is not None:
-                if not nonblank(replacement_id):
-                    return "replacement_field_required"
-                if replacement_id == item_id:
-                    return "replacement_invalid"
-                if replacement_id not in proposal_by_id:
-                    return "replacement_missing"
-            if disposition == "withdrawn":
-                withdrawal = dict(atom_id=item_id, criterion_id=row.get("criterion_id"),
-                                  outcome="withdrawn", actor="owner")
-        reason = roadmap_evidence_error(row.get("evidence"), withdrawal)
+        reason = terminal_item_error(row, proposal_by_id)
+        if reason:
+            return reason
+        if checks is None:
+            checks = accepted_checks(session)
+        reason = roadmap_evidence_error(row, checks, run_check=True)
         if reason:
             return reason
     return None
@@ -520,13 +619,15 @@ def check_writes():
         proposal_by_id = {row["id"]: row for row in proposal if nonblank(row.get("id"))}
         reason = (terminal_immutability_error(items, proposal_by_id)
                   or write_rejection(items, proposal)
-                  or terminal_write_rejection(items, proposal, proposal_by_id))
+                  or terminal_write_rejection(session, items, proposal, proposal_by_id))
         if reason:
             return deny(reason)
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
         return 0
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+    except sqlite3.Error:
+        return deny("db_unreadable")
+    except (OSError, ValueError, TypeError, RecursionError):
         return deny("source_unavailable")
 
 
