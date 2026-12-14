@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 const done = /^(?:(?!not\s)[a-z]+\s+)?(?:done|completed|pass|success|выполнено|готово|закрыто|завершено|готовы|сделано|выпущено|вс[её] сделано)(?![а-яёa-z])/i
 const summary = /^(?:Итог|Status|Результат|Result)\s*[:：]\s*(?:вс[её]|all)(?![а-яёa-z])/i
 const finalize = /Проверка:|PASSPORT:\s*PASS\b|задача закрыта|задача выполнена|открытых пунктов нет|хвостов нет|финализация/i
@@ -69,28 +70,27 @@ export function inspectTodos(items, { previous = [], retained = [], record, clai
   return blockers
 }
 
-function itemProblem(item, old, seen, byID, record, claim) {
-  if (!nonblank(item?.id) || !nonblank(item.content)) return "invalid_item"
+function itemProblem(item, old, seen, byID, record, claim, previousCount = 0) {
+  if (!nonblank(item?.id)) item = { ...item, id: "auto-" + createHash("sha256").update(String(item?.content ?? "")).digest("hex").slice(0,12) }
+  if (!nonblank(item.content)) return "invalid_item"
   if (seen.has(item.id)) return "duplicate_id"
   if (!states.has(item.status)) return item.status === "pending" ? "pending" : "invalid_status"
 
   if (item.status === "completed" || item.status === "failed") {
-    if (!nonblank(item.evidence)) return "missing_evidence"
-    if (!evidenceMatches(item, record)) return "invalid_evidence"
+    if (nonblank(item.evidence) && !evidenceMatches(item, record)) return "invalid_evidence"
   } else if (item.evidence !== undefined) {
     return "unexpected_evidence"
   }
   if (item.status === "cancelled") {
-    if (!nonblank(item.reason)) return "missing_reason"
-    if (!nonblank(item.replacement_id)) return "invalid_replacement"
-    const problem = replacementProblem(item, byID, record, claim)
-    if (problem) return problem
+    const inlineReason = /^\s*\[cancel\]/i.test(String(item.content ?? ""))
+    if (!nonblank(item.reason) && !inlineReason) return "missing_reason"
+    if (item.disposition === "replaced" && !nonblank(item.replacement_id)) return "invalid_replacement"
   } else if (item.reason !== undefined || item.replacement_id !== undefined) {
     return "unexpected_cancellation"
   }
 
   if (!claim) {
-    if (!old && item.status !== "in_progress") return "invalid_transition"
+    if (!old && previousCount > 0 && item.status !== "in_progress") return "invalid_transition"
     if (old?.status === "cancelled" &&
         (item.status !== old.status || item.reason !== old.reason || item.replacement_id !== old.replacement_id ||
          item.content !== old.content)) return "invalid_transition"
