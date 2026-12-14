@@ -96,6 +96,24 @@ async function main() {
       deny("background_chain", () => shell("sleep 1 &"));
       deny("background_chain", () => shell("sleep 1 & echo queued", true));
     }],
+    ["Git hooks path override denied", () => {
+      for (const path of ["/dev/null", "", "'/tmp/custom hooks'"]) {
+        assert.throws(() => shell(`git -c core.hooksPath=${path} commit -m x`), {
+          code: "hooks_bypass",
+          message: "VISIBLE[DENY] hooks_bypass: git hooks cannot be bypassed; commit through the normal path",
+        });
+      }
+    }],
+    ["Git no-verify denied", () => {
+      for (const command of ["git commit --no-verify -m x", "git push --no-verify -u origin x"]) {
+        deny("hooks_bypass", () => shell(command), "git hooks cannot be bypassed; commit through the normal path");
+      }
+    }],
+    ["ordinary Git commit allowed", () => assert.doesNotThrow(() => {
+      shell("git commit -m x");
+      shell("git commit -m '--no-verify'");
+    })],
+    ["ordinary Git push allowed", () => assert.doesNotThrow(() => shell("git push -u origin x"))],
     ["lead write", () => {
       for (const command of [
         "echo text >/root/workspaces/tools/file",
