@@ -32,7 +32,8 @@ STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
 TERMINAL = frozenset(("completed", "cancelled", "failed"))
 ROADMAP_FORMAT = "todo-roadmap/v1"
 MANDATORY_MODES = ("--claim", "--check-writes")
-ERROR_MODES = (*MANDATORY_MODES, "--append")
+MANDATORY = any(flag in sys.argv[1:] for flag in MANDATORY_MODES)
+APPEND = "--append" in sys.argv[1:]
 STALE_SECONDS = 45 * 60
 RECONCILE = (sys.argv[1:2] == ["sync"]
              or sys.argv[1:2] == ["check"] and "--stale" in sys.argv[2:])
@@ -50,8 +51,8 @@ def warn(reason):
 
 def timeout_exit(_signum, _frame):
     # SystemExit deliberately bypasses source-error handlers (including OSError).
-    sys.exit(error("timeout") if RECONCILE or any(flag in sys.argv[1:] for flag in ERROR_MODES)
-             else warn("timeout"))
+    report = error if RECONCILE or MANDATORY or APPEND else warn
+    sys.exit(report("timeout"))
 
 
 signal.signal(signal.SIGALRM, timeout_exit)
@@ -88,13 +89,14 @@ def switch_on():
 
 
 # This precedes argument scope parsing, stdin, fd 3, and SQLite.
-if not RECONCILE and not any(flag in sys.argv[1:] for flag in MANDATORY_MODES):
+if not RECONCILE and not MANDATORY:
     try:
         disabled = switch_on()
     except OSError:
-        sys.exit(error("source_unavailable") if "--append" in sys.argv[1:] else warn("source_unavailable"))
+        report = error if APPEND else warn
+        sys.exit(report("source_unavailable"))
     if disabled:
-        sys.exit(error("gate_off") if "--append" in sys.argv[1:] else 0)
+        sys.exit(error("gate_off") if APPEND else 0)
 
 
 class ClaimSourceError(ValueError):
@@ -1107,7 +1109,7 @@ if "--claim" in sys.argv[1:]:
     sys.exit(claim())
 
 
-if "--append" in sys.argv[1:]:
+if APPEND:
     sys.exit(append_cli())
 
 def legacy():

@@ -1317,7 +1317,15 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
 host_fixture = r"""
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import { setup } from './opencode-plugins/todo-gate/index.js'
+// F1 exercises an enabled gate. Keep the fixture independent of the live switch.
+const statSync = fs.statSync
+fs.statSync = (path, ...args) => {
+  if (path === '/root/workspaces/tools/state/gate.off')
+    throw Object.assign(new Error('fixture sentinel absent'), { code: 'ENOENT' })
+  return statSync(path, ...args)
+}
 const scenario = process.argv[2]
 const scope = { provider: 'P', session: 'S', task: 'A' }
 const manifest = [{ id: 'T1', target: 'runtime' }]
@@ -1425,13 +1433,16 @@ try {
       assert.deepEqual(result, { status, reason, id, blockedText: text })
     }
   }
-} finally { stop() }
+} finally {
+  stop()
+  fs.statSync = statSync
+}
 """
 for case in ('forged', 'open', 'race', 'missing', 'positive', 'replacement',
              'unverified-replacement', 'stale-proof', 'foreign-proof', 'pending-write', 'incident',
              'delivery-denied'):
     trial = subprocess.run(['node', '--input-type=module', '-', case], cwd=root,
-                           input=host_fixture, text=True, capture_output=True, timeout=5)
+                           input=host_fixture, env=env, text=True, capture_output=True, timeout=5)
     check('F1 host ' + case, (trial.returncode, trial.stderr), (0, ''))
 
 # The CLI has no subprocess API: its child claim invocation is in this suite.
