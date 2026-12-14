@@ -1281,6 +1281,20 @@ module.exports = {
       out_file: '/root/.pm2/logs/cmd-audit-out.log'
     },
     {
+      name: 'yc-spend-daily',
+      time: true,
+      merge_logs: true,
+      script: '/root/workspaces/tools/scripts/pm2/yc-spend-daily.sh',
+      cwd: '/root/workspaces/tools/scripts/pm2',
+      interpreter: 'bash',
+      exec_mode: 'fork_mode',
+      instances: 1,
+      autorestart: false,
+      cron_restart: '20 6 * * *',
+      error_file: '/root/.pm2/logs/yc-spend-daily-error.log',
+      out_file: '/root/.pm2/logs/yc-spend-daily-out.log'
+    },
+    {
       // spec:121 Y4 — недельный отчёт экономии Yandex Cloud в Telegram (пн 10:00 МСК, после недельного check)
       name: 'yc-savings-report',
       time: true,
