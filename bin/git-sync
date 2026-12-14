@@ -5,7 +5,8 @@ bin=$(cd -- "$(dirname -- "$0")" && pwd)
 
 valid_names(){ ga_roots | cut -f1 | paste -sd' ' -; }
 route(){ printf 'cd %s && git fetch origin && git pull --ff-only' "${1:-<repo>}"; }
-case ${1:-} in -h|--help) echo "usage: git-sync <name>|--all [--min-idle N]  (синхронизирует репозитории контура); rc 0 ok|skip, 1 sync error, 2 usage, 3 unknown name (stderr: valid: <names>; route: <command>)"; exit 0;; esac
+usage='usage: git-sync <name>|--all [--min-idle N] [--force]'
+case ${1:-} in -h|--help) echo "$usage  (синхронизирует репозитории контура); rc 0 ok|skip, 1 sync error, 2 usage, 3 unknown name (stderr: valid: <names>; route: <command>)"; exit 0;; esac
 
 LOG=${GA_LOG_DIR:-/root/workspaces/tools/logs}/git-sync.log
 mkdir -p "$(dirname "$LOG")"
@@ -31,7 +32,7 @@ emit(){ # <name> <status> [ref...] — печать + журнал; rc по stat
 }
 
 sync_one(){ # <name> — одно репо под ga_ctx; гейты до спасения
-	local name=$1 reason branch dirty s ref r refs active now ht p h obj dif cof savedmain prod=main t e
+	local name=$1 reason branch dirty s ref r refs active now ht p h obj dif cof savedmain prod=main t e unpushed
 	reason=$(ga_skip_reason "$name")
 	[[ -z $reason ]] || { emit "$name" "skip:$reason"; return $?; }
 	ga_ctx "$name" 2>/dev/null || { emit "$name" err:ctx; return $?; }
@@ -44,6 +45,13 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 			e=${e%%$'\n'*}; e=${e//err:/}
 			emit "$name" err:fetch ${e:+"$e"}; return $?; }
 	branch=$(git symbolic-ref --short -q HEAD 2>/dev/null) || branch=detached
+	if [[ $branch == "$prod" ]] && (( ! force )); then
+		unpushed=$(git rev-list --count "refs/remotes/origin/$prod..refs/heads/$prod" 2>/dev/null) \
+			|| { emit "$name" skip:cannot-count-unpushed; return $?; }
+		if (( unpushed > 0 )); then
+			emit "$name" skip:unpushed "count=$unpushed"; return $?
+		fi
+	fi
 	dirty=$(git status --porcelain -uno 2>/dev/null | wc -l)
 	if [[ $branch == $prod && $dirty == 0 ]]; then
 		head0=$(git rev-parse HEAD)
@@ -66,17 +74,19 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 	[[ -z $active && $dirty == 0 && $branch != $prod ]] && { ht=$(git show -s --format=%ct HEAD 2>/dev/null); (( now-${ht:-0} < min_idle*60 )) && active=1; }
 	[[ -z $active ]] || { emit "$name" skip:active; return $?; }
 	[[ $branch != $prod ]] && ga_branch_unmerged "$branch" && { emit "$name" skip:unmerged-branch; return $?; }
-	# двойники: файлы, добавленные в origin/$prod, уже лежат на диске неотслеживаемо
-	dif=$(git diff --name-only --diff-filter=A HEAD origin/$prod 2>/dev/null)
 	cof=""
-	while IFS= read -r p; do
-		t="$GIT_WORK_TREE/$p"
-		[[ -n $p && -e $t ]] || continue
-		cof="-f"
-		h=$(git hash-object -- "$t" 2>/dev/null)
-		obj=$(git rev-parse "origin/$prod:$p" 2>/dev/null)
-		[[ $h == "$obj" ]] || { emit "$name" err:untracked; return $?; }
-	done <<<"$dif"
+	if [[ $branch == "$prod" ]]; then
+		# двойники: файлы, добавленные в origin/$prod, уже лежат на диске неотслеживаемо
+		dif=$(git diff --name-only --diff-filter=A HEAD origin/$prod 2>/dev/null)
+		while IFS= read -r p; do
+			t="$GIT_WORK_TREE/$p"
+			[[ -n $p && -e $t ]] || continue
+			cof="-f"
+			h=$(git hash-object -- "$t" 2>/dev/null)
+			obj=$(git rev-parse "origin/$prod:$p" 2>/dev/null)
+			[[ $h == "$obj" ]] || { emit "$name" err:untracked; return $?; }
+		done <<<"$dif"
+	fi
 	# изменения отслеживаемых или ветка не $prod — спасение wip/tip
 	refs=""
 	s=$(git stash create) || { emit "$name" err:rescue; return $?; }
@@ -95,7 +105,7 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 			|| { emit "$name" err:rescue; return $?; }
 		refs="$refs $r"
 	fi
-	# локальный $prod разошёлся с origin — спасение и выравнивание после checkout
+	# локальный $prod разошёлся с origin — сохраняем его до возможного сброса
 	savedmain=0
 	if git show-ref -q --verify refs/heads/$prod 2>/dev/null \
 		&& ! git merge-base --is-ancestor $prod origin/$prod 2>/dev/null; then
@@ -105,6 +115,10 @@ sync_one(){ # <name> — одно репо под ga_ctx; гейты до спа
 		[[ $(git rev-parse --verify -q "$r" 2>/dev/null) == "$(git rev-parse refs/heads/$prod)" ]] \
 			|| { emit "$name" err:main-local; return $?; }
 		savedmain=1
+	fi
+	if [[ $branch != "$prod" ]]; then
+		(( savedmain )) && refs="$refs $r"
+		emit "$name" rescued $refs; return $?
 	fi
 	if ! e=$(git reset --hard -q HEAD 2>&1 >/dev/null) || ! e=$(git checkout -q $cof -B $prod origin/$prod 2>&1 >/dev/null); then
 		(( savedmain )) && git update-ref refs/heads/$prod "$r" 2>/dev/null
@@ -125,20 +139,25 @@ run_one(){ # <name> — замок; без него skip:locked
 	return $rc
 }
 
-arg=${1:-}
-if [[ ${1:-} == --min-idle ]]; then
-	min_idle=${2:?--min-idle N}; shift 2; arg=${1:-}
-elif [[ ${2:-} == --min-idle ]]; then
-	min_idle=${3:?--min-idle N}
-fi
+arg=""
+force=0
+force_args=()
+while (( $# )); do
+	case $1 in
+		--force) force=1; force_args=(--force);;
+		--min-idle) min_idle=${2:?--min-idle N}; shift;;
+		*) if [[ -z $arg ]]; then arg=$1; else arg=""; break; fi;;
+	esac
+	shift
+done
 if [[ $arg == --all ]]; then
-	buf=$({ ga_roots | cut -f1 | timeout 240 xargs -P 4 -n 1 "$0" --min-idle "$min_idle" 2>&1; }); rc=$?
+	buf=$({ ga_roots | cut -f1 | timeout 240 xargs -P 4 -n 1 "$0" --min-idle "$min_idle" "${force_args[@]}" 2>&1; }); rc=$?
 	(( rc == 124 )) && { printf 'err:budget\n'; rc=1; }
 	[[ $buf == *err:* ]] && rc=1
 	[[ -z $buf ]] || printf '%s\n' "$buf"
 	exit $rc
 fi
-[[ -n $arg && $arg != --* ]] || { echo "usage: git-sync <name>|--all [--min-idle N]; valid: $(valid_names)" >&2; exit 2; }
+[[ -n $arg && $arg != --* ]] || { echo "$usage; valid: $(valid_names)" >&2; exit 2; }
 names=$(ga_roots | cut -f1); valid=$(paste -sd' ' <<<"$names")
 [[ $'\n'"$names"$'\n' == *$'\n'"$arg"$'\n'* ]] \
 	|| { printf "git-sync: unknown name '%s' (not registered under %s); valid: %s; route: %s (or register the repo under %s); rc 3\n" "$arg" "${GA_PROJECTS:-/root/workspaces/projects}" "$valid" "$(route)" "${GA_PROJECTS:-/root/workspaces/projects}" >&2; exit 3; }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sandbox-janitor — авто-уборка мусора разработки в /root/workspaces/sandbox
 # bd dcfg-jm1nw.39 (владелец 27.09: весь мусор очистить немедленно, всегда, автоматически)
-# Usage: sandbox-janitor.sh [--dry-run]
+# Usage: sandbox-janitor.sh [--dry-run|--self-test]
 set -euo pipefail
 
 # ── Config (настраивается здесь) ─────────────────────────────────────────
@@ -11,6 +11,9 @@ DIRS_AGE_H=24         # каталоги верхнего уровня, стар
 INNER_AGE_MIN=120     # внутренние артефакты, старше N мин (2 ч)
 PROC_AGE_S=3600       # процессы, старше N сек (60 мин)
 KILL_GRACE_S=5        # TERM, через N сек KILL
+AGENT_WORK_ROOTS=(/root/workspaces/projects/.*/\.agent-work /root/workspaces/tools/.agent-work /tmp/opencode)
+AGENT_WORK_AGE_D=7
+RETENTION_LOG=/root/.pm2/logs/sandbox-janitor-out.log
 
 # ── Белый список: никогда не удалять ────────────────────────────────────
 # По имени (верхний уровень и любой компонент пути)
@@ -235,6 +238,97 @@ inner_scan() {
       -print 2>/dev/null)
 }
 
+# ── Retention for finished agent runs ──────────────────────────────────
+retention_scan() {
+  local now root entry modified age report record blocked name suffix receipt receipt_log=
+  local -a blockers=(-name '*.lock')
+  now=$(date +%s)
+  for name in "${PROTECTED_NAMES[@]}"; do blockers+=(-o -name "$name"); done
+  for name in "${PROTECTED_KEYWORDS[@]}"; do blockers+=(-o -name "*$name*"); done
+  blockers+=(-o \( -type f -newermt "@$((now - 86400))" \))
+  suffix=
+  [[ "$DRY_RUN" == true ]] && suffix=' dry=1'
+
+  shopt -s nullglob dotglob
+  for root in "${AGENT_WORK_ROOTS[@]}"; do
+    # Treat each immediate child as a run. Never follow a redirected root.
+    [[ -d "$root" && $(realpath -e -- "$root") == "$root" ]] || continue
+    for entry in "$root"/*; do
+      [[ -d "$entry" && ! -L "$entry" ]] || continue
+      is_protected_seg "${entry##*/}" && continue
+      modified=$(stat -c %Y -- "$entry") || continue
+      age=$((now - modified))
+      (( age > AGENT_WORK_AGE_D * 86400 )) || continue
+
+      report=
+      blocked=false
+      while IFS= read -r -d '' record; do
+        case "$record" in
+          blocked) blocked=true ;;
+          report:*) [[ -n "$report" ]] || report=${record#report:} ;;
+        esac
+      done < <(find "$entry" -mindepth 1 \
+        \( "${blockers[@]}" \) -printf 'blocked\0' \
+        , \( -type f \( -name '*summary*.md' -o -name '*verifier*.md' -o -name '07-*.md' \) \
+        -printf 'report:%p\0' \) || printf 'blocked\0')
+
+      if [[ -z "$report" ]]; then
+        kept=$((kept + 1))
+        printf 'retention kept=%s reason=unfinished\n' "${entry//$'\n'/\\n}"
+        continue
+      fi
+      [[ "$blocked" == false && $(realpath -e -- "$entry") == "$entry" &&
+        $(stat -c %Y -- "$entry") == "$modified" ]] || continue
+
+      if [[ "$DRY_RUN" != true ]]; then
+        # PM2 already appends stdout. Direct invocations open the same log.
+        if [[ ! -v pm_id && -z "$receipt_log" ]]; then
+          exec {receipt_log}>>"$RETENTION_LOG" || return 1
+        fi
+        rm -rf --one-file-system -- "$entry" || continue
+      fi
+      printf -v receipt 'retention removed=%s reason=finished age_d=%d report=%s%s' \
+        "${entry//$'\n'/\\n}" "$((age / 86400))" "${report//$'\n'/\\n}" "$suffix"
+      printf '%s\n' "$receipt"
+      if [[ -n "$receipt_log" ]]; then printf '%s\n' "$receipt" >&"$receipt_log"; fi
+      deleted=$((deleted + 1))
+    done
+  done
+  shopt -u nullglob dotglob
+  if [[ -n "$receipt_log" ]]; then exec {receipt_log}>&-; fi
+}
+
+retention_self_test() (
+  local scratch output
+  scratch=$(mktemp -d /tmp/janitor-retention.XXXXXXXX)
+  trap 'rm -f -- "$scratch/young/summary.md" "$scratch/finished/run-verifier.md" "$scratch/retention.log"
+        rmdir -- "$scratch/finished" 2>/dev/null || true
+        rmdir -- "$scratch/young" "$scratch/unfinished" "$scratch"' EXIT
+  mkdir -- "$scratch/young" "$scratch/unfinished" "$scratch/finished"
+  touch -- "$scratch/young/summary.md" "$scratch/finished/run-verifier.md"
+  touch -d '8 days ago' -- "$scratch/unfinished" "$scratch/finished/run-verifier.md" "$scratch/finished"
+  AGENT_WORK_ROOTS=("$scratch")
+  DRY_RUN=true
+  output=$(retention_scan)
+  printf '%s\n' "$output"
+  [[ "$output" == *"retention removed=$scratch/finished reason=finished age_d=8 report=$scratch/finished/run-verifier.md dry=1"* ]]
+  [[ -f "$scratch/finished/run-verifier.md" && -f "$scratch/young/summary.md" ]]
+  [[ -d "$scratch/unfinished" && "$output" == *"retention kept=$scratch/unfinished reason=unfinished"* ]]
+  [[ "$output" != *"retention removed=$scratch/young "* && "$output" != *"retention removed=$scratch/unfinished "* ]]
+
+  unset pm_id
+  RETENTION_LOG="$scratch/retention.log"
+  DRY_RUN=false
+  output=$(retention_scan)
+  printf '%s\n' "$output"
+  [[ "$output" == *"retention removed=$scratch/finished reason=finished age_d=8 report=$scratch/finished/run-verifier.md"* ]]
+  [[ "$output" != *'dry=1'* && ! -e "$scratch/finished" ]]
+  [[ $(<"$RETENTION_LOG") == "retention removed=$scratch/finished reason=finished age_d=8 report=$scratch/finished/run-verifier.md" ]]
+  [[ -f "$scratch/young/summary.md" ]]
+  [[ -d "$scratch/unfinished" && "$output" == *"retention kept=$scratch/unfinished reason=unfinished"* ]]
+  printf 'young report kept, old unfinished directory kept\n'
+)
+
 # ── Правило 4: ветки atom/* в test-ui-chat, влитые в master ─────────────
 branch_cleanup() {
   local repo="$SANDBOX/test-ui-chat" b
@@ -242,7 +336,10 @@ branch_cleanup() {
   git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
   while IFS= read -r b; do
     [[ -n "$b" ]] || continue
-    if git -C "$repo" branch -d "$b" >/dev/null 2>&1; then
+    if [[ "$DRY_RUN" == true ]]; then
+      deleted=$((deleted + 1))
+      printf 'DEL %s (branch merged into master, dry run)\n' "$b"
+    elif git -C "$repo" branch -d "$b" >/dev/null 2>&1; then
       deleted=$((deleted + 1))
       printf 'DEL %s (branch merged into master)\n' "$b"
     else
@@ -303,6 +400,10 @@ process_scan() {
 }
 
 # ── Запуск ──────────────────────────────────────────────────────────────
+if [[ "${1:-}" == "--self-test" ]]; then
+  retention_self_test
+  exit 0
+fi
 [[ -d "$SANDBOX" ]] || { printf 'ERROR: %s missing\n' "$SANDBOX" >&2; exit 1; }
 
 if [[ "$DRY_RUN" == true ]]; then
@@ -313,6 +414,7 @@ fi
 
 top_scan
 inner_scan
+retention_scan
 branch_cleanup
 process_scan
 

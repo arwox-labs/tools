@@ -1,6 +1,262 @@
 #!/usr/bin/env bash
 # Сводная проверка контура на 06.12.2026
 set -u
+
+case "${1-}" in
+    --help)
+        cat <<'HELP'
+Usage: contour-check [--help | verify-dedup-files [tree] | verify-dedup-entries [tree] |
+                      verify-dedup-ratchet [--write-baseline]]
+  With no arguments      Run the existing contour checks.
+  verify-dedup-files     Report tracked files with identical Git blobs.
+  verify-dedup-entries   Check executable siblings and copies for *-test files.
+  The files and entries modes inspect the named Git tree (default: HEAD).
+  verify-dedup-ratchet   Check non-ignored working-tree files against the baseline.
+  --write-baseline       Remove stale entries when there are no new findings.
+  Exit codes: 0 clean, 1 violations, 2 check error.
+HELP
+        exit 0
+        ;;
+    verify-dedup-files|verify-dedup-entries|verify-dedup-ratchet)
+        if [[ "$1" == verify-dedup-ratchet ]]; then
+            if (( $# > 2 )) || { (( $# == 2 )) && [[ "$2" != --write-baseline ]]; }; then
+                printf 'DUP_CHECK_ERROR expected only --write-baseline\n' >&2
+                exit 2
+            fi
+        elif (( $# > 2 )); then
+            printf 'DUP_CHECK_ERROR expected at most one Git tree\n' >&2
+            exit 2
+        fi
+        if ! command -v python3 >/dev/null; then
+            printf 'DUP_CHECK_ERROR python3 is unavailable\n' >&2
+            exit 2
+        fi
+        python3 -B - "$1" "${2-}" "${BASH_SOURCE[0]}" <<'PY'
+from collections import defaultdict
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+
+def git(*args, data=None):
+    return subprocess.run(
+        ["git", "--no-replace-objects", *args],
+        input=data, capture_output=True, check=True,
+    ).stdout
+
+
+def read_blobs(tree):
+    listing = git("ls-tree", "-rz", "--full-tree", "--", tree)
+    blobs = {}
+    for row in listing.split(b"\0")[:-1]:
+        metadata, path = row.split(b"\t", 1)
+        permissions, kind, oid = metadata.split()
+        if kind == b"blob":
+            blobs[path] = (permissions, oid)
+
+    oids = dict.fromkeys(oid for _, oid in blobs.values())
+    objects = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
+                  data=b"".join(oid + b"\n" for oid in oids))
+    if objects.splitlines() != [oid + b" blob" for oid in oids]:
+        raise ValueError("Git tree contains an unavailable or invalid blob")
+    return blobs
+
+
+def display(path):
+    value = os.fsdecode(path)
+    if not value.isprintable() or any(char.isspace() for char in value):
+        return ascii(value)
+    return value
+
+
+def file_pairs(blobs):
+    canonical = {}
+    for path, (_, oid) in blobs.items():
+        if oid is None:
+            continue
+        first = canonical.setdefault(oid, path)
+        if first != path:
+            yield first, path, oid
+
+
+def check_files(blobs):
+    found = False
+    for first, path, _ in file_pairs(blobs):
+        print(f"DUP_FILE_COPY canonical={display(first)} conflict={display(path)}")
+        found = True
+    return found
+
+
+def test_entries(blobs):
+    for path in blobs:
+        if path.endswith(b"-test"):
+            base = path[:-len(b"-test")]
+            permissions, base_oid = blobs.get(base, (None, None))
+            yield path, base, permissions, base_oid
+
+
+def check_entries(blobs):
+    found = False
+    for path, base, permissions, base_oid in test_entries(blobs):
+        if permissions != b"100755":
+            component = base.rsplit(b"/", 1)[-1]
+            print(f"DUP_TEST_ENTRY component={display(component)} "
+                  f"canonical={display(base)} conflict={display(path)}")
+            found = True
+        if blobs[path][1] == base_oid:
+            print(f"DUP_TEST_FAKE canonical={display(base)}")
+            found = True
+    return found
+
+
+def worktree_blobs(root):
+    listing = subprocess.run(
+        ["rg", "--no-config", "--files", "--null", "--hidden", "--no-require-git",
+         "--no-ignore-parent", "--no-ignore-global", "--glob", "!.git"],
+        cwd=root, capture_output=True,
+    )
+    if listing.returncode != 1 or listing.stderr:
+        listing.check_returncode()
+
+    blobs = {}
+    sizes = defaultdict(list)
+    for path in sorted(listing.stdout.split(b"\0")[:-1]):
+        info = (root / os.fsdecode(path)).lstat()
+        if stat.S_ISREG(info.st_mode):
+            permissions = b"100755" if info.st_mode & stat.S_IXUSR else b"100644"
+            blobs[path] = (permissions, None)
+            sizes[info.st_size].append(path)
+    for paths in sizes.values():
+        if len(paths) < 2:
+            continue
+        for path in paths:
+            with (root / os.fsdecode(path)).open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            blobs[path] = (blobs[path][0], digest)
+    return blobs
+
+
+def finding_key(entry):
+    return entry["kind"], entry["canonical"], entry["conflict"]
+
+
+def worktree_findings(root):
+    blobs = worktree_blobs(root)
+    entries = [
+        {"kind": "file_copy", "canonical": os.fsdecode(first),
+         "conflict": os.fsdecode(path), "sha256": digest}
+        for first, path, digest in file_pairs(blobs)
+    ]
+    entries.extend(
+        {"kind": "test_entry", "canonical": os.fsdecode(base), "conflict": os.fsdecode(path)}
+        for path, base, permissions, _ in test_entries(blobs) if permissions != b"100755"
+    )
+    return {finding_key(entry): entry for entry in sorted(entries, key=finding_key)}
+
+
+def read_baseline(path):
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise ValueError("expected a list of findings")
+    baseline = {}
+    for index, entry in enumerate(entries, start=1):
+        if (not isinstance(entry, dict)
+                or entry.get("kind") not in ("file_copy", "test_entry")
+                or not all(isinstance(entry.get(key), str) and entry[key]
+                           for key in ("canonical", "conflict"))):
+            raise ValueError(f"invalid finding at entry {index}")
+        if entry["kind"] == "file_copy":
+            digest = entry.get("sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError(f"invalid sha256 at entry {index}")
+        key = finding_key(entry)
+        if key in baseline:
+            raise ValueError(f"repeated finding at entry {index}")
+        baseline[key] = entry
+    return baseline
+
+
+def write_baseline(path, entries):
+    # Keep one finding per line and preserve the original SHA-256 for retained pairs.
+    lines = [json.dumps(entry, separators=(",", ":")) for entry in entries]
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+        replacement = Path(temp.name)
+    try:
+        replacement.write_text("[\n" + ",\n".join(lines) + "\n]\n", encoding="utf-8")
+        replacement.chmod(stat.S_IMODE(path.stat().st_mode))
+        replacement.replace(path)
+    finally:
+        replacement.unlink(missing_ok=True)
+
+
+def check_ratchet(root, path, rewrite):
+    try:
+        baseline = read_baseline(path)
+    except (OSError, ValueError) as error:
+        print(f"DUP_BASELINE_ERROR {error}", file=sys.stderr)
+        return 2
+
+    fresh = worktree_findings(root)
+    new = fresh.keys() - baseline.keys()
+    stale = baseline.keys() - fresh.keys()
+    for kind, canonical, conflict in sorted(new):
+        print(f"DUP_NEW kind={kind} canonical={display(os.fsencode(canonical))} "
+              f"conflict={display(os.fsencode(conflict))}")
+    print(f"DUP_BASELINE_STALE {len(stale)}")
+    if new:
+        if rewrite:
+            print("DUP_BASELINE_GROWTH", file=sys.stderr)
+        return 1
+    if rewrite and stale:
+        write_baseline(path, (baseline[key] for key in sorted(fresh)))
+    return 0
+
+
+def ratchet(root, rewrite):
+    path = root / "docs/codex-audit/dedup-baseline.json"
+    # Keep readers out of a baseline rewrite and serialize writers across replacement.
+    try:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as error:
+        print(f"DUP_BASELINE_ERROR {error}", file=sys.stderr)
+        return 2
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX if rewrite else fcntl.LOCK_SH)
+        return check_ratchet(root, path, rewrite)
+    finally:
+        os.close(directory)
+
+
+def main():
+    mode, arg, script = sys.argv[1:]
+    try:
+        if mode == "verify-dedup-ratchet":
+            return ratchet(Path(script).resolve().parent.parent, arg == "--write-baseline")
+        blobs = read_blobs(arg or "HEAD")
+        check = check_files if mode == "verify-dedup-files" else check_entries
+        return int(check(blobs))
+    except subprocess.CalledProcessError as error:
+        print(f"DUP_CHECK_ERROR {os.fsdecode(error.stderr).strip()}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as error:
+        print(f"DUP_CHECK_ERROR {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PY
+        exit $?
+        ;;
+esac
+
 fail=0
 chk() { local name=$1 got=$2 want=$3; if [[ "$got" == "$want" ]]; then printf 'OK %-28s %s\n' "$name" "$got"; else printf 'FAIL %-26s got=%s want=%s\n' "$name" "$got" "$want"; fail=1; fi; }
 

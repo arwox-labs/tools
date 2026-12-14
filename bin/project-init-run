@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -u
+export PYTHONDONTWRITEBYTECODE=1
 
 if [[ $# == 1 && $1 == --logs ]]; then
   printf '%s\n' '{"code":"E_LOG_CARD_REQUIRED","source":"Build CARD from the current project run'"'"'s observed command, exit status and relevant output or verified file:line evidence. Build the card using schema and save CARD outside the project in writable scratch space.","schema":"/root/.agents/skills/project-init/references/log-card.md","next":"/root/workspaces/tools/bin/project-init-log \"$CARD\""}' >&2
@@ -69,7 +70,7 @@ diagnosis=-
 case $verdict in
   OFF)
     printf 'PROJECT-INIT mode=%s verdict=%s class=- artifacts=-\n' "$mode" "$verdict"
-    print_gitignore_report
+    [[ $dry_run == 1 ]] || print_gitignore_report
     printf 'REUSED from=-\nPASSPORT: FAIL: off\n'
     exit "$(rc_for "$verdict")" ;;
   INVALID|CONFLICT)
@@ -89,6 +90,198 @@ case $verdict in
       exit "$(rc_for "$verdict")"
     fi ;;
 esac
+
+local_rules() {
+  python3 - "$root" "$dry_run" "$runner_dir" <<'PY'
+import math
+import os
+import re
+import runpy
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+
+def refuse(code):
+    print(code, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def plain(text):
+    return " ".join(text.replace("**", "").replace("`", "").split())
+
+
+def contains_copy(block, contract):
+    # A paragraph may contain several sentences or wrap across source lines.
+    block = plain(block)
+    for paragraph in re.split(r"\n\s*\n", contract):
+        prose = re.sub(r"(?m)^(?:#{1,6} |[-*] |\d+\. )", "", paragraph)
+        for sentence in re.findall(r"(?:^|(?<=[.!?])\s+)(\S.*?[.!?])(?=\s|$)", plain(prose)):
+            if re.search(r"(?<!\w)" + re.escape(sentence) + r"(?!\w)", block):
+                return True
+    return False
+
+
+def parse_command(value):
+    try:
+        args = shlex.split(value)
+    except ValueError:
+        refuse("RULES_FIELD_UNKNOWN")
+    limit = 60
+    if args and args[-1].startswith("slow="):
+        raw_limit = args.pop()
+        if not re.fullmatch(r"slow=[1-9][0-9]*", raw_limit):
+            refuse("RULES_FIELD_UNKNOWN")
+        limit = float(raw_limit[5:])
+        if not math.isfinite(limit):
+            refuse("RULES_FIELD_UNKNOWN")
+    if any(arg.startswith("slow=") for arg in args):
+        refuse("RULES_FIELD_UNKNOWN")
+    if not args or not args[0]:
+        refuse("RULES_COMMAND_MISSING")
+    return args, limit
+
+
+def check_command(args, limit, root):
+    try:
+        process = subprocess.Popen(
+            args, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+    except (FileNotFoundError, PermissionError, IsADirectoryError):
+        return "RULES_COMMAND_MISSING"
+    except (OSError, ValueError):
+        return "RULES_COMMAND_FAILED"
+    try:
+        if process.wait(timeout=limit) != 0:
+            return "RULES_COMMAND_FAILED"
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        return "RULES_COMMAND_TIMEOUT"
+    return None
+
+
+def section_headings(lines):
+    fence = None
+    in_comment = False
+    for i, line in enumerate(lines):
+        if in_comment:
+            in_comment = "-->" not in line
+            continue
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence is not None:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = marker[1]
+        elif line.lstrip().startswith("<!--"):
+            in_comment = "-->" not in line
+        elif re.match(r"^ {0,3}#{1,2}(?:[ \t]|$)", line):
+            yield i
+
+
+def is_protected_path(value, root):
+    # Prefix single-component paths without extensions with ./ to distinguish them from commands.
+    if not re.fullmatch(r"[\w./~@+-]+", value) or not re.search(r"/|(?<=\w)\.(?=\w)", value):
+        return False
+    path = Path(root) / os.path.expanduser(value)
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        return False
+    return "/" in value or shutil.which(value) is None
+
+
+root, dry_run, runner_dir = sys.argv[1:]
+sys.path.insert(0, runner_dir)
+init_flag = runpy.run_path(str(Path(runner_dir) / "init-flag"))
+contract_file = init_flag["CONTRACT_FILE"]
+version = init_flag["contract_version"]()
+if version is None:
+    refuse("RULES_FIELD_UNKNOWN")
+try:
+    contract = contract_file.read_text(encoding="utf-8")
+except (OSError, UnicodeError):
+    refuse("RULES_FIELD_UNKNOWN")
+
+agents = Path(root) / "AGENTS.md"
+try:
+    lines = agents.read_text(encoding="utf-8").splitlines() if agents.is_file() else []
+except (OSError, UnicodeError):
+    refuse("RULES_FIELD_UNKNOWN")
+sections = list(section_headings(lines))
+headings = [i for i in sections if re.match(r"^ {0,3}##[ \t]+Local rules\b", lines[i])]
+if len(headings) > 1:
+    refuse("RULES_BLOCK_DUPLICATED")
+heading = f"## Local rules (contract v{version})"
+global_link = f"{contract_file}@{version}"
+if not headings:
+    if dry_run == "1":
+        print(f"{heading}\n- global: {global_link}\n- check: test -s AGENTS.md\n- never-copy: {contract_file}")
+        raise SystemExit(0)
+    refuse("RULES_BLOCK_MISSING")
+
+start = headings[0]
+end = next((i for i in sections if i > start), len(lines))
+body = lines[start + 1:end]
+if contains_copy("\n".join(body), contract):
+    refuse("GLOBAL_COPY_DETECTED")
+if lines[start] != heading:
+    refuse("RULES_FIELD_UNKNOWN")
+
+checks = []
+global_seen = False
+protected_paths = 0
+for line in body:
+    if not line.strip():
+        continue
+    record = re.fullmatch(r"- (global|check|never-copy):[ \t]*(.*)", line)
+    if record is None:
+        refuse("RULES_FIELD_UNKNOWN")
+    field, value = record.groups()
+    value = value.strip()
+    if field == "global":
+        if global_seen or value != global_link:
+            refuse("RULES_FIELD_UNKNOWN")
+        global_seen = True
+    elif field == "check":
+        checks.append(parse_command(value))
+    else:
+        if not is_protected_path(value, root):
+            refuse("RULES_FIELD_UNKNOWN")
+        protected_paths += 1
+if not checks:
+    refuse("RULES_COMMAND_MISSING")
+if not global_seen or not protected_paths:
+    refuse("RULES_FIELD_UNKNOWN")
+if dry_run == "1":
+    print("\n".join(lines[start:end]).rstrip())
+else:
+    failures = [check_command(args, limit, root) for args, limit in checks]
+    for failure in failures:
+        if failure is not None:
+            refuse(failure)
+    if not any(line.strip() for line in lines[:start] + lines[end:]):
+        print("BLOCK_ONLY")
+PY
+}
+
+if [[ $dry_run == 1 ]]; then
+  preview=$(local_rules) || exit 2
+  printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"
+  printf '%s\nREUSED from=-\n' "$preview"
+  if [[ $diagnosis != - ]]; then
+    printf 'PASSPORT: FAIL: %s\n' "${diagnosis,,}"
+    exit "$(rc_for "$verdict")"
+  fi
+  printf 'PASSPORT: PASS\n'
+  exit 0
+fi
 
 state_root=$(realpath -m "$state_root") || exit 5
 path_within() {
@@ -111,6 +304,11 @@ for part in "${id_parts[@]}"; do
   walk=${walk%/}/$part
   if [[ -L $walk ]]; then printf 'PROJECT-INIT mode=%s verdict=%s class=%s artifacts=-\n' "$mode" "$verdict" "$class"; print_gitignore_report; printf 'REUSED from=-\nPASSPORT: FAIL: state-root-escape\n'; exit 5; fi
 done
+rules_class=$(local_rules) || exit 2
+if [[ $rules_class == BLOCK_ONLY ]] &&
+   [[ -z $(find "$root" -mindepth 1 -maxdepth 1 ! -name .git ! -name AGENTS.md -print -quit) ]]; then
+  class=EMPTY
+fi
 mkdir -p "$id_dir" || exit 5
 resolved_id=$(realpath -m "$id_dir") || resolved_id=
 if [[ -L $id_dir ]] || ! path_within "$resolved_id" "$state_root" || [[ $resolved_id == "$state_root" ]]; then
@@ -122,7 +320,7 @@ if [[ -L $id_dir ]] || ! path_within "$resolved_id" "$state_root" || [[ $resolve
 fi
 prefix="$id_dir/"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-kind=draft; [[ $dry_run == 1 ]] && kind=dryrun
+kind=draft
 candidate="$id_dir/$kind-$stamp"
 suffix=0
 while [[ -e $candidate ]]; do

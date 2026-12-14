@@ -64,13 +64,15 @@ PY
   printf 'todo-gate-test: authority unavailable: no isolated OpenCode profile\n' >&2
   exit 2
 fi
-if [[ $# -ne 0 ]]; then
-  echo 'usage: todo-gate-test [--authority]' >&2
+if [[ $# -ne 0 && ! ( $# -eq 1 && $1 == --closure ) ]]; then
+  echo 'usage: todo-gate-test [--authority | --closure]' >&2
   exit 2
 fi
-exec python3 - "$candidate_root" <<'PY'
+exec python3 - "$candidate_root" "$@" <<'PY'
 import copy
+import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -78,13 +80,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 # Filesystem substitution exists only in this isolated test launcher.
 launcher = r"""
 import errno, fcntl, os, runpy, sqlite3, sys
 from pathlib import Path
 from unittest.mock import patch
-script, fixture, fault, *args = sys.argv[1:]
+script, fixture, fault, claims, *args = sys.argv[1:]
 sys.argv = [script, *args]
 canonical = '/root/workspaces/tools/state/gate.off'
 directory = os.path.dirname(canonical)
@@ -136,6 +140,8 @@ def delayed_claim(*args, **kwargs):
     import time
     time.sleep(60)
 def connect(path, *args, **kwargs):
+    if path == directory + '/todo-gate-claims.sqlite':
+        path = claims
     if '/root/.local/share/opencode/opencode.db' in path:
         assert path == 'file:/root/.local/share/opencode/opencode.db?mode=ro' and kwargs.get('uri')
         path = (Path(fixture) / 'legacy.db').as_uri() + '?mode=ro'
@@ -170,13 +176,533 @@ def check(label, actual, expected):
         print(f'FAIL {label!r}: expected {expected!r}, got {actual!r}', file=sys.stderr)
 
 
+HOOK_DRIVER = r"""
+import { execFile } from "node:child_process"
+import { registerHooks } from "node:module"
+import { DatabaseSync } from "node:sqlite"
+import { readFileSync } from "node:fs"
+import { pathToFileURL } from "node:url"
+const request = JSON.parse(readFileSync(0, "utf8"))
+const plugin = pathToFileURL(request.plugin).href
+const doubles = "data:text/javascript," + encodeURIComponent(`
+  export const fixture = {}
+  export const DatabaseSync = function (...args) { return fixture.open(...args) }
+  export const statSync = () => undefined
+  export const execFile = (...args) => fixture.execute(...args)
+`)
+const registration = registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL === plugin &&
+        ["node:sqlite", "node:fs", "node:child_process"].includes(specifier))
+      return { url: doubles, shortCircuit: true }
+    return next(specifier, context)
+  },
+})
+const { fixture } = await import(doubles)
+fixture.open = (_path, options) => new DatabaseSync(process.env.TODO_GATE_DB, options)
+fixture.execute = (path, args, options, callback) => {
+  if (path !== request.gate) throw new Error("unexpected gate path")
+  const child = execFile(request.python,
+    ["-c", request.launcher, path, request.directory, "", request.claims, ...args],
+    options, callback)
+  if (request.stall) {
+    const end = child.stdin.end.bind(child.stdin)
+    child.stdin.end = (...input) => child.once("close", () => end(...input))
+  }
+  return child
+}
+const { default: pluginModule } = await import(plugin)
+const hooks = {}
+await pluginModule.setup({ tool: { hook: (key, fn) => { hooks[key] = fn } } })
+const db = new DatabaseSync(process.env.TODO_GATE_DB)
+const results = await Promise.all(request.calls.map(async (call, index) => {
+  const { rows, revision, parent, tool = "todowrite" } = call
+  const input = { tool, sessionID: request.session, id: "proposal-" + index }
+  try {
+    await hooks["execute.before"](input, { args: { todos: rows, parent } })
+    if (revision !== undefined) {
+      const state = { status: "completed", input: { todos: rows, parent } }
+      db.prepare("INSERT INTO session_part VALUES (?, 'tool', ?, ?, 0, ?)")
+        .run(request.session, revision, revision, JSON.stringify({ name: tool, state }))
+      hooks["execute.after"](input, { status: "completed", todos: rows })
+    }
+    return "allow"
+  } catch (error) {
+    return error.code ?? String(error)
+  }
+}))
+db.close()
+registration.deregister()
+console.log(JSON.stringify(results))
+"""
+
+
+def roadmap_item(number):
+    return dict(id=f"A{number:02}", content=f"Verify requirement {number:02}",
+                criterion_id=f"C{number:02}", record_format="todo-roadmap/v1", status="pending",
+                reason=None, replacement_id=None, evidence=[], disposition=None)
+
+
+class ClosureCase:
+    def __init__(self, path, case, run, seed_roadmap, base_env):
+        self.path = path
+        self.run_cli = run
+        self.seed_roadmap = seed_roadmap
+        self.base_env = base_env
+        self.db_path = path / "fixture.sqlite"
+        self.session = f"closure-{case}"
+        self.evidence_root = path / "evidence"
+        self.evidence_root.mkdir()
+        self.plan_path = path / "accepted-plan.json"
+        self.command = [sys.executable, "-c",
+                        "import json,sys; print(json.dumps(json.load(sys.stdin)))"]
+        self.broken_command = [sys.executable, "-c", "raise SystemExit(7)"]
+        with self.connect() as db:
+            db.executescript("""
+                CREATE TABLE session_part(session_id TEXT, type TEXT, time_created INTEGER,
+                                          time_updated INTEGER, ordinal INTEGER, data TEXT);
+                CREATE TABLE todo(session_id TEXT, id TEXT, content TEXT, status TEXT);
+                CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT);
+            """)
+
+    def connect(self):
+        return closing(sqlite3.connect(self.db_path))
+
+    def insert(self, sql, args):
+        with self.connect() as db, db:
+            db.execute(sql, args)
+
+    def seed(self, rows, revision=1, state="completed", session=None):
+        self.seed_roadmap(session or self.session, revision, rows, ordinal=0,
+                          database=self.db_path, state=state)
+
+    def start(self, rows):
+        if self.write("first open write", rows):
+            self.seed(rows)
+
+    def snapshot(self):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM session_part ORDER BY rowid").fetchall()
+
+    def accept_plan(self, baseline, additions=(), broken=(), replacements=None):
+        replacements = replacements or {}
+        criteria = {}
+        for row in [*baseline, *additions]:
+            criteria[row["criterion_id"]] = {
+                "check_command": self.broken_command if row["id"] in broken else self.command,
+                "expected": {
+                    "completed": self.observation(row, "completed"),
+                    "failed": self.observation(row, "failed"),
+                    "withdrawn": self.observation(row, "withdrawn"),
+                    "replaced": self.observation(row, "replaced", replacements.get(row["id"])),
+                },
+            }
+        self.plan_path.write_text(json.dumps(dict(session=self.session, baseline=baseline,
+                                                 additions=additions, criteria=criteria)))
+
+    def observation(self, row, outcome, replacement=None):
+        value = dict(atom_id=row["id"], criterion_id=row["criterion_id"], outcome=outcome)
+        if outcome == "withdrawn":
+            value["actor"] = "owner"
+        if outcome == "replaced":
+            value["replacement_id"] = replacement
+        return value
+
+    def terminal(self, row, status="completed", *, replacement=None, command=None,
+                 observation=None, suffix=""):
+        disposition = None
+        if status == "cancelled":
+            disposition = "replaced" if replacement else "withdrawn"
+        measured = observation if observation is not None else self.observation(
+            row, disposition or status, replacement)
+        path = self.evidence_root / f"{row['id']}-{status}{suffix}.json"
+        data = json.dumps(measured).encode()
+        path.write_bytes(data)
+        evidence = dict(atom_id=row["id"], criterion_id=row["criterion_id"], path=str(path),
+                        sha256=hashlib.sha256(data).hexdigest(),
+                        check_command=command or self.command, observed=measured)
+        return dict(row, status=status, reason=f"Verified {disposition or status}",
+                    replacement_id=replacement, disposition=disposition, evidence=[evidence])
+
+    def env(self, *, db_path=None, parent=None, extra=None):
+        env = dict(TODO_GATE_DB=str(db_path or self.db_path),
+                   TODO_GATE_EVIDENCE_ROOT=str(self.evidence_root),
+                   TODO_REQUIRED_OFF="0")
+        if self.plan_path.is_file():
+            env["TODO_GATE_ACCEPTED_PLAN"] = str(self.plan_path)
+        if parent is not None:
+            env["TODO_GATE_PARENT"] = str(parent)
+        env.update(extra or {})
+        return env
+
+    def run(self, mode, rows=None, *, env=None, session=None, timeout=6):
+        return self.run_cli([mode, "--session", session or self.session],
+                            stdin=json.dumps(rows).encode(), timeout=timeout,
+                            extra=self.env() if env is None else env)
+
+    def expect(self, condition, message):
+        check(f"{self.session} {message}", condition, True)
+
+    def verdict(self, label, result, code=None, summary=None, atom=None):
+        returncode, stdout, stderr = result
+        lines = (stdout + "\n" + stderr).splitlines()
+        codes = []
+        atoms = []
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and record.get("decision") == "DENY":
+                codes.append(record.get("code"))
+                atoms.append(record.get("atom_id"))
+                continue
+            legacy = re.fullmatch(r"TODO-GATE: (?:DENY|ERROR)(?: .*?)? reason=(\w+)(?: .*)?",
+                                  line)
+            if legacy:
+                codes.append(legacy[1])
+                match = re.match(r"TODO-GATE: DENY id=(\S+)", line)
+                atoms.append(match[1] if match else None)
+        valid = (returncode == 0 and not codes if code is None
+                 else returncode > 0 and codes == [code])
+        actual = f"exit {returncode}" + (f"/{','.join(map(str, codes))}" if codes else "")
+        expected = f"deny {code}" if code else "allow"
+        self.expect(valid, f"{label} wanted {expected}, got {actual}")
+        if valid and atom is not None:
+            self.expect(atoms == [atom], f"{label} wanted refusal for {atom}, got {atoms}")
+        if summary:
+            output = stdout + stderr
+            self.expect(all(re.search(rf"\b{key}={value}\b", output)
+                            for key, value in summary.items()), f"{label} missing closure counts")
+        return valid
+
+    def write(self, label, rows, code=None, **options):
+        before = self.snapshot()
+        result = self.run("--check-writes", rows, **options)
+        valid = self.verdict(label, result, code)
+        if code:
+            self.expect(before == self.snapshot(), f"{label} changed accepted history")
+        return valid
+
+    def claim(self, label, code=None, *, summary=None, atom=None, **options):
+        before = self.snapshot()
+        self.verdict(label, self.run("--claim", **options), code, summary, atom)
+        self.expect(before == self.snapshot(), f"{label} changed accepted history")
+
+    def hooks(self, calls, *, stall=False, env=None):
+        request = dict(plugin=str(root / "opencode-plugins/todo-required/index.js"),
+                       gate=gate, session=self.session,
+                       python=sys.executable, launcher=launcher, directory=str(self.path),
+                       claims=str(self.path / "todo-gate-claims.sqlite"),
+                       calls=calls, stall=stall)
+        result = subprocess.run(
+            ["node", "--no-warnings", "--input-type=module", "-e", HOOK_DRIVER],
+            input=json.dumps(request), text=True, capture_output=True, timeout=8,
+            env={**self.base_env, **(self.env() if env is None else env)}, cwd=self.path,
+        )
+        if result.returncode:
+            raise RuntimeError(f"hook driver exited {result.returncode}")
+        return json.loads(result.stdout)
+
+    def hook_denial(self, label, rows, code, *, stall=False):
+        before = self.snapshot()
+        parent = max(part[3] for part in before)
+        result = self.hooks([dict(rows=rows, revision=parent + 1, parent=parent)],
+                            stall=stall, env=self.env(parent=parent))
+        self.expect(result == [code], f"{label} wanted {code}, got {result}")
+        self.expect(before == self.snapshot(), f"{label} published after refusal")
+
+
+def l01(f):
+    plan = [roadmap_item(n) for n in range(1, 26)]
+    f.accept_plan(plan)
+    f.write("24 of 25", plan[:-1], "baseline_unverified")
+    f.plan_path.unlink()
+    f.write("unverified baseline", plan, "baseline_unverified")
+    f.accept_plan(plan)
+    outcomes = f.hooks([dict(rows=plan, revision=1, parent=0)])
+    f.expect(outcomes == ["allow"], f"publish first plan wanted allow, got {outcomes}")
+    snapshot = f.snapshot()
+    f.expect(len(snapshot) == 1 and json.loads(snapshot[0][-1])["state"]["input"]["todos"] == plan,
+             "initial publication did not preserve all 25 atoms")
+    f.plan_path.write_text("{")
+    proposal = [f.terminal(plan[0]), *plan[1:]]
+    f.write("close with unreadable accepted plan", proposal, "baseline_unverified")
+
+
+def l02(f):
+    plan = [roadmap_item(n) for n in range(1, 15)]
+    f.accept_plan(plan)
+    f.start(plan)
+    f.write("empty plan", [], "dropped_item")
+    f.write("summary", [dict(roadmap_item(15), content="Verify the entire roadmap")], "dropped_item")
+
+
+def l03(f):
+    first, second = roadmap_item(1), roadmap_item(2)
+    f.accept_plan([first, second])
+    f.start([first, second])
+    f.write("same rows", [first, second])
+    for code, proposal in (
+        ("content_changed", [dict(first, content="Reworded requirement"), second]),
+        ("criterion_changed", [dict(first, criterion_id="C99"), second]),
+        ("duplicate_id", [first, second, first]),
+        ("order_changed", [second, first]),
+    ):
+        f.write(code, proposal, code)
+
+
+def l04(f):
+    first, second, third = roadmap_item(1), roadmap_item(2), roadmap_item(3)
+    f.accept_plan([first], [second, third])
+    f.start([first])
+    f.write("approved append", [first, second], env=f.env(parent=1))
+    f.write("unapproved append", [first, roadmap_item(4)], "unapproved_item", env=f.env(parent=1))
+    before = len(f.snapshot())
+    calls = [dict(rows=[first, row], revision=index, parent=1)
+             for index, row in enumerate((second, third), start=2)]
+    outcomes = f.hooks(calls, env=f.env(parent=1))
+    f.expect(sorted(outcomes) == ["allow", "stale_parent"],
+             f"concurrent writes wanted allow/stale_parent, got {outcomes}")
+    f.expect(len(f.snapshot()) == before + 1, "concurrent writes did not publish exactly 1 row")
+
+
+def l05(f):
+    first, second, third = roadmap_item(1), roadmap_item(2), roadmap_item(3)
+    f.accept_plan([first], [second])
+    f.start([first])
+    updated = [dict(first, status="in_progress"), second]
+    if f.write("publish next open revision", updated):
+        f.seed(updated, 2)
+    f.seed([third], 3, state="running")
+    f.insert("INSERT INTO todo VALUES (?, ?, ?, ?)",
+             (f.session, third["id"], third["content"], third["status"]))
+    f.write("latest completed source", [first, second])
+    f.write("latest completed retains second row", [first], "dropped_item")
+    f.claim("claim finds open completed snapshot", "open_items", atom=first["id"])
+    status = f.hooks([dict(tool="shell")])
+    f.expect(status == ["allow"], f"status reader missed in_progress row, got {status}")
+    legacy = dict(content="Combined unidentifiable work", status="pending")
+    # Model a legacy snapshot that cannot identify the previously accepted rows.
+    f.seed([legacy], 4)
+    f.write("ambiguous migration", [first, second], "baseline_unverified")
+
+
+def e01(f):
+    plan = [roadmap_item(n) for n in range(1, 15)]
+    f.accept_plan(plan)
+    f.start(plan)
+    closed = [f.terminal(row, ("completed", "cancelled", "failed")[index % 3])
+              for index, row in enumerate(plan)]
+    f.write("14 closures", closed)
+    outcomes = f.hooks([dict(rows=closed, revision=2, parent=1)])
+    f.expect(outcomes == ["allow"], f"publish 14 closures wanted allow, got {outcomes}")
+    part = json.loads(f.snapshot()[-1][-1])
+    f.expect(part["state"]["input"]["todos"] == closed, "published rows differ from 14 closures")
+    f.write("repeat terminals", closed)
+    f.write("change terminal", [dict(closed[0], reason="Changed reason"), *closed[1:]],
+            "terminal_immutable")
+
+
+def e02(f):
+    first, second = roadmap_item(1), roadmap_item(2)
+    f.accept_plan([first], [second])
+    f.start([first])
+    new_terminal = f.terminal(second, "cancelled")
+    bypass = [first, dict(new_terminal, reason="")]
+    f.write("cancelled row bypass", bypass, "reason_required")
+    missing_reason = [dict(f.terminal(first, "cancelled"), reason=" ")]
+    f.write("empty reason", missing_reason, "reason_required")
+    f.write("new approved terminal", [first, new_terminal], "invalid_transition")
+    f.hook_denial("empty reason via todowrite", missing_reason, "reason_required")
+    f.hook_denial("cancelled row bypass via todowrite", bypass, "reason_required")
+
+
+def e03(f):
+    plan = [roadmap_item(n) for n in range(1, 6)]
+    successors = [roadmap_item(n) for n in range(6, 11)]
+    f.accept_plan(plan, successors, replacements={old["id"]: new["id"]
+                                                   for old, new in zip(plan, successors)})
+    f.start(plan)
+    replaced = [f.terminal(old, "cancelled", replacement=new["id"])
+                for old, new in zip(plan, successors)]
+    without_key = replaced[0].copy()
+    del without_key["replacement_id"]
+    for row, code in (
+        (without_key, "replacement_field_required"),
+        (dict(replaced[0], replacement_id="A99"), "replacement_missing"),
+        (dict(replaced[0], replacement_id=plan[0]["id"]), "replacement_invalid"),
+    ):
+        f.write(code, [row, *replaced[1:], *successors], code)
+    good = f.terminal(plan[0], "cancelled", suffix="-owner")
+    no_owner = f.observation(plan[0], "withdrawn")
+    no_owner["actor"] = "executor"
+    bad = f.terminal(plan[0], "cancelled", observation=no_owner, suffix="-executor")
+    f.write("withdraw without owner", [bad, *plan[1:]], "observation_mismatch")
+    f.write("owner withdrawal", [good, *plan[1:]])
+    f.write("5 replacements", [*replaced, *successors])
+    outcomes = f.hooks([dict(rows=[*replaced, *successors], revision=2, parent=1)])
+    f.expect(outcomes == ["allow"], f"publish 5 replacements wanted allow, got {outcomes}")
+    snapshot = f.snapshot()
+    part = json.loads(snapshot[-1][-1])
+    f.expect(len(snapshot) == 2 and part["state"]["input"]["todos"] == [*replaced, *successors],
+             "replacement batch did not publish all rows together")
+
+
+def e04(f):
+    first = roadmap_item(1)
+    f.accept_plan([first])
+    f.start([first])
+    terminal = f.terminal(first)
+    evidence = terminal["evidence"][0]
+    path = Path(evidence["path"])
+    outside = f.path / "outside.json"
+    outside.write_bytes(path.read_bytes())
+    f.write("valid evidence", [terminal])
+    f.write("empty evidence", [dict(terminal, evidence=[])], "evidence_required")
+    for path_value, code in ((f.evidence_root / "absent.json", "evidence_path_absent"),
+                             (outside, "evidence_path_invalid")):
+        f.write(code, [dict(terminal, evidence=[dict(evidence, path=str(path_value))])], code)
+    path.write_bytes(path.read_bytes() + b" ")
+    f.write("changed bytes", [terminal], "digest_mismatch")
+    for path_value, code in (("", "evidence_required"), (" \t", "evidence_required"),
+                             (f.evidence_root / "absent.json", "evidence_path_absent"),
+                             (f.evidence_root, "evidence_path_invalid")):
+        f.write("plain path " + code, [dict(terminal, evidence=str(path_value))], code)
+    path_terminal = dict(terminal, evidence=str(path))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    before = time.time()
+    outcome = f.hooks([dict(rows=[path_terminal], revision=2, parent=1)])
+    after = time.time()
+    f.expect(outcome == ["allow"], f"plain path write wanted allow, got {outcome}")
+    journal = f.path / "todo-gate-claims.sqlite"
+    with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+        stored = db.execute("SELECT session, item, path, sha256, ts FROM evidence_journal").fetchall()
+    f.expect(len(stored) == 1
+             and stored[0][:4] == (f.session, first["id"], str(path), digest)
+             and before <= stored[0][4] <= after, "plain path digest journal")
+    f.claim("plain path cannot authorize delivery", "evidence_required")
+
+
+def e05(f):
+    first, second = roadmap_item(1), roadmap_item(2)
+    f.accept_plan([first, second], broken=[second["id"]])
+    f.start([first, second])
+    terminal = f.terminal(first)
+    evidence = terminal["evidence"][0]
+    broken = f.terminal(second, command=f.broken_command)
+    f.write("valid command", [terminal, second])
+    for change, code in (
+        (dict(check_command=[sys.executable, "-c", "print(0)"]), "check_not_allowed"),
+        (dict(observed={"wrong": True}), "observation_mismatch"),
+        (dict(atom_id=second["id"]), "evidence_unbound"),
+    ):
+        f.write(code, [dict(terminal, evidence=[dict(evidence, **change)]), second], code)
+    f.write("checker exit 7", [first, broken], "check_error")
+
+
+def e06(f):
+    first = roadmap_item(1)
+    f.accept_plan([first])
+    f.start([first])
+    f.insert("INSERT INTO todo VALUES (?, ?, ?, ?)",
+             (f.session, first["id"], first["content"], first["status"]))
+    f.write("healthy baseline", [first])
+    f.hook_denial("withheld gate input", [first], "gate_timeout", stall=True)
+    before = f.snapshot()
+    with closing(sqlite3.connect(f.db_path, isolation_level=None)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            probes = {mode: pool.submit(f.run, mode, [first], timeout=0.5)
+                      for mode in ("--check-writes", "--claim")}
+            for mode, probe in probes.items():
+                try:
+                    result = probe.result()
+                except subprocess.TimeoutExpired:
+                    continue
+                f.verdict(f"{mode} locked source", result, "gate_timeout")
+        lock.execute("ROLLBACK")
+    f.expect(before == f.snapshot(), "timed-out gate changed history")
+    gone = f.env(db_path=f.path / "missing.sqlite")
+    f.write("unreadable database", [first], "db_unreadable", env=gone)
+    f.claim("claim unreadable database", "db_unreadable", env=gone)
+    with f.connect() as db, db:
+        db.execute("ALTER TABLE session_part RENAME TO inaccessible_part")
+        f.expect(db.execute("SELECT COUNT(*) FROM todo").fetchone() == (1,), "todo unavailable")
+    try:
+        f.verdict("unreadable main source with todo present",
+                  f.run("--check-writes", [first]), "db_unreadable")
+        f.verdict("claim unreadable main source with todo present",
+                  f.run("--claim"), "db_unreadable")
+    finally:
+        with f.connect() as db, db:
+            db.execute("ALTER TABLE inaccessible_part RENAME TO session_part")
+    f.expect(before == f.snapshot(), "broken source changed accepted history")
+
+
+def e07(f, complete):
+    plan = [roadmap_item(n) for n in range(1, 26)]
+    f.accept_plan(plan)
+    f.start(plan)
+    f.claim("open plan", "open_items")
+    failed_plan = [f.terminal(plan[0], "failed"), *(f.terminal(row) for row in plan[1:])]
+    if f.write("close with a failed item", failed_plan):
+        f.seed(failed_plan, 2)
+        f.claim("failed plan", "failed_items")
+
+    complete.accept_plan(plan)
+    complete.start(plan)
+    terminal = [complete.terminal(row, "completed" if index < 20 else "cancelled")
+                for index, row in enumerate(plan)]
+    if complete.write("close complete plan", terminal):
+        complete.seed(terminal, 2)
+        complete.claim("complete plan", summary=dict(completed=20, cancelled=5, failed=0))
+        Path(terminal[0]["evidence"][0]["path"]).unlink()
+        complete.claim("previously accepted evidence removed", "evidence_path_absent")
+
+
+def e08(f):
+    first, second = roadmap_item(1), roadmap_item(2)
+    f.accept_plan([first])
+    f.start([first])
+    f.seed([second], 99, session="other-session")
+    f.write("retain fixture session atom", [first])
+    f.write("substitute foreign session atom", [second], "dropped_item")
+
+
+def run_closure(directory, run, seed_roadmap, env):
+    def fixture(name):
+        path = directory / name
+        path.mkdir()
+        return ClosureCase(path, name, run, seed_roadmap, env)
+
+    cases = (l01, l02, l03, l04, l05, e01, e02, e03, e04, e05, e06, e07, e08)
+    count = 0
+    for case in cases:
+        name = case.__name__.upper()
+        before = failed
+        try:
+            fixtures = [fixture(name)]
+            if case is e07:
+                fixtures.append(fixture("E07-complete"))
+            case(*fixtures)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            check(name, str(exc), "fixture completed")
+        if failed == before:
+            count += 1
+    print(f"closure={len(cases)} passed={count} failed={len(cases) - count}")
+    return int(count != 13 or len(cases) != 13)
+
+
 with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     sentinel = Path(tmp) / 'gate.off'
     db_path = Path(tmp) / 'legacy.db'
-    env = {k: v for k, v in os.environ.items() if not k.startswith('TODO_GATE_')}
+    closure_mode = sys.argv[2:] == ['--closure']
+    excluded = ('TODO_', 'OPENCODE_SESSION', 'NODE_OPTIONS') if closure_mode else ('TODO_GATE_',)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(excluded)}
     env.update(TODO_GATE_DB=str(db_path), OPENCODE_SESSION_ID='S')
 
-    def run(args=(), record=None, stdin=b'', extra=None, closed_stdin=False, fault=''):
+    def run(args=(), record=None, stdin=b'', extra=None, closed_stdin=False, fault='', timeout=5):
         call_env = dict(env, **(extra or {}))
         # TemporaryFile prevents pipe capacity deadlocks; only child fd 3 is read.
         with tempfile.TemporaryFile() as source:
@@ -187,10 +713,28 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
             script = 'fd=$1; shift; exec "$@" 3<&"$fd"' if record is not None else 'shift; exec "$@" 3<&-'
             if closed_stdin:
                 script += ' 0<&-'
-            result = subprocess.run(['bash', '-c', script, '_', str(fd), sys.executable, '-c', launcher, gate, tmp, fault, *args],
+            # Standalone probes check verdicts without publishing a revision.
+            result = subprocess.run(['bash', '-c', script, '_', str(fd), sys.executable, '-c',
+                                     launcher, gate, tmp, fault, ':memory:', *args],
                                     pass_fds=(fd,), input=stdin, env=call_env,
-                                    capture_output=True, timeout=5)
+                                    capture_output=True, timeout=timeout)
         return result.returncode, result.stdout.decode(), result.stderr.decode()
+
+    def seed_roadmap(session, revision, items, *, ordinal=1, name='todowrite',
+                     database=db_path, state=None):
+        part = dict(name=name, state=dict(input=dict(todos=items)))
+        if state is not None:
+            part['state']['status'] = state
+        with sqlite3.connect(database) as conn, conn:
+            if state is None:
+                conn.execute('INSERT INTO session_part VALUES (?, ?, ?, ?, ?)',
+                             (session, 'tool', revision, ordinal, json.dumps(part)))
+            else:
+                conn.execute('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?)',
+                             (session, 'tool', revision, revision, ordinal, json.dumps(part)))
+
+    if closure_mode:
+        sys.exit(run_closure(Path(tmp), run, seed_roadmap, env))
 
     def claim(label, record, code, reason=None, item_id='T1', args=None, **kw):
         result = run(['--claim', *(binding if args is None else args)], record, **kw)
@@ -213,7 +757,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
             check(label + str(args), (rc, err.startswith('TODO-GATE: WARN reason='), 'Traceback' in err), (0, True, False))
 
     def ks(label, command, expected=0, output=None, extra=None, fault=''):
-        result = subprocess.run([sys.executable, '-c', launcher, switch, tmp, fault, *command], env=dict(env, **(extra or {})), capture_output=True, text=True, timeout=5)
+        result = subprocess.run([sys.executable, '-c', launcher, switch, tmp, fault, ':memory:', *command], env=dict(env, **(extra or {})), capture_output=True, text=True, timeout=5)
         check(label + ' code', result.returncode, expected)
         if output is not None:
             check(label + ' output', result.stdout, output + '\n')
@@ -359,7 +903,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                 script = 'fd=$1; shift; exec "$@" 3<&"$fd"'
             proc = subprocess.Popen(
                 ['bash', '-c', script, '_', str(read_fd), sys.executable,
-                 '-c', launcher, gate, tmp, fault, *args],
+                 '-c', launcher, gate, tmp, fault, ':memory:', *args],
                 pass_fds=(read_fd,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, env=call_env)
             # Keep stdin and the empty fd3 writer OPEN: communicate() would
@@ -481,12 +1025,6 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                          ('S', 'tool', json.dumps(dict(name=name, state=dict(input=dict(todos=[item]))))))
         check('D13 unproven SQLite ' + name, run(), (0, '', 'TODO-GATE: WARN reason=unproven_source\n'))
 
-    def seed_roadmap(session, revision, items, *, ordinal=1, name='todowrite'):
-        part = dict(name=name, state=dict(input=dict(todos=items)))
-        with sqlite3.connect(db_path) as conn:
-            conn.execute('INSERT INTO session_part VALUES (?, ?, ?, ?, ?)',
-                         (session, 'tool', revision, ordinal, json.dumps(part)))
-
     def writes(label, proposal, expected=(0, '', ''), session='writes', extra=None):
         check(label, run(['--check-writes', '--session', session],
                          stdin=json.dumps(proposal).encode(), extra=extra), expected)
@@ -521,7 +1059,7 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     by_containment = dict(content='123456789012', status='pending')
     seed_roadmap('writes', 1, [dict(item, status='pending')])
     seed_roadmap('writes', 2, [by_id, by_text, by_containment, done, failed_item, cancelled])
-    proposal = [dict(by_id, content='Renamed', status='completed'), dict(content='  SHORT\t task  '),
+    proposal = [dict(by_id, content='Renamed', status='completed', evidence=gate), dict(content='  SHORT\t task  '),
                 dict(content='Extended 123456789012 description')]
     writes('writes retains by ID, normalised equality and containment', proposal)
     writes('writes denies a dropped open item', proposal[:-1], dropped)
@@ -533,6 +1071,27 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     writes('writes cannot retain two open items with one row', [by_text], dropped, session='duplicate-text')
     seed_roadmap('shortened-text', 1, [proposal[-1] | {'status': 'pending'}])
     writes('writes allows shortening to 12 characters', [by_containment], session='shortened-text')
+
+    closed_by_text = dict(content='  SHORT\t task  ', status='completed', evidence=gate)
+    writes('writes closes existing item without ID', [proposal[0], closed_by_text, proposal[2]])
+    writes('writes retains existing terminal item without ID', [*proposal, done])
+    by_id_without_proof = {key: value for key, value in proposal[0].items() if key != 'evidence'}
+    writes('writes refuses new closure with ID and no proof', [by_id_without_proof, *proposal[1:]],
+           (1, '', 'TODO-GATE: DENY reason=evidence_required\n'))
+    writes('writes refuses missing path on existing terminal item',
+           [*proposal, dict(done, evidence=str(Path(tmp) / 'absent'))],
+           (1, '', 'TODO-GATE: DENY reason=evidence_path_absent\n'))
+    for status in ('completed', 'failed', 'cancelled'):
+        phantom = dict(content='ФАНТОМ без id', status=status)
+        invalid_transition = (1, '', f'TODO-GATE: DENY id=- status={status} '
+                              f'reason=invalid_transition item={json.dumps(phantom["content"])}\n')
+        writes('writes denies new terminal item without ID ' + status, [*proposal, phantom],
+               invalid_transition)
+        writes('writes denies new terminal item without a roadmap ' + status, [phantom],
+               invalid_transition, session='missing')
+    for status in ('pending', 'in_progress'):
+        writes('writes accepts new open item without ID ' + status,
+               [*proposal, dict(content='New roadmap item', status=status)])
 
     # C1 regression fixtures: each requested defect has an explicit witness.
     for key in ('reason', 'replacement_id'):

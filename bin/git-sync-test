@@ -1,37 +1,49 @@
 #!/usr/bin/env bash
 set -u
 bin=$(cd -- "$(dirname -- "$0")" && pwd)
-d=$(mktemp -d)
+d=$(mktemp -d) || exit 1
 trap 'rm -rf "$d"' EXIT
 export GA_NO_BD=1
 export GA_LOCK_DIR="$d/locks"
 export GA_LOG_DIR="$d/logs"
 export GA_PROJECTS="$d/projects"
+export GA_PROJECTS_GITDIR="$d/projects.git"
 export GA_TOOLS="$d/tools"
 export GA_CONTOUR_GITDIR="$d/contour.git"
 export GA_CONTOUR_WT="$d/contour-wt"
 mkdir -p "$GA_LOCK_DIR" "$GA_LOG_DIR" "$GA_PROJECTS" "$GA_TOOLS"
 
-git init -q "$GA_PROJECTS"; git init -q "$GA_TOOLS"
+# Keep hooks disabled for setup and for git-sync's Git subprocesses.
+init_fixture(){
+	local dir=$1
+	shift
+	git init -q "$@" "$dir" && git -C "$dir" config --local core.hooksPath /dev/null || exit 1
+}
+clone_fixture(){
+	git clone -q -c core.hooksPath=/dev/null "$@" || exit 1
+}
+
+init_fixture "$GA_PROJECTS"; init_fixture "$GA_TOOLS"
 for r in projects tools; do
 	git -C "$d/$r" config user.email t@t; git -C "$d/$r" config user.name t
 	git -C "$d/$r" checkout -q -b main; git -C "$d/$r" commit -q --allow-empty -m main
 done
 
 ok=0
+failed=0
 p(){ echo "PASS $1"; ok=$((ok+1)); }
-f(){ echo "FAIL $1"; }
+f(){ echo "FAIL $1"; failed=$((failed+1)); }
 
 repo(){ # $1 dir — init empty repo, identity, main branch
 	local r=$1
-	git init -q "$r"
+	init_fixture "$r"
 	git -C "$r" config user.email t@t
 	git -C "$r" config user.name t
 	git -C "$r" checkout -q -b main
 }
 mkbare(){ # $1 repo $2 bare — origin -> push main, fetch, set HEAD
 	git -C "$1" commit -q --allow-empty -m base
-	git init -q --bare "$2"
+	init_fixture "$2" --bare
 	git -C "$1" remote add origin "$2"
 	git -C "$1" push -q -u origin main
 	git -C "$1" fetch -q origin
@@ -40,19 +52,19 @@ mkbare(){ # $1 repo $2 bare — origin -> push main, fetch, set HEAD
 twinrepo(){ # <tag> — live tree with GIT_DIR outside it; origin/main adds twin.txt
 	local t=$1 wt gd org
 	wt="$d/twin-$t-wt"; gd="$d/twin-$t.git"; org="$d/twin-$t-origin.git"
-	git init -q --separate-git-dir="$gd" "$wt"
+	init_fixture "$wt" --separate-git-dir="$gd"
 	git -C "$wt" config user.email t@t
 	git -C "$wt" config user.name t
 	git -C "$wt" checkout -q -b main
 	printf 'a\n' > "$wt/f"
 	git -C "$wt" add f
 	git -C "$wt" commit -q -m base
-	git init -q --bare "$org"
+	init_fixture "$org" --bare
 	git -C "$wt" remote add origin "$org"
 	git -C "$wt" push -q -u origin main
 	git -C "$wt" fetch -q origin
 	git --git-dir="$org" symbolic-ref HEAD refs/heads/main
-	git clone -q "$org" "$d/twin-$t-adv"
+	clone_fixture "$org" "$d/twin-$t-adv"
 	git -C "$d/twin-$t-adv" config user.email t@t
 	git -C "$d/twin-$t-adv" config user.name t
 	printf 'twin\n' > "$d/twin-$t-adv/twin.txt"
@@ -73,12 +85,12 @@ grep -qF 'skip:hh-scoring' <<<"$out" && p 2 || f 2
 
 # 3: ok — main clean, origin up to date
 repo "$GA_PROJECTS/p-ok"; mkbare "$GA_PROJECTS/p-ok" "$d/origin-p-ok.git"
-out=$(cd "$GA_PROJECTS/p-ok" && "$bin/git-sync" p-ok 2>&1)
-grep -qF 'p-ok ok' <<<"$out" && p 3 || f 3
+out=$(cd "$GA_PROJECTS/p-ok" && "$bin/git-sync" p-ok 2>&1); rc=$?
+{ (( rc == 0 )) && grep -qF 'p-ok ok' <<<"$out"; } && p 3 || f 3
 
 # 4: ff — origin advanced
 repo "$GA_PROJECTS/p-ff"; mkbare "$GA_PROJECTS/p-ff" "$d/origin-p-ff.git"
-git clone -q "$d/origin-p-ff.git" "$d/advance-ff"
+clone_fixture "$d/origin-p-ff.git" "$d/advance-ff"
 git -C "$d/advance-ff" config user.email t@t; git -C "$d/advance-ff" config user.name t
 git -C "$d/advance-ff" commit -q --allow-empty -m adv
 git -C "$d/advance-ff" push -q origin main
@@ -86,16 +98,33 @@ out=$(cd "$GA_PROJECTS/p-ff" && "$bin/git-sync" p-ff 2>&1)
 h=$(git -C "$GA_PROJECTS/p-ff" rev-parse HEAD); o=$(git -C "$d/origin-p-ff.git" rev-parse main)
 { grep -qF 'p-ff ff' <<<"$out" && [[ $h == "$o" ]]; } && p 4 || f 4
 
-# 5: rescued main-local — local main diverged from origin
+# 5: divergent main stays intact by default; --force restores the old rescue and reset
 repo "$GA_PROJECTS/p-main1"; mkbare "$GA_PROJECTS/p-main1" "$d/origin-p-main1.git"
-git -C "$GA_PROJECTS/p-main1" commit -q --allow-empty -m local
-git clone -q "$d/origin-p-main1.git" "$d/advance-m1"
+printf 'local\n' > "$GA_PROJECTS/p-main1/f"
+git -C "$GA_PROJECTS/p-main1" add f
+git -C "$GA_PROJECTS/p-main1" commit -q -m local
+clone_fixture "$d/origin-p-main1.git" "$d/advance-m1"
 git -C "$d/advance-m1" config user.email t@t; git -C "$d/advance-m1" config user.name t
 git -C "$d/advance-m1" commit -q --allow-empty -m remote
 git -C "$d/advance-m1" push -q origin main
-out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 2>&1)
+before=$(git -C "$GA_PROJECTS/p-main1" log -1)
+status=$(git -C "$GA_PROJECTS/p-main1" status --porcelain)
+out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 2>&1); rc=$?
+kept=0
+{ (( rc == 0 )) && grep -qF 'p-main1 skip:unpushed count=1' <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" log -1) == "$before" ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" status --porcelain) == "$status" ]]; } && kept=1
+printf 'dirty\n' >> "$GA_PROJECTS/p-main1/f"
+status=$(git -C "$GA_PROJECTS/p-main1" status --porcelain)
+out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 --min-idle 0 2>&1); rc=$?
+{ (( rc == 0 )) && grep -qF 'p-main1 skip:unpushed count=1' <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" log -1) == "$before" ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-main1" status --porcelain) == "$status" ]] \
+	&& [[ $(cat "$GA_PROJECTS/p-main1/f") == $'local\ndirty' ]]; } || kept=0
+printf 'local\n' > "$GA_PROJECTS/p-main1/f"
+out=$(cd "$GA_PROJECTS/p-main1" && "$bin/git-sync" p-main1 --force 2>&1)
 h=$(git -C "$GA_PROJECTS/p-main1" rev-parse HEAD); o=$(git -C "$d/origin-p-main1.git" rev-parse main)
-{ grep -qF rescued <<<"$out" && grep -qF main-local <<<"$out" && [[ $h == "$o" ]]; } && p 5 || f 5
+{ (( kept )) && grep -qF rescued <<<"$out" && grep -qF main-local <<<"$out" && [[ $h == "$o" ]]; } && p 5 || f 5
 
 # 6: rescued wip+tip — dirty (old) file on non-main branch
 repo "$GA_PROJECTS/p-wip"
@@ -108,7 +137,10 @@ git -C "$GA_PROJECTS/p-wip" checkout -q feature
 printf 'b\n' >> "$GA_PROJECTS/p-wip/f"
 touch -d '2 hours ago' "$GA_PROJECTS/p-wip/f"
 out=$(cd "$GA_PROJECTS/p-wip" && "$bin/git-sync" p-wip 2>&1)
-{ grep -qF rescued <<<"$out" && grep -qF feature-wip <<<"$out" && grep -qF feature-tip <<<"$out"; } && p 6 || f 6
+{ grep -qF rescued <<<"$out" && grep -qF feature-wip <<<"$out" && grep -qF feature-tip <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-wip" branch --show-current) == feature ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-wip" status --porcelain) == ' M f' ]] \
+	&& [[ $(cat "$GA_PROJECTS/p-wip/f") == $'a\nb' ]]; } && p 6 || f 6
 
 # 7: skip:active — recently touched dirty file on main
 repo "$GA_PROJECTS/p-active"
@@ -152,7 +184,7 @@ grep -qF 'skip:locked' <<<"$out" && p 10 || f 10
 # 11: err:fetch — origin/main ref present, origin url dead
 repo "$GA_PROJECTS/p-fetch"
 git -C "$GA_PROJECTS/p-fetch" commit -q --allow-empty -m base
-git init -q --bare "$d/origin-p-fetch.git"
+init_fixture "$d/origin-p-fetch.git" --bare
 git -C "$GA_PROJECTS/p-fetch" remote add origin "$d/origin-p-fetch.git"
 git -C "$GA_PROJECTS/p-fetch" push -q -u origin main
 git -C "$GA_PROJECTS/p-fetch" fetch -q origin
@@ -224,7 +256,7 @@ printf 'a\nbranch\n' > "$GA_PROJECTS/p-squash/f"
 old15=$(date -d '2 hours ago' +%s)
 GIT_COMMITTER_DATE="@$old15" GIT_AUTHOR_DATE="@$old15" git -C "$GA_PROJECTS/p-squash" commit -q -am branch
 sq0=$(git -C "$GA_PROJECTS/p-squash" rev-parse codex/x)
-git clone -q "$d/origin-squash.git" "$d/adv-squash"
+clone_fixture "$d/origin-squash.git" "$d/adv-squash"
 git -C "$d/adv-squash" config user.email t@t; git -C "$d/adv-squash" config user.name t
 printf 'a\nbranch\n' > "$d/adv-squash/f"
 git -C "$d/adv-squash" add f
@@ -234,11 +266,11 @@ usnap 15 git -C "$GA_PROJECTS/p-squash" ls-files --others
 out=$(cd "$GA_PROJECTS/p-squash" && "$bin/git-sync" p-squash 2>&1)
 sq1=$(git -C "$GA_PROJECTS/p-squash" rev-parse codex/x)
 { grep -qF rescued <<<"$out" \
-	&& [[ $(git -C "$GA_PROJECTS/p-squash" symbolic-ref --short -q HEAD) == main ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-squash" symbolic-ref --short -q HEAD) == codex/x ]] \
 	&& [[ $sq0 == "$sq1" ]] \
-	&& [[ $(git -C "$GA_PROJECTS/p-squash" rev-parse HEAD) == $(git -C "$d/origin-squash.git" rev-parse main) ]]; } && p 15 || f 15
+	&& [[ $(git -C "$GA_PROJECTS/p-squash" rev-parse HEAD) == "$sq0" ]]; } && p 15 || f 15
 
-# 16: err:untracked — untracked clash.txt (diff content vs origin/main) blocks switch
+# 16: rescue the current branch even when an untracked file differs from origin/main
 repo "$GA_PROJECTS/p-clash16"
 git -C "$GA_PROJECTS/p-clash16" commit -q --allow-empty -m base
 git -C "$GA_PROJECTS/p-clash16" branch old
@@ -249,7 +281,7 @@ git -C "$GA_PROJECTS/p-clash16" checkout -q main
 printf 'clash-main\n' > "$GA_PROJECTS/p-clash16/clash.txt"
 git -C "$GA_PROJECTS/p-clash16" add clash.txt
 git -C "$GA_PROJECTS/p-clash16" commit -q -m clash
-git init -q --bare "$d/origin-clash16.git"
+init_fixture "$d/origin-clash16.git" --bare
 git -C "$GA_PROJECTS/p-clash16" remote add origin "$d/origin-clash16.git"
 git -C "$GA_PROJECTS/p-clash16" push -q -u origin main
 git -C "$GA_PROJECTS/p-clash16" fetch -q origin
@@ -259,21 +291,21 @@ printf 'keepme\n' > "$GA_PROJECTS/p-clash16/clash.txt"
 usnap 16 git -C "$GA_PROJECTS/p-clash16" ls-files --others
 out=$(cd "$GA_PROJECTS/p-clash16" && "$bin/git-sync" p-clash16 2>&1)
 br16=$(git -C "$GA_PROJECTS/p-clash16" symbolic-ref --short -q HEAD)
-{ grep -qF 'err:untracked' <<<"$out" \
+{ grep -qF 'rescued' <<<"$out" && grep -qF 'old-tip' <<<"$out" \
 	&& [[ $br16 == old ]] \
 	&& [[ $(cat "$GA_PROJECTS/p-clash16/clash.txt") == keepme ]]; } && p 16 || f 16
 
 # 17: contour form — separate git dir, origin ahead by 1 -> contour ff
-git init -q --separate-git-dir="$GA_CONTOUR_GITDIR" "$GA_CONTOUR_WT"
+init_fixture "$GA_CONTOUR_WT" --separate-git-dir="$GA_CONTOUR_GITDIR"
 git -C "$GA_CONTOUR_WT" config user.email t@t; git -C "$GA_CONTOUR_WT" config user.name t
 git -C "$GA_CONTOUR_WT" checkout -q -b main
 git -C "$GA_CONTOUR_WT" commit -q --allow-empty -m base
-git init -q --bare "$d/origin-contour.git"
+init_fixture "$d/origin-contour.git" --bare
 git -C "$GA_CONTOUR_WT" remote add origin "$d/origin-contour.git"
 git -C "$GA_CONTOUR_WT" push -q -u origin main
 git -C "$GA_CONTOUR_WT" fetch -q origin
 git --git-dir="$d/origin-contour.git" symbolic-ref HEAD refs/heads/main
-git clone -q "$d/origin-contour.git" "$d/adv-contour"
+clone_fixture "$d/origin-contour.git" "$d/adv-contour"
 git -C "$d/adv-contour" config user.email t@t; git -C "$d/adv-contour" config user.name t
 git -C "$d/adv-contour" commit -q --allow-empty -m adv
 git -C "$d/adv-contour" push -q origin main
@@ -289,11 +321,11 @@ repo "$all_t"; mkbare "$all_t" "$d/o-all-tools.git"
 repo "$all_p/sync-a"; mkbare "$all_p/sync-a" "$d/o-sync-a.git"
 repo "$all_p/sync-b"; mkbare "$all_p/sync-b" "$d/o-sync-b.git"
 repo "$all_p/sync-c"; mkbare "$all_p/sync-c" "$d/o-sync-c.git"
-git init -q --separate-git-dir="$all_cg" "$all_cw"
+init_fixture "$all_cw" --separate-git-dir="$all_cg"
 git -C "$all_cw" config user.email t@t; git -C "$all_cw" config user.name t
 git -C "$all_cw" checkout -q -b main
 git -C "$all_cw" commit -q --allow-empty -m base
-git init -q --bare "$d/o-all-contour.git"
+init_fixture "$d/o-all-contour.git" --bare
 git -C "$all_cw" remote add origin "$d/o-all-contour.git"
 git -C "$all_cw" push -q -u origin main
 git -C "$all_cw" fetch -q origin
@@ -326,15 +358,15 @@ GIT_COMMITTER_DATE="@$old20" GIT_AUTHOR_DATE="@$old20" git -C "$GA_PROJECTS/p-20
 git -C "$GA_PROJECTS/p-20" update-ref refs/delivered/x feat && git -C "$GA_PROJECTS/p-20" checkout -q main
 git -C "$GA_PROJECTS/p-20" commit -q --allow-empty -m localmain
 oldm20=$(git -C "$GA_PROJECTS/p-20" rev-parse HEAD); git -C "$GA_PROJECTS/p-20" checkout -q feat
-git clone -q "$d/origin-20.git" "$d/adv-20"; git -C "$d/adv-20" config user.email t@t; git -C "$d/adv-20" config user.name t
+clone_fixture "$d/origin-20.git" "$d/adv-20"; git -C "$d/adv-20" config user.email t@t; git -C "$d/adv-20" config user.name t
 git -C "$d/adv-20" commit -q --allow-empty -m remote && git -C "$d/adv-20" push -q origin main
 out=$(cd "$GA_PROJECTS/p-20" && "$bin/git-sync" p-20 2>&1)
-{ grep -qvF 'err:' <<<"$out" \
-	&& [[ $(git -C "$GA_PROJECTS/p-20" symbolic-ref --short -q HEAD) == main ]] \
-	&& [[ $(git -C "$GA_PROJECTS/p-20" rev-parse HEAD) == "$(git -C "$d/origin-20.git" rev-parse main)" ]] \
+{ grep -qF 'rescued' <<<"$out" \
+	&& [[ $(git -C "$GA_PROJECTS/p-20" symbolic-ref --short -q HEAD) == feat ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-20" rev-parse main) == "$oldm20" ]] \
 	&& [[ $(git -C "$GA_PROJECTS/p-20" for-each-ref --format='%(refname) %(objectname)' refs/rescue | awk '$1 ~ /main-local/ {print $2; exit}') == "$oldm20" ]]; } && p 20 || f 20
 
-# 21: same + new.txt added in origin/main, untracked on disk; a) byte-identical b) differing
+# 21: untracked files stay untouched on feat, whether identical to origin/main or differing
 for c in a b; do
 	repo "$GA_PROJECTS/p-21$c"; mkbare "$GA_PROJECTS/p-21$c" "$d/origin-21$c.git"
 	git -C "$GA_PROJECTS/p-21$c" branch feat && git -C "$GA_PROJECTS/p-21$c" checkout -q feat
@@ -342,43 +374,42 @@ for c in a b; do
 	GIT_COMMITTER_DATE="@$old21" GIT_AUTHOR_DATE="@$old21" git -C "$GA_PROJECTS/p-21$c" commit -q --allow-empty -m featwork
 	git -C "$GA_PROJECTS/p-21$c" update-ref refs/delivered/x feat && git -C "$GA_PROJECTS/p-21$c" checkout -q main
 	git -C "$GA_PROJECTS/p-21$c" commit -q --allow-empty -m localmain && git -C "$GA_PROJECTS/p-21$c" checkout -q feat
-	git clone -q "$d/origin-21$c.git" "$d/adv-21$c"; git -C "$d/adv-21$c" config user.email t@t; git -C "$d/adv-21$c" config user.name t
+	clone_fixture "$d/origin-21$c.git" "$d/adv-21$c"; git -C "$d/adv-21$c" config user.email t@t; git -C "$d/adv-21$c" config user.name t
 	printf 'hello\n' > "$d/adv-21$c/new.txt"
 	git -C "$d/adv-21$c" add new.txt && git -C "$d/adv-21$c" commit -q -m remote && git -C "$d/adv-21$c" push -q origin main
 	if [[ $c == a ]]; then
 		printf 'hello\n' > "$GA_PROJECTS/p-21a/new.txt"
 		out=$(cd "$GA_PROJECTS/p-21a" && "$bin/git-sync" p-21a 2>&1)
-		{ grep -qvF 'err:' <<<"$out" \
-			&& [[ $(git -C "$GA_PROJECTS/p-21a" symbolic-ref --short -q HEAD) == main ]] \
-			&& [[ $(git -C "$GA_PROJECTS/p-21a" rev-parse HEAD) == "$(git -C "$d/origin-21a.git" rev-parse main)" ]] \
-			&& [[ $(git -C "$GA_PROJECTS/p-21a" rev-parse HEAD:new.txt) == "$(git -C "$d/origin-21a.git" rev-parse main:new.txt)" ]]; } && p 21a || f 21a
+		{ grep -qF 'rescued' <<<"$out" \
+			&& [[ $(git -C "$GA_PROJECTS/p-21a" symbolic-ref --short -q HEAD) == feat ]] \
+			&& [[ $(git -C "$GA_PROJECTS/p-21a" status --porcelain) == '?? new.txt' ]] \
+			&& [[ $(cat "$GA_PROJECTS/p-21a/new.txt") == hello ]]; } && p 21a || f 21a
 	else
 		printf 'conflict\n' > "$GA_PROJECTS/p-21b/new.txt"
 		h0=$(git -C "$GA_PROJECTS/p-21b" rev-parse HEAD)
 		out=$(cd "$GA_PROJECTS/p-21b" && "$bin/git-sync" p-21b 2>&1)
-		{ grep -qF 'err:untracked' <<<"$out" \
+		{ grep -qF 'rescued' <<<"$out" \
 			&& [[ $(git -C "$GA_PROJECTS/p-21b" rev-parse HEAD) == "$h0" ]] \
 			&& [[ $(cat "$GA_PROJECTS/p-21b/new.txt") == conflict ]]; } && p 21b || f 21b
 	fi
 done
 
 # 22: live on feat (delivered, ancestor of main); local main lags origin (ancestor);
-# new.txt added in origin/main, byte-identical untracked on disk -> one run rescued
+# new.txt added in origin/main stays untracked on disk
 repo "$GA_PROJECTS/p-22"; mkbare "$GA_PROJECTS/p-22" "$d/origin-22.git"
 git -C "$GA_PROJECTS/p-22" branch feat && git -C "$GA_PROJECTS/p-22" checkout -q feat
 old22=$(date -d '2 hours ago' +%s)
 GIT_COMMITTER_DATE="@$old22" GIT_AUTHOR_DATE="@$old22" git -C "$GA_PROJECTS/p-22" commit -q --allow-empty -m featwork
 git -C "$GA_PROJECTS/p-22" update-ref refs/delivered/x feat && git -C "$GA_PROJECTS/p-22" checkout -q main
 git -C "$GA_PROJECTS/p-22" checkout -q feat
-git clone -q "$d/origin-22.git" "$d/adv-22"; git -C "$d/adv-22" config user.email t@t; git -C "$d/adv-22" config user.name t
+clone_fixture "$d/origin-22.git" "$d/adv-22"; git -C "$d/adv-22" config user.email t@t; git -C "$d/adv-22" config user.name t
 printf 'hello\n' > "$d/adv-22/new.txt"
 git -C "$d/adv-22" add new.txt && git -C "$d/adv-22" commit -q -m remote && git -C "$d/adv-22" push -q origin main
 printf 'hello\n' > "$GA_PROJECTS/p-22/new.txt"
 out=$(cd "$GA_PROJECTS/p-22" && "$bin/git-sync" p-22 2>&1)
 { grep -qF rescued <<<"$out" \
-	&& [[ $(git -C "$GA_PROJECTS/p-22" symbolic-ref --short -q HEAD) == main ]] \
-	&& [[ $(git -C "$GA_PROJECTS/p-22" rev-parse HEAD) == "$(git -C "$d/origin-22.git" rev-parse main)" ]] \
-	&& [[ -z $(git -C "$GA_PROJECTS/p-22" status --porcelain -uno) ]]; } && p 22 || f 22
+	&& [[ $(git -C "$GA_PROJECTS/p-22" symbolic-ref --short -q HEAD) == feat ]] \
+	&& [[ $(git -C "$GA_PROJECTS/p-22" status --porcelain) == '?? new.txt' ]]; } && p 22 || f 22
 
 # 24: skip:no-remote — repo without origin
 repo "$GA_PROJECTS/p-noremote"
@@ -389,7 +420,7 @@ out=$(cd "$GA_PROJECTS/p-noremote" && "$bin/git-sync" p-noremote 2>&1); rc=$?
 repo "$GA_PROJECTS/p-nomain"
 git -C "$GA_PROJECTS/p-nomain" commit -q --allow-empty -m base
 git -C "$GA_PROJECTS/p-nomain" branch -M master
-git init -q --bare "$d/origin-nomain.git"
+init_fixture "$d/origin-nomain.git" --bare
 git -C "$GA_PROJECTS/p-nomain" remote add origin "$d/origin-nomain.git"
 git -C "$GA_PROJECTS/p-nomain" push -q -u origin master
 git -C "$GA_PROJECTS/p-nomain" fetch -q origin
@@ -447,9 +478,9 @@ git -C "$GA_PROJECTS/p-errline" add f
 old30=$(date -d '2 hours ago' +%s)
 GIT_COMMITTER_DATE="@$old30" GIT_AUTHOR_DATE="@$old30" git -C "$GA_PROJECTS/p-errline" commit -q -m base
 mkbare "$GA_PROJECTS/p-errline" "$d/origin-errline.git"
-git -C "$GA_PROJECTS/p-errline" branch old HEAD~1
-git -C "$GA_PROJECTS/p-errline" checkout -q old
-git clone -q "$d/origin-errline.git" "$d/adv-errline"
+printf 'dirty\n' >> "$GA_PROJECTS/p-errline/f"
+touch -d '2 hours ago' "$GA_PROJECTS/p-errline/f"
+clone_fixture "$d/origin-errline.git" "$d/adv-errline"
 git -C "$d/adv-errline" config user.email t@t; git -C "$d/adv-errline" config user.name t
 mkdir "$d/adv-errline/d"; printf 'remote\n' > "$d/adv-errline/d/x"
 git -C "$d/adv-errline" add d/x && git -C "$d/adv-errline" commit -q -m add && git -C "$d/adv-errline" push -q origin main
@@ -458,7 +489,8 @@ out=$(cd "$GA_PROJECTS/p-errline" && "$bin/git-sync" p-errline 2>&1)
 log=$GA_LOG_DIR/git-sync.log
 { grep -qE '^[^ ]+ p-errline err:checkout ' <<<"$out" \
 	&& grep -qF 'p-errline err:checkout' "$log" && grep -qF 'would be overwritten' "$log" \
-	&& [[ $(cat "$GA_PROJECTS/p-errline/d") == blocker ]]; } && p '30 err-line-carries-git-message' || f '30 err-line-carries-git-message'
+	&& [[ $(cat "$GA_PROJECTS/p-errline/d") == blocker ]] \
+	&& [[ $(cat "$GA_PROJECTS/p-errline/f") == $'a\ndirty' ]]; } && p '30 err-line-carries-git-message' || f '30 err-line-carries-git-message'
 
 # 31: local main ahead of origin — a) local commit kept, nothing reset; b) origin merge containing it -> ff
 repo "$GA_PROJECTS/p-localahead"; mkbare "$GA_PROJECTS/p-localahead" "$d/origin-localahead.git"
@@ -467,8 +499,9 @@ lc=$(git -C "$GA_PROJECTS/p-localahead" rev-parse HEAD)
 out=$(cd "$GA_PROJECTS/p-localahead" && "$bin/git-sync" p-localahead 2>&1)
 ha=$(git -C "$GA_PROJECTS/p-localahead" rev-parse HEAD)
 oka=0
-{ ! grep -qE 'err:|rescued' <<<"$out" && [[ $ha == "$lc" ]] && [[ -z $(git -C "$GA_PROJECTS/p-localahead" for-each-ref refs/rescue) ]]; } && oka=1
-git clone -q "$d/origin-localahead.git" "$d/adv-localahead"
+{ grep -qF 'p-localahead skip:unpushed count=1' <<<"$out" \
+	&& [[ $ha == "$lc" ]] && [[ -z $(git -C "$GA_PROJECTS/p-localahead" for-each-ref refs/rescue) ]]; } && oka=1
+clone_fixture "$d/origin-localahead.git" "$d/adv-localahead"
 git -C "$d/adv-localahead" config user.email t@t; git -C "$d/adv-localahead" config user.name t
 git -C "$d/adv-localahead" fetch -q "$GA_PROJECTS/p-localahead" main
 git -C "$d/adv-localahead" merge -q --no-ff -m merge FETCH_HEAD
@@ -490,5 +523,5 @@ out=$(cd "$GA_PROJECTS/p-fail" && "$bin/git-sync" p-fail 2>&1); rc=$?
 	&& grep -qF "route: cd $GA_PROJECTS/p-fail && git fetch origin && git pull --ff-only" <<<"$out"; } \
 	&& p 32 || f 32
 
-[[ $ok == 32 ]]
-
+printf 'Summary: %d cases, %d passed, %d failed\n' "$((ok+failed))" "$ok" "$failed"
+(( failed == 0 ))

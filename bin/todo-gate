@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import errno
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,10 @@ import sqlite3
 import stat
 import sys
 from contextlib import closing
+from functools import partial
+from pathlib import Path
+from subprocess import SubprocessError, run as run_checker
+from time import time
 from urllib.parse import quote
 
 
@@ -18,8 +23,11 @@ INPUT_LIMIT = 1024 * 1024
 
 
 SENTINEL = "/root/workspaces/tools/state/gate.off"
+CLAIMS_DATABASE = Path(SENTINEL).with_name("todo-gate-claims.sqlite")
 DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
+TERMINAL = frozenset(("completed", "cancelled", "failed"))
+ROADMAP_FORMAT = "todo-roadmap/v1"
 MANDATORY_MODES = ("--claim", "--check-writes")
 ERROR_MODES = (*MANDATORY_MODES, "--append")
 
@@ -43,17 +51,21 @@ signal.signal(signal.SIGALRM, timeout_exit)
 signal.setitimer(signal.ITIMER_REAL, WAIT_SECONDS)
 
 
-def bounded_input(fd):
+def bounded_bytes(fd):
     chunks = []
     size = 0
     while True:
         chunk = os.read(fd, min(65536, INPUT_LIMIT + 1 - size))
         if not chunk:
-            return b"".join(chunks).decode("utf-8")
+            return b"".join(chunks)
         size += len(chunk)
         if size > INPUT_LIMIT:
             raise ValueError("input size limit")
         chunks.append(chunk)
+
+
+def bounded_input(fd):
+    return bounded_bytes(fd).decode("utf-8")
 
 
 def switch_on():
@@ -149,6 +161,7 @@ def database_roadmap(session):
                FROM session_part
                WHERE session_id = ? AND type = 'tool'
                  AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
+                 AND coalesce(json_extract(data, '$.state.status'), 'completed') = 'completed'
                  AND json_type(data, '$.state.input.todos') IS NOT NULL
                ORDER BY time_updated DESC, ordinal DESC
                LIMIT 1""", (session,)).fetchone()
@@ -312,7 +325,11 @@ def claim():
                 raise ClaimSourceError("missing caller scope")
             return validate_claim(scope, load_claim(raw, scope))
 
-        revision, items = database_roadmap(scope["session"])
+        if nonblank(scope["task"]) and "TODO_GATE_TODOS_JSON" in os.environ:
+            raise ClaimSourceError("task claims require a descriptor for supplied records")
+        revision, items = read_accepted_head(scope["session"])
+        if uses_accepted_plan(items):
+            return claim_accepted_plan(scope["session"], revision, items)
         if not items:
             return deny("no_roadmap")
         record = database_claim_record(scope, revision, items)
@@ -320,9 +337,13 @@ def claim():
             reason = open_reason(item)
             if reason:
                 return deny(reason, item)
+        if any(isinstance(item.get("evidence"), str) for item in record["items"]):
+            return deny("evidence_required")
         print(f'TODO-GATE: PASS revision={record["revision"]} open=0')
         return 0
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+    except RoadmapRefusal as exc:
+        return deny(exc.code, exc.item)
+    except (OSError, ValueError, TypeError, RecursionError):
         return error("source_unavailable")
 
 
@@ -378,6 +399,303 @@ def retains_open_items(items, proposal):
     return all(assign(item, set()) for item in open_items)
 
 
+class RoadmapRefusal(Exception):
+    def __init__(self, code, item=None):
+        self.code = code
+        self.item = item
+
+
+def read_accepted_head(session):
+    try:
+        return database_roadmap(session)
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
+        raise RoadmapRefusal("db_unreadable") from exc
+
+
+def reserve_write(session, revision, artifacts):
+    with closing(sqlite3.connect(str(CLAIMS_DATABASE), timeout=1)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS claims (
+                       session TEXT NOT NULL, rev INTEGER NOT NULL, slot INTEGER NOT NULL,
+                       UNIQUE(session, rev)
+                   )""")
+        # A writer may have published while this proposal was being verified.
+        current_revision, _ = read_accepted_head(session)
+        if current_revision != revision:
+            raise RoadmapRefusal("stale_parent")
+        try:
+            db.execute("INSERT INTO claims(session, rev, slot) VALUES(?,?,?)",
+                       (session, revision, os.getpid()))
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                raise
+            raise RoadmapRefusal("stale_parent") from exc
+        # Once the accepted head advances, older reservations are obsolete.
+        db.execute("DELETE FROM claims WHERE session = ? AND rev < ?", (session, revision))
+        if artifacts:
+            db.execute("""CREATE TABLE IF NOT EXISTS evidence_journal (
+                           session TEXT NOT NULL, item TEXT NOT NULL, path TEXT NOT NULL,
+                           sha256 TEXT NOT NULL, ts REAL NOT NULL
+                       )""")
+            db.executemany("INSERT INTO evidence_journal VALUES (?, ?, ?, ?, ?)",
+                           ((session, item, path, digest, time())
+                            for item, path, digest in artifacts))
+
+
+def uses_accepted_plan(*snapshots):
+    return ("TODO_GATE_ACCEPTED_PLAN" in os.environ
+            or any(item.get("record_format") == ROADMAP_FORMAT
+                   for items in snapshots for item in items))
+
+
+def read_regular(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("regular file required")
+        return bounded_bytes(fd)
+    finally:
+        os.close(fd)
+
+
+class AcceptedPlan:
+    def __init__(self, session):
+        try:
+            record = decode_record(read_regular(os.environ["TODO_GATE_ACCEPTED_PLAN"]))
+            if record["session"] != session or not isinstance(record["criteria"], dict):
+                raise ValueError("invalid scope or criteria")
+            baseline, additions = record["baseline"], record["additions"]
+            if not isinstance(baseline, list) or not isinstance(additions, list):
+                raise ValueError("invalid plan rows")
+            self.rows = baseline + additions
+            self.baseline_size = len(baseline)
+            self.criteria = record["criteria"]
+            self.by_id = {}
+            self.by_text = {}
+            for position, row in enumerate(self.rows):
+                item_id, content = write_identity(row)
+                if not content or row.get("status") not in STATUSES or item_id in self.by_id:
+                    raise ValueError("invalid plan item")
+                if item_id is not None:
+                    self.by_id[item_id] = position
+                self.by_text.setdefault(content, []).append(position)
+        except (KeyError, AttributeError, OSError, ValueError, TypeError, RecursionError) as exc:
+            raise RoadmapRefusal("baseline_unverified") from exc
+
+    def positions(self, rows, previous=()):
+        positions = []
+        explicit_ids = set()
+        used = set()
+        for index, row in enumerate(rows):
+            item_id, content = write_identity(row)
+            if item_id is not None:
+                if item_id in explicit_ids:
+                    raise RoadmapRefusal("duplicate_id")
+                explicit_ids.add(item_id)
+                position = self.by_id.get(item_id)
+            else:
+                candidates = self.by_text.get(content, ())
+                preferred = previous[index] if index < len(previous) else index
+                if preferred in candidates:
+                    position = preferred
+                elif len(candidates) == 1:
+                    position = candidates[0]
+                elif not candidates and index < len(previous):
+                    position = previous[index]
+                else:
+                    position = None
+            if position is not None:
+                if position in used:
+                    raise RoadmapRefusal("duplicate_id")
+                used.add(position)
+            positions.append(position)
+        return positions
+
+    def validate_head(self, items, revision):
+        try:
+            positions = self.positions(items)
+            if revision and positions[:self.baseline_size] != list(range(self.baseline_size)):
+                raise ValueError("incomplete baseline")
+            for row, position in zip(items, positions):
+                if position is None:
+                    raise ValueError("unknown accepted item")
+                self.validate_identity(row, position)
+        except (ValueError, RoadmapRefusal) as exc:
+            raise RoadmapRefusal("baseline_unverified") from exc
+        return positions
+
+    def validate_identity(self, row, position):
+        accepted = self.rows[position]
+        if write_identity(row)[1] != write_identity(accepted)[1]:
+            raise RoadmapRefusal("content_changed")
+        if row.get("criterion_id") != accepted.get("criterion_id"):
+            raise RoadmapRefusal("criterion_changed")
+
+
+def evidence_bytes(receipt):
+    try:
+        path = Path(receipt["path"]).resolve()
+        root = os.environ.get("TODO_GATE_EVIDENCE_ROOT")
+        if root is not None and not path.is_relative_to(Path(root).resolve()):
+            raise ValueError("outside evidence directory")
+        data = read_regular(path)
+    except FileNotFoundError as exc:
+        raise RoadmapRefusal("evidence_path_absent") from exc
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise RoadmapRefusal("evidence_path_invalid") from exc
+    if hashlib.sha256(data).hexdigest() != receipt.get("sha256"):
+        raise RoadmapRefusal("digest_mismatch")
+    return data
+
+
+def closure_evidence(item, plan=None, position=None, outcome=None, replacement=None):
+    receipts = item.get("evidence")
+    if not isinstance(receipts, list) or not receipts or not all(isinstance(r, dict) for r in receipts):
+        raise RoadmapRefusal("evidence_required")
+    if plan is not None:
+        accepted = plan.rows[position]
+        criterion_id = accepted.get("criterion_id")
+        criterion = plan.criteria.get(criterion_id)
+        if not isinstance(criterion, dict):
+            raise RoadmapRefusal("baseline_unverified")
+        observations = criterion.get("expected")
+        expected = observations.get(outcome) if isinstance(observations, dict) else None
+        command = criterion.get("check_command")
+        if not isinstance(expected, dict):
+            raise RoadmapRefusal("baseline_unverified")
+    for receipt in receipts:
+        if plan is not None:
+            if (receipt.get("atom_id") != accepted.get("id", expected.get("atom_id"))
+                    or receipt.get("criterion_id") != criterion_id):
+                raise RoadmapRefusal("evidence_unbound")
+            if (not isinstance(command, list) or not command or not all(map(nonblank, command))
+                    or receipt.get("check_command") != command):
+                raise RoadmapRefusal("check_not_allowed")
+        data = evidence_bytes(receipt)
+        if plan is None:
+            continue
+        if (receipt.get("observed") != expected
+                or (outcome == "withdrawn" and expected.get("actor") != "owner")
+                or (outcome == "replaced" and expected.get("replacement_id") != replacement)):
+            raise RoadmapRefusal("observation_mismatch")
+        try:
+            if decode_record(data) != expected:
+                raise RoadmapRefusal("observation_mismatch")
+        except (ValueError, RecursionError) as exc:
+            raise RoadmapRefusal("observation_mismatch") from exc
+        try:
+            result = run_checker(command, input=data, capture_output=True, timeout=1, check=True)
+            observed = decode_record(result.stdout)
+        except (OSError, ValueError, RecursionError, SubprocessError) as exc:
+            raise RoadmapRefusal("check_error") from exc
+        if observed != expected:
+            raise RoadmapRefusal("observation_mismatch")
+
+
+def write_closure_evidence(artifacts, item, *args):
+    path = item.get("evidence")
+    if not nonblank(path):
+        closure_evidence(item, *args)
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("regular file required")
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+        finally:
+            os.close(fd)
+    except FileNotFoundError as exc:
+        raise RoadmapRefusal("evidence_path_absent") from exc
+    except (OSError, ValueError) as exc:
+        raise RoadmapRefusal("evidence_path_invalid") from exc
+    item_id, _ = write_identity(item)
+    artifacts.append((item_id or item["content"], path, digest))
+
+
+def validate_closure(item, plan, position, included, verify_evidence=closure_evidence):
+    status = item["status"]
+    if plan.rows[position].get("criterion_id") is None:
+        if status != "cancelled":
+            verify_evidence(item)
+        elif not nonblank(item.get("reason")):
+            raise RoadmapRefusal("reason_required")
+        elif verify_evidence is not closure_evidence and isinstance(item.get("evidence"), str):
+            verify_evidence(item)
+        return
+    if status != "cancelled":
+        verify_evidence(item, plan, position, status)
+        return
+    if not nonblank(item.get("reason")):
+        raise RoadmapRefusal("reason_required")
+    if "replacement_id" not in item and item.get("disposition") == "replaced":
+        raise RoadmapRefusal("replacement_field_required")
+    replacement = item.get("replacement_id")
+    if replacement is not None or item.get("disposition") == "replaced":
+        target = plan.by_id.get(replacement) if nonblank(replacement) else None
+        if target is None or target not in included:
+            raise RoadmapRefusal("replacement_missing")
+        if target == position:
+            raise RoadmapRefusal("replacement_invalid")
+        verify_evidence(item, plan, position, "replaced", replacement)
+    else:
+        verify_evidence(item, plan, position, "withdrawn")
+
+
+def check_accepted_write(session, revision, items, proposal, verify_evidence):
+    plan = AcceptedPlan(session)
+    previous = plan.validate_head(items, revision)
+    positions = plan.positions(proposal, previous)
+    included = set(positions)
+    old = dict(zip(previous, items))
+    for item, position in zip(proposal, positions):
+        before = old.get(position)
+        status = item.get("status")
+        if status not in STATUSES or not nonblank(item.get("content")):
+            raise RoadmapRefusal("invalid_transition")
+        if before is not None and before["status"] in TERMINAL and item != before:
+            raise RoadmapRefusal("terminal_immutable")
+        if status == "cancelled" and not nonblank(item.get("reason")):
+            if before is not None or position is not None:
+                raise RoadmapRefusal("reason_required")
+        if status in TERMINAL and before is None:
+            raise RoadmapRefusal("invalid_transition")
+        if position is not None:
+            plan.validate_identity(item, position)
+
+    if not revision and positions[:plan.baseline_size] != list(range(plan.baseline_size)):
+        raise RoadmapRefusal("baseline_unverified")
+    if set(previous) - included:
+        raise RoadmapRefusal("dropped_item")
+    if positions[:len(previous)] != previous:
+        raise RoadmapRefusal("order_changed")
+    if None in included:
+        raise RoadmapRefusal("unapproved_item")
+    for item, position in zip(proposal, positions):
+        if item.get("status") in TERMINAL and item != old.get(position):
+            validate_closure(item, plan, position, included, verify_evidence)
+
+
+def claim_accepted_plan(session, revision, items):
+    plan = AcceptedPlan(session)
+    positions = plan.validate_head(items, revision)
+    if not items:
+        return deny("no_roadmap")
+    for item in items:
+        if item["status"] not in TERMINAL:
+            return deny("open_items", item)
+    for item in items:
+        if item["status"] == "failed":
+            return deny("failed_items", item)
+    counts = dict.fromkeys(("completed", "cancelled", "failed"), 0)
+    for item, position in zip(items, positions):
+        validate_closure(item, plan, position, positions)
+        counts[item["status"]] += 1
+    print("TODO-GATE: PASS " + " ".join(f"{key}={value}" for key, value in counts.items()))
+    return 0
+
+
 def check_writes():
     try:
         parser = ClaimArguments(add_help=False, allow_abbrev=False)
@@ -393,12 +711,44 @@ def check_writes():
         return error("source_unavailable")
 
     try:
-        _, items = database_roadmap(session)
+        revision, items = read_accepted_head(session)
+        parent = os.environ.get("TODO_GATE_PARENT")
+        if parent is not None and parent != str(revision):
+            raise RoadmapRefusal("stale_parent")
+        artifacts = []
+        verify_evidence = partial(write_closure_evidence, artifacts)
+        if uses_accepted_plan(items, proposal):
+            check_accepted_write(session, revision, items, proposal, verify_evidence)
+            reserve_write(session, revision, artifacts)
+            return 0
+        if items and not retains_open_items(items, proposal):
+            return deny("dropped_item")
+
+        accepted = [write_identity(item) for item in items]
+        matched = set()
+        for item in proposal:
+            status = item.get("status")
+            item_id, content = write_identity(item)
+            index = next((index for index, (old_id, old_content) in enumerate(accepted)
+                          if index not in matched and (old_id == item_id if item_id is not None
+                                                       else old_content == content)), None)
+            if index is None:
+                if status in TERMINAL:
+                    return deny("invalid_transition", item)
+                continue
+            matched.add(index)
+            if status in TERMINAL and item != items[index]:
+                if status == "cancelled" and not nonblank(item.get("reason")):
+                    raise RoadmapRefusal("reason_required")
+                if status != "cancelled" or isinstance(item.get("evidence"), str):
+                    verify_evidence(item)
+
+        reserve_write(session, revision, artifacts)
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
-        elif not retains_open_items(items, proposal):
-            return deny("dropped_item")
         return 0
+    except RoadmapRefusal as exc:
+        return deny(exc.code, exc.item)
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         return deny("source_unavailable")
 
