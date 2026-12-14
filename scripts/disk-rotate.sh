@@ -14,6 +14,7 @@ set -u
 DR_LOG=${DR_LOG:-/var/log/disk-rotate.log}
 DR_LEDGER=${DR_LEDGER:-${LEDGER:-/var/log/disk-rotate-ledger.tsv}}
 DR_STATE_FILE=${DR_STATE_FILE:-/var/lib/disk-rotate/fixed.tsv}
+DR_STATE_DIR=${DR_STATE_DIR:-$(dirname -- "$DR_STATE_FILE")}
 DR_LOGROTATE_STATE=${DR_LOGROTATE_STATE:-/var/lib/disk-rotate/logrotate.state}
 DR_ALERT_STATE_FILE=${DR_ALERT_STATE_FILE:-/var/log/disk-rotate-alert-state.tsv}
 DR_REALERT_SEC=${DR_REALERT_SEC:-86400}
@@ -647,7 +648,8 @@ fi
 
 gate_open() { # -> 0 если предусловие гейта выполнено; иначе печатает причину в GATE_REASON и 1
   GATE_REASON=
-  local last_ok now_s rc
+  local last_ok now_s rc cache_file="$DR_STATE_DIR/gate-check.json" cache_tmp
+  local repo=${RESTIC_REPOSITORY:-}
   if [ ! -f "$DR_LAST_OK" ]; then
     GATE_REASON=no-last-ok
     return 1
@@ -658,16 +660,34 @@ gate_open() { # -> 0 если предусловие гейта выполнен
     GATE_REASON=last-ok-stale
     return 1
   fi
-  bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
-  rc=$?
-  [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
-  if [ "$rc" -ne 0 ]; then
-    GATE_REASON=restic-unreachable
-    return 1
+  if [ -z "$GATE_CHECK_RC" ] && [ -f "$cache_file" ]; then
+    GATE_CHECK_RC=$(jq -ers --arg repo "$repo" --argjson now "$now_s" '
+      select(length == 1) | .[0] |
+      select(.repo == $repo and (.ts | type == "number") and (.rc | type == "number")) |
+      select(.ts == (.ts | floor) and .ts <= $now and $now - .ts < 86400) |
+      .rc | select(. == floor and . >= 0 and . <= 255)
+    ' "$cache_file" 2>/dev/null) || GATE_CHECK_RC=
+  fi
+  if [ -z "$GATE_CHECK_RC" ] || [ "$GATE_CHECK_RC" -eq 0 ]; then
+    bounded_command "$RESTIC" cat config >/dev/null 2>>"$DR_LOG"
+    rc=$?
+    [ "$rc" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
+    if [ "$rc" -ne 0 ]; then
+      GATE_REASON=restic-unreachable
+      return 1
+    fi
   fi
   if [ -z "$GATE_CHECK_RC" ]; then
     bounded_command "$RESTIC" check --no-lock --retry-lock 10m >>"$DR_LOG" 2>&1
     GATE_CHECK_RC=$?
+    if ! { mkdir -p -- "$DR_STATE_DIR" &&
+           cache_tmp=$(mktemp -- "$DR_STATE_DIR/.gate-check.XXXXXX") &&
+           jq -cn --argjson ts "$(date +%s)" --argjson rc "$GATE_CHECK_RC" --arg repo "$repo" \
+             '{ts: $ts, rc: $rc, repo: $repo}' >"$cache_tmp" &&
+           mv -fT -- "$cache_tmp" "$cache_file"; } 2>>"$DR_LOG"; then
+      [ -z "${cache_tmp:-}" ] || rm -f -- "$cache_tmp"
+      echo "GATE-CACHE write failed" >>"$DR_LOG"
+    fi
   fi
   [ "$GATE_CHECK_RC" -ne "$RC_JOURNAL_FAILED" ] || exit "$RC_ALERT_FAILED"
   if [ "$GATE_CHECK_RC" -ne 0 ]; then
