@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+
+from collections import defaultdict
+from hashlib import sha256
+from itertools import combinations
+import json
+import os
+import subprocess
+import sys
+
+
+REGULAR = {b"100644", b"100755"}
+IGNORED_DIRS = {b".git", b".agent-work", b"node_modules", b"vendor", b".worktrees"}
+DIFF = ("diff", "--cached", "--no-relative", "--no-ext-diff", "--ignore-submodules=none")
+
+
+def git_records(*args):
+    return subprocess.check_output(["git", *args]).split(b"\0")[:-1]
+
+
+def read_index():
+    entries = {}
+    for record in git_records("ls-files", "--stage", "--full-name", "-z", "--", ":/"):
+        metadata, path = record.split(b"\t", 1)
+        mode, oid, stage = metadata.split()
+        if stage != b"0":
+            raise ValueError(f"unmerged index entry {display(path)}")
+        entries[path] = (mode, oid)
+    return entries
+
+
+def previous_entries(index, staged):
+    # Reverse the staged changes to recover HEAD, including an unborn HEAD.
+    previous = index.copy()
+    records = iter(git_records(
+        *DIFF, "--raw", "--no-abbrev", "--no-renames", "-z", "--ita-visible-in-index"
+    ))
+    for metadata, path in zip(records, records, strict=True):
+        old_mode, _, old_oid, _, _ = metadata[1:].split()
+        if old_mode == b"000000":
+            previous.pop(path, None)
+            # An intent-to-add entry appears only in the visible view.
+            if path not in staged:
+                index.pop(path, None)
+        else:
+            previous[path] = (old_mode, old_oid)
+    return previous
+
+
+def file_oid(entries, path):
+    mode, oid = entries.get(path, (None, None))
+    if mode in REGULAR and not path.endswith(b".architect.md"):
+        if b".agent-work" not in path.split(b"/")[:-1]:
+            return oid
+    return None
+
+
+def directories(entries):
+    result = set()
+    for path in entries:
+        if path.endswith(b".architect.md"):
+            continue
+        parts = path.split(b"/")[:-1]
+        for depth, name in enumerate(parts[:3], start=1):
+            if name in IGNORED_DIRS:
+                break
+            if depth >= 2:
+                result.add(b"/".join(parts[:depth]))
+    return result
+
+
+def blob_sha256(oid):
+    digest = sha256()
+    with subprocess.Popen(
+        ["git", "--no-replace-objects", "cat-file", "blob", oid], stdout=subprocess.PIPE
+    ) as blob:
+        for chunk in iter(lambda: blob.stdout.read(65536), b""):
+            digest.update(chunk)
+        if blob.wait():
+            raise ValueError(f"cannot read blob {oid.decode('ascii')}")
+    return digest.hexdigest()
+
+
+def display(path):
+    name = os.fsdecode(path)
+    if all(char.isprintable() and not char.isspace() and char not in '\\"' for char in name):
+        return name
+    return json.dumps(name, ensure_ascii=True)
+
+
+def duplicates(index, previous, staged):
+    by_oid = defaultdict(list)
+    for path in sorted(index):
+        oid = file_oid(index, path)
+        if oid is not None:
+            by_oid[oid].append(path)
+    for oid, paths in by_oid.items():
+        if staged.isdisjoint(paths):
+            continue
+        reason = None
+        for left, right in combinations(paths, 2):
+            if left not in staged and right not in staged:
+                continue
+            old_oid = file_oid(previous, left)
+            if old_oid is not None and old_oid == file_oid(previous, right):
+                continue
+            if reason is None:
+                reason = "file-sha256:" + blob_sha256(oid)
+            yield reason, left, right
+
+    old_dirs = directories(previous)
+    by_name = defaultdict(list)
+    for path in sorted(directories(index)):
+        by_name[tuple(path.split(b"/")[-2:])].append(path)
+    for paths in by_name.values():
+        for left, right in combinations(paths, 2):
+            if left not in old_dirs or right not in old_dirs:
+                yield "directory", left, right
+
+
+def main():
+    if sys.argv[1:] != ["--staged"]:
+        print("usage: dedup-guard --staged", file=sys.stderr)
+        return 2
+    try:
+        # Exact renames list the destination only. The removed source is absent from the index.
+        staged = set(git_records(*DIFF, "--name-only", "-z", "-M100%", "--ita-invisible-in-index"))
+        index = read_index()
+        if not staged:
+            return 0
+        previous = previous_entries(index, staged)
+        found = False
+        for reason, left, right in duplicates(index, previous, staged):
+            print(f"DUP {reason} {display(left)} {display(right)}")
+            found = True
+        return int(found)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"dedup-guard: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

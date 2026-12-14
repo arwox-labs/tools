@@ -178,6 +178,29 @@ def main():
                 path.write_bytes(b"working tree differs from index\n")
             check(rules_repo, ["--staged", "--verdict", str(staged_verdict)], 0, stdout="")
 
+        def atom_approval():
+            card = root / "card.md"
+            title = root.name.replace("_", "-")
+            content = f"# Atom: Review {title}\n".encode()
+            card.write_bytes(content)
+            atom = f"review-{title}"
+            digest = hashlib.sha256(content).hexdigest()
+            args = ["--atom", str(card), "--project", str(repo)]
+            decision = repo / f"docs/decisions/a1b2c-architect-approve-{atom}.md"
+            decision.parent.mkdir()
+            for fields, code, reason in (
+                (None, 1, "no architect decision"),
+                (f"sha256: {digest}\nproject: {repo}\n", 0, "matching architect approval"),
+                (f"sha256: {'0' * 64}\nproject: {repo}\n", 1, "card sha256 mismatch"),
+                (f"sha256: {digest}\nproject: {rules_repo}\n", 1, "project mismatch"),
+                (f"project: {repo}\n", 2, "expected exactly one sha256 field"),
+            ):
+                if fields is not None:
+                    decision.write_text(f"VERDICT: APPROVED\n{fields}", encoding="utf-8")
+                status = ("APPROVED", "REJECTED", "INVALID")[code]
+                check(repo, args, code, f"ARCH-GATE: {code} {reason}",
+                      stdout=f"ARCH-GATE: {status} atom={atom} sha={digest}\n")
+
         cases = [
             ("matching hash", lambda: check(repo, [PLUGIN], 0)),
             ("hash mismatch", changed_content),
@@ -200,6 +223,7 @@ def main():
                            f"ARCHITECT-GATE: missing {GATE_PATH}")),
             ("staged architect rules without verdict", staged_rules_without_verdict),
             ("staged architect rules matching digest", staged_rules_matching_digest),
+            ("atom approval", atom_approval),
         ]
         failed = 0
         for name, run in cases:
