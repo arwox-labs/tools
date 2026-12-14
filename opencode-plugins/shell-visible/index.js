@@ -227,6 +227,28 @@ function* shellCommands(tokens) {
   if (words.length) yield words;
 }
 
+function commandBypassesGitHooks([program, ...args]) {
+  if (program !== "git") return false;
+
+  let index = 0;
+  while (args[index]?.startsWith("-")) {
+    const option = args[index++];
+    if (option === "-c" && /^core\.hooksPath=/i.test(args[index])) return true;
+    if (["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"].includes(option)) index += 1;
+  }
+
+  const subcommand = args[index++];
+  if (subcommand !== "commit" && subcommand !== "push") return false;
+  const valueOptions = subcommand === "commit"
+    ? ["-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message", "-t", "--template", "--author", "--date", "--fixup", "--squash", "--cleanup", "--trailer", "--pathspec-from-file"]
+    : ["--repo", "--receive-pack", "--exec", "-o", "--push-option"];
+  for (; index < args.length && args[index] !== "--"; index += 1) {
+    if (args[index] === "--no-verify") return true;
+    if (valueOptions.includes(args[index])) index += 1;
+  }
+  return false;
+}
+
 function readSessionParent(sessionID) {
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
   const db = new DatabaseSync(database, { readOnly: true });
@@ -290,6 +312,9 @@ function findDenial(input, output, ctx) {
 
   if (commands.some(commandUsesLauncher)) {
     return ["launcher", "start long-lived processes outside the agent: they are operator-owned services"];
+  }
+  if (commands.some(commandBypassesGitHooks)) {
+    return ["hooks_bypass", "git hooks cannot be bypassed; commit through the normal path"];
   }
 }
 
