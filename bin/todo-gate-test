@@ -755,7 +755,17 @@ def run_autoclose(directory, run, seed_roadmap, database):
     plan_path = directory / "accepted-plan.json"
     writer = directory / "todowrite-fixture"
     source = directory / "check.py"
-    source.write_text("import sys\nprint(sys.argv[1], end='')\nraise SystemExit(int(sys.argv[2]))\n")
+    source.write_text("""
+import subprocess
+import sys
+
+if len(sys.argv) > 3:
+    result = subprocess.run([sys.argv[3]], input=sys.argv[4], text=True)
+    if result.returncode != 9:
+        raise SystemExit(8)
+print(sys.argv[1], end="")
+raise SystemExit(int(sys.argv[2]))
+""")
     source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
     revision = hashlib.sha256(json.dumps({source.name: source_sha}, separators=(",", ":")).encode()).hexdigest()
     rows = [dict(id="T1", criterion_id="C1", content="Verify the composite result", status="in_progress"),
@@ -797,14 +807,18 @@ sys.exit(9)
 """.replace("GUARD", repr(guard)))
     writer.chmod(0o700)
 
-    def accept(second_output="second PASS", second_rc=0):
+    def accept(second_output="second PASS", second_rc=0, *, rebase=False):
         checks = [dict(command=[sys.executable, str(source), output, str(rc)], expected=expected)
                   for output, rc, expected in (("first PASS", 0, "first PASS"),
                                                (second_output, second_rc, "second PASS"))]
+        if rebase:
+            refresh = dict(session=session, expected_revision=10, expected_items=rows, todos=rows)
+            checks[0]["command"].extend((str(writer), json.dumps(refresh)))
         plan = dict(session=session, baseline=rows, additions=[], criteria={"C1": {
             "autoclose": dict(directory=str(directory), code_files=[source.name], checks=checks)
         }})
         plan_path.write_text(json.dumps(plan))
+        return checks
 
     def accepted():
         with closing(sqlite3.connect(database)) as db:
@@ -838,7 +852,7 @@ sys.exit(9)
             invalid_closed += 1
     invalid_closed += int(accepted() != original)
 
-    accept()
+    checks = accept(rebase=True)
     manual = [proposal, [dict(rows[0], content="Rewritten"), rows[1]], rows[1:]]
     manual_writes = 0
     for attempted, reason in zip(manual, ("manual_write", "manual_write", "dropped_item")):
@@ -852,13 +866,13 @@ sys.exit(9)
         print(f"autoclose publication: {result!r}", file=sys.stderr)
     after = accepted()
     changed = sum(before != current for before, current in zip(rows, after[-1][1]))
-    unexpected = int(result != (0, "", "")) + int(after != [*original, (11, proposal)])
+    unexpected = int(result != (0, "", "")) + int(after != [*original, (11, rows), (12, proposal)])
     replay = submit(request)
     duplicate = int(replay != (0, "", "")) + abs(len(accepted()) - len(after))
     with closing(sqlite3.connect(claims)) as db:
         event = db.execute("SELECT event, session, item, parent, published FROM autoclose_events "
                            "WHERE published IS NOT NULL").fetchall()
-        unexpected += int(len(event) != 1 or event[0][1:] != (session, "T1", 10, 11))
+        unexpected += int(len(event) != 1 or event[0][1:] != (session, "T1", 11, 12))
         receipts = db.execute("SELECT session, item, sha256, reason FROM evidence_journal "
                               "WHERE path LIKE 'autoclose:%/%' ORDER BY rowid").fetchall()
         receipts = receipts[-2:]
@@ -870,7 +884,7 @@ sys.exit(9)
                 (bound_session, item, digest) != (session, "T1", hashlib.sha256(expected.encode()).hexdigest())
                 or any(receipt[key] != value for key, value in request.items())
                 or receipt["output"] != expected or receipt["rc"] != 0
-                or receipt["command"] != [sys.executable, str(source), expected, "0"])
+                or receipt["command"] != checks[index]["command"])
         manual_writes += abs(db.execute("SELECT count(*) FROM evidence_journal "
                                         "WHERE reason = 'manual_write'").fetchone()[0] - len(manual))
     print(f"autoclose changed={changed} unexpected={unexpected} duplicate={duplicate} "
