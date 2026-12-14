@@ -30,6 +30,8 @@ case "$root/" in
     *) echo 'ATOM-GATE: skip outside'; exit 0 ;;
 esac
 
+source "$(dirname -- "$0")/gates-mode" || exit 2
+
 card=
 if [[ -n ${ATOM_CARD:-} ]]; then
     card=$ATOM_CARD
@@ -45,20 +47,20 @@ fi
 
 session=${OPENCODE_SESSION_ID:-unknown}
 goal=${ATOM_GOAL:-staged changes}
-unblock() {
+card_failed() {
     printf 'UNBLOCK: tools/bin/task-block new --session "%s" --goal "%s" && export ATOM_CARD=<path перенесённой карточки>\n' "$session" "$goal"
+    gate_decision B atom-gate 1
+    exit "$?"
 }
 if [[ -z "$card" || ! -f "$card" || ! -r "$card" ]]; then
     echo 'ATOM-GATE: no card'
-    unblock
-    exit 1
+    card_failed
 fi
 
 content=$(cat -- "$card" 2>/dev/null) || exit 2
 if ! "$(dirname "$0")/roadmap-check" "$card" >/dev/null; then
     printf 'ATOM-GATE: no roadmap %s\n' "$card"
-    unblock
-    exit 1
+    card_failed
 fi
 length=$(printf '%s' "$content" | wc -m | tr -d '[:space:]')
 if ((length < 200)) || ! grep -Eqi '^[[:space:]#*]*(Цель|Goal)' <<<"$content" || \
@@ -66,8 +68,7 @@ if ((length < 200)) || ! grep -Eqi '^[[:space:]#*]*(Цель|Goal)' <<<"$content
    ! grep -Eqi '^[[:space:]#*]*(Запрет|Prohibit|Forbidden)' <<<"$content" || \
    ! grep -Eqi '^[[:space:]#*]*(Провал|Fail)' <<<"$content"; then
     printf 'ATOM-GATE: weak card %s\n' "$card"
-    unblock
-    exit 1
+    card_failed
 fi
 
 echo 'ATOM-GATE: ok'
