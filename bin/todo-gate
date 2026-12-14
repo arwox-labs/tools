@@ -378,6 +378,31 @@ def retains_open_items(items, proposal):
     return all(assign(item, set()) for item in open_items)
 
 
+def write_rejection(items, proposal):
+    proposed_ids = [item.get("id") for item in proposal]
+    explicit_ids = [item_id for item_id in proposed_ids if nonblank(item_id)]
+    if len(explicit_ids) != len(set(explicit_ids)):
+        return "duplicate_id"
+
+    retained_ids = [item.get("id") for item in items]
+    # Older roadmaps without a complete set of IDs use open-item matching.
+    if not all(map(nonblank, retained_ids)):
+        return None if retains_open_items(items, proposal) else "dropped_item"
+
+    if not set(retained_ids) <= set(explicit_ids):
+        return "dropped_item"
+    if retained_ids != proposed_ids[:len(retained_ids)]:
+        return "order_changed"
+
+    missing = object()
+    for old, new in zip(items, proposal):
+        if old["content"] != new.get("content"):
+            return "content_changed"
+        if not structurally_equal(old.get("criterion", missing), new.get("criterion", missing)):
+            return "criterion_changed"
+    return None
+
+
 def check_writes():
     try:
         parser = ClaimArguments(add_help=False, allow_abbrev=False)
@@ -394,10 +419,11 @@ def check_writes():
 
     try:
         _, items = database_roadmap(session)
+        reason = write_rejection(items, proposal)
+        if reason:
+            return deny(reason)
         if not items:
             print("TODO-GATE: PASS reason=no_roadmap")
-        elif not retains_open_items(items, proposal):
-            return deny("dropped_item")
         return 0
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         return deny("source_unavailable")
