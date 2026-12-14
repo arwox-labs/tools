@@ -1,24 +1,19 @@
 import { execFile } from "node:child_process"
-import { appendFileSync, statSync } from "node:fs"
-import { isDeepStrictEqual } from "node:util"
+import { appendFileSync } from "node:fs"
 
 const gatePath = "/root/workspaces/tools/bin/todo-gate"
 const database = "/root/.local/share/opencode/opencode.db"
-const switchFile = "/root/workspaces/tools/state/todo-required.off"
 const logFile = "/root/workspaces/tools/state/todo-required.log"
-const workTools = new Set(["shell", "bash", "execute", "write", "edit", "subagent", "task"])
 
 const instructions = {
   no_list: "create the roadmap with todowrite first",
   no_active: "mark the current item in_progress",
   dropped_item: "keep every open item; mark completed or cancelled with reason",
 }
-const recovery = '1. Use todowrite with an item whose status is "in_progress". ' +
-  '2. If the list is missing or empty, use todowrite with a single "in_progress" item to restore it.'
 
 function enforce({ code, message }) {
   const strict = (process.env.GATES_MODE || "warn") === "strict"
-  if (code === "dropped_item" || strict) {
+  if (code === "no_roadmap" || code === "dropped_item" || strict) {
     throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
   }
 
@@ -64,16 +59,6 @@ async function checkWrite(sessionID, proposed) {
   }
 }
 
-export function decide({ tool, todos }) {
-  if (!workTools.has(tool)) return null
-  if (!Array.isArray(todos)) return { code: "no_list" }
-  return todos.some((item) => item?.status === "in_progress") ? null : { code: "no_active" }
-}
-
-function isDisabled() {
-  return process.env.TODO_REQUIRED_OFF === "1" || statSync(switchFile, { throwIfNoEntry: false })
-}
-
 function readParentID(DatabaseSync, sessionID) {
   const db = new DatabaseSync(database, { readOnly: true })
   try {
@@ -83,131 +68,49 @@ function readParentID(DatabaseSync, sessionID) {
   }
 }
 
-function readTodos(DatabaseSync, sessionID) {
+function hasRoadmap(DatabaseSync, sessionID) {
   const db = new DatabaseSync(database, { readOnly: true })
   try {
-    const row = db.prepare(`
-      SELECT json_extract(data, '$.state.input.todos') AS todos
+    return Boolean(db.prepare(`
+      SELECT 1
       FROM session_part
       WHERE session_id = ? AND type = 'tool'
         AND json_extract(data, '$.name') = 'todowrite'
-        AND json_extract(data, '$.state.status') = 'completed'
-      ORDER BY time_created DESC, ordinal DESC
       LIMIT 1
-    `).get(sessionID)
-    if (!row) return undefined
-
-    const todos = JSON.parse(row.todos)
-    if (!Array.isArray(todos)) throw new TypeError("Invalid persisted todos")
-    return todos
+    `).get(sessionID))
   } finally {
     db.close()
   }
 }
 
-export function createHooks({ readParentID, readTodos }) {
-  const parents = new Map()
-  const cache = new Map()
-  const pending = new Map()
-
-  async function confirmedTodos(sessionID) {
-    while (true) {
-      if (!cache.has(sessionID)) {
-        cache.set(sessionID, Promise.resolve(readTodos(sessionID)))
-      }
-      const current = cache.get(sessionID)
-      try {
-        const todos = await current
-        if (cache.get(sessionID) === current) return todos
-      } catch (error) {
-        if (cache.get(sessionID) === current) {
-          cache.delete(sessionID)
-          throw error
-        }
-      }
-    }
-  }
-
-  async function beforeExecute(input, output) {
-    const tool = input?.tool ?? input?.name
-    const sessionID = input?.sessionID
-    if (!sessionID) return
-
-    if (tool === "todowrite") {
-      const args = output?.args ?? input?.args ?? input?.input
-      const proposed = Array.isArray(args?.todos) ? structuredClone(args.todos) : undefined
-      const denial = await checkWrite(sessionID, proposed)
-      if (denial) enforce(denial)
-      if (!pending.has(sessionID)) pending.set(sessionID, new Map())
-      pending.get(sessionID).set(input.id ?? input.callID, proposed)
-      return
-    }
-
-    let denial
-    try {
-      if (workTools.has(tool) && !isDisabled()) {
-        if (!parents.has(sessionID)) {
-          // Concurrent calls share the parent lookup, including failures.
-          parents.set(sessionID, Promise.resolve().then(() => readParentID(sessionID)))
-        }
-        if ((await parents.get(sessionID)) != null) return
-
-        // A write that aborts before execute.after can still leave a pending entry.
-        const todos = await (pending.has(sessionID) ? readTodos(sessionID) : confirmedTodos(sessionID))
-        const result = decide({ tool, todos })
-        if (result) {
-          const { code } = result
-          denial = { code, message: `${instructions[code]}. ${recovery}` }
-        }
-      }
-    } catch {
-      denial = gateUnavailable("db_unreadable")
-    }
-
-    if (denial) enforce(denial)
-  }
-
-  function afterExecute(input, output) {
-    try {
-      const tool = input?.tool ?? input?.name
-      const sessionID = input?.sessionID
-      if (tool !== "todowrite" || !sessionID) return
-
-      const writes = pending.get(sessionID)
-      const callID = input.id ?? input.callID
-      const todos = writes?.get(callID)
-      writes?.delete(callID)
-      if (writes?.size === 0) pending.delete(sessionID)
-      cache.delete(sessionID)
-      if (todos && !input.error && !output?.error && output?.status === "completed" &&
-          isDeepStrictEqual(output.todos, todos)) cache.set(sessionID, todos)
-    } catch {
-      return
-    }
-  }
-
-  return { beforeExecute, afterExecute }
-}
-
 async function setup(ctx) {
   try {
     if (typeof ctx?.tool?.hook !== "function") return
-    const { beforeExecute, afterExecute } = createHooks({
-      async readParentID(sessionID) {
-        const { DatabaseSync } = await import("node:sqlite")
-        return readParentID(DatabaseSync, sessionID)
-      },
-      async readTodos(sessionID) {
-        const { DatabaseSync } = await import("node:sqlite")
-        return readTodos(DatabaseSync, sessionID)
-      },
-    })
     let active = false
-    await ctx.tool.hook("execute.before", (input, output) => {
-      if (active) return beforeExecute(input, output)
-    })
-    await ctx.tool.hook("execute.after", (input, output) => {
-      if (active) return afterExecute(input, output)
+    await ctx.tool.hook("execute.before", async (input, output) => {
+      if (!active) return
+      const { sessionID } = input ?? {}
+      if (!sessionID) return
+
+      const tool = input.tool ?? input.name
+      if (tool === "todowrite") {
+        const args = output?.args ?? input.args ?? input.input
+        const proposed = Array.isArray(args?.todos) ? args.todos : undefined
+        const denial = await checkWrite(sessionID, proposed)
+        if (denial) enforce(denial)
+        return
+      }
+
+      let denial
+      try {
+        const { DatabaseSync } = await import("node:sqlite")
+        if (!readParentID(DatabaseSync, sessionID) && !hasRoadmap(DatabaseSync, sessionID)) {
+          denial = { code: "no_roadmap", message: "сначала создай карту задач" }
+        }
+      } catch {
+        denial = gateUnavailable("db_unreadable")
+      }
+      if (denial) enforce(denial)
     })
     active = true
   } catch {
