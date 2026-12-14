@@ -22,6 +22,7 @@ INPUT_LIMIT = 1024 * 1024
 SENTINEL = "/root/workspaces/tools/state/gate.off"
 DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
+TERMINAL_STATUSES = STATUSES[:3]
 ROADMAP_FORMAT = "todo-roadmap/v1"
 MANDATORY_MODES = ("--claim", "--check-writes")
 ERROR_MODES = (*MANDATORY_MODES, "--append")
@@ -145,16 +146,17 @@ def open_database(path):
     return sqlite3.connect("file:" + quote(path, safe="/") + "?mode=ro", uri=True, timeout=2)
 
 
-def database_roadmap(session):
+def database_roadmap(session, *, accepted_only=False):
     with closing(open_database(os.environ.get("TODO_GATE_DB", DATABASE))) as db:
         row = db.execute(
             """SELECT time_updated, json_extract(data, '$.state.input.todos')
                FROM session_part
                WHERE session_id = ? AND type = 'tool'
                  AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
+                 AND (NOT ? OR COALESCE(json_extract(data, '$.state.status'), 'completed') = 'completed')
                  AND json_type(data, '$.state.input.todos') IS NOT NULL
                ORDER BY time_updated DESC, ordinal DESC
-               LIMIT 1""", (session,)).fetchone()
+               LIMIT 1""", (session, accepted_only)).fetchone()
     if row is None:
         return 0, []
     revision, raw = row
@@ -406,7 +408,7 @@ def write_rejection(items, proposal):
     return None
 
 
-def roadmap_evidence_error(evidence):
+def roadmap_evidence_error(evidence, withdrawal=None):
     if not isinstance(evidence, list) or not evidence:
         return "evidence_required"
 
@@ -426,31 +428,74 @@ def roadmap_evidence_error(evidence):
                     name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)) as proof:
                 if not stat.S_ISREG(os.fstat(proof.fileno()).st_mode):
                     return "evidence_path_invalid"
-                digest = hashlib.file_digest(proof, "sha256").hexdigest()
+                if withdrawal is None:
+                    digest = hashlib.file_digest(proof, "sha256").hexdigest()
+                else:
+                    raw = proof.read(INPUT_LIMIT + 1)
+                    if len(raw) > INPUT_LIMIT:
+                        return "observation_mismatch"
+                    digest = hashlib.sha256(raw).hexdigest()
         except FileNotFoundError:
             return "evidence_path_absent"
         except (OSError, ValueError, RuntimeError):
             return "evidence_path_invalid"
         if digest != record.get("sha256"):
             return "digest_mismatch"
+        if withdrawal is not None:
+            try:
+                observation = decode_record(raw)
+            except (ValueError, RecursionError):
+                return "observation_mismatch"
+            if not (structurally_equal(observation, withdrawal)
+                    and structurally_equal(record.get("observed"), observation)):
+                return "observation_mismatch"
     return None
 
 
-def terminal_write_rejection(items, proposal):
+def terminal_immutability_error(items, proposal_by_id):
+    for row in items:
+        item_id = row.get("id")
+        if (row.get("record_format") == ROADMAP_FORMAT
+                and row["status"] in TERMINAL_STATUSES and nonblank(item_id)
+                and not structurally_equal(row, proposal_by_id.get(item_id))):
+            return "terminal_immutable"
+    return None
+
+
+def terminal_write_rejection(items, proposal, proposal_by_id):
     # Legacy todo lists have no versioned evidence records.
     if not any(row.get("record_format") == ROADMAP_FORMAT
                for rows in (items, proposal) for row in rows):
         return None
-    retained = {row["id"] for row in items if nonblank(row.get("id"))}
+    retained = {row["id"]: row for row in items if nonblank(row.get("id"))}
     for row in proposal:
         status = row.get("status")
-        if status not in ("completed", "cancelled", "failed"):
+        if status not in TERMINAL_STATUSES:
+            continue
+        item_id = row.get("id")
+        previous = retained.get(item_id) if nonblank(item_id) else None
+        if (previous is not None and previous.get("record_format") == ROADMAP_FORMAT
+                and previous["status"] in TERMINAL_STATUSES):
             continue
         if status == "cancelled" and not nonblank(row.get("reason")):
             return "reason_required"
-        if not nonblank(row.get("id")) or row["id"] not in retained:
+        if previous is None:
             return "invalid_transition"
-        reason = roadmap_evidence_error(row.get("evidence"))
+        withdrawal = None
+        if status == "cancelled":
+            replacement_id = row.get("replacement_id")
+            disposition = row.get("disposition")
+            if disposition == "replaced" or replacement_id is not None:
+                if not nonblank(replacement_id):
+                    return "replacement_field_required"
+                if replacement_id == item_id:
+                    return "replacement_invalid"
+                if replacement_id not in proposal_by_id:
+                    return "replacement_missing"
+            if disposition == "withdrawn":
+                withdrawal = dict(atom_id=item_id, criterion_id=row.get("criterion_id"),
+                                  outcome="withdrawn", actor="owner")
+        reason = roadmap_evidence_error(row.get("evidence"), withdrawal)
         if reason:
             return reason
     return None
@@ -471,8 +516,11 @@ def check_writes():
         return error("source_unavailable")
 
     try:
-        _, items = database_roadmap(session)
-        reason = write_rejection(items, proposal) or terminal_write_rejection(items, proposal)
+        _, items = database_roadmap(session, accepted_only=True)
+        proposal_by_id = {row["id"]: row for row in proposal if nonblank(row.get("id"))}
+        reason = (terminal_immutability_error(items, proposal_by_id)
+                  or write_rejection(items, proposal)
+                  or terminal_write_rejection(items, proposal, proposal_by_id))
         if reason:
             return deny(reason)
         if not items:
