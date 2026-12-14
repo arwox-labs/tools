@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -13,6 +15,7 @@ from contextlib import closing
 from functools import partial
 from pathlib import Path
 from subprocess import SubprocessError, run as run_checker
+from tempfile import NamedTemporaryFile
 from time import time
 from urllib.parse import quote
 
@@ -30,6 +33,9 @@ TERMINAL = frozenset(("completed", "cancelled", "failed"))
 ROADMAP_FORMAT = "todo-roadmap/v1"
 MANDATORY_MODES = ("--claim", "--check-writes")
 ERROR_MODES = (*MANDATORY_MODES, "--append")
+STALE_SECONDS = 45 * 60
+RECONCILE = (sys.argv[1:2] == ["sync"]
+             or sys.argv[1:2] == ["check"] and "--stale" in sys.argv[2:])
 
 
 def error(reason):
@@ -44,7 +50,8 @@ def warn(reason):
 
 def timeout_exit(_signum, _frame):
     # SystemExit deliberately bypasses source-error handlers (including OSError).
-    sys.exit(error("timeout") if any(flag in sys.argv[1:] for flag in ERROR_MODES) else warn("timeout"))
+    sys.exit(error("timeout") if RECONCILE or any(flag in sys.argv[1:] for flag in ERROR_MODES)
+             else warn("timeout"))
 
 
 signal.signal(signal.SIGALRM, timeout_exit)
@@ -81,7 +88,7 @@ def switch_on():
 
 
 # This precedes argument scope parsing, stdin, fd 3, and SQLite.
-if not any(flag in sys.argv[1:] for flag in MANDATORY_MODES):
+if not RECONCILE and not any(flag in sys.argv[1:] for flag in MANDATORY_MODES):
     try:
         disabled = switch_on()
     except OSError:
@@ -1009,6 +1016,87 @@ def append_cli():
         return 0
     except (OSError, ValueError, TypeError, RecursionError):
         return error("source_unavailable")
+
+
+def reconcile_items(items, directory, sync):
+    seen, stale = set(), []
+    changed = False
+    now = time()
+    if not isinstance(items, list):
+        raise ClaimSourceError("expected an item list")
+    for item in items:
+        if (not isinstance(item, dict) or not nonblank(item.get("id")) or item["id"] in seen
+                or not nonblank(item.get("content")) or item.get("status") not in STATUSES):
+            raise ClaimSourceError("invalid roadmap item")
+        seen.add(item["id"])
+        if item["status"] != "in_progress":
+            continue
+        start = item.get("started_at")
+        if start is not None and (type(start) not in (int, float) or not math.isfinite(start)):
+            raise ClaimSourceError("invalid start time")
+        marker = re.search(r"\(evidence:[ \t]*([^)\r\n]+)\)", item["content"])
+        proof = marker[1].strip() if marker else ""
+        if proof:
+            try:
+                info = (directory / proof).stat(follow_symlinks=False)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            else:
+                if stat.S_ISREG(info.st_mode) and (start is None or info.st_mtime > start):
+                    if sync:
+                        item.update(status="completed", evidence=proof)
+                        changed = True
+                    continue
+        if start is not None and now - start > STALE_SECONDS:
+            stale.append(json.dumps(item["id"], ensure_ascii=False)[1:-1])
+    return changed, stale
+
+
+def reconcile():
+    sync = sys.argv[1] == "sync"
+    parser = ClaimArguments(prog=f"todo-gate {sys.argv[1]}", allow_abbrev=False,
+                            description="Check a JSON TODO list with started_at in Unix seconds.")
+    if not sync:
+        parser.add_argument("--stale", action="store_true", required=True)
+    parser.add_argument("--file", default=os.environ.get("TODO_GATE_TODOS_FILE"),
+                        help="JSON item list (default: TODO_GATE_TODOS_FILE). Relative evidence "
+                             "paths resolve against this file's directory.")
+    try:
+        args = parser.parse_args(sys.argv[2:])
+        if not args.file:
+            raise ClaimSourceError("missing roadmap file")
+        path = Path(args.file).absolute()
+        # Lock the directory so replacement keeps the lock valid for waiting writers.
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if sync else fcntl.LOCK_SH)
+            items = decode_record(read_regular(path))
+            changed, stale = reconcile_items(items, path.parent, sync)
+            if changed:
+                data = json.dumps(items, ensure_ascii=False, indent=2) + "\n"
+                if len(data.encode("utf-8")) > INPUT_LIMIT:
+                    raise ClaimSourceError("output size limit")
+                with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as out:
+                    temp = Path(out.name)
+                    try:
+                        os.fchmod(out.fileno(), stat.S_IMODE(path.lstat().st_mode))
+                        out.write(data)
+                        out.flush()
+                        os.fsync(out.fileno())
+                        temp.replace(path)
+                    finally:
+                        temp.unlink(missing_ok=True)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, OverflowError, TypeError, RecursionError):
+        return error("source_unavailable")
+    for item_id in stale:
+        print(f"TODO: STALE {item_id}")
+    return 3 if stale else 0
+
+
+if RECONCILE:
+    sys.exit(reconcile())
 
 
 if "--check-writes" in sys.argv[1:]:

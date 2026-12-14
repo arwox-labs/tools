@@ -791,6 +791,52 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     if closure_mode:
         sys.exit(run_closure(Path(tmp), run, seed_roadmap, env))
 
+    roadmap = Path(tmp) / 'auto-todos.json'
+    fresh = Path(tmp) / 'check result.txt'
+    old = Path(tmp) / 'old-result'
+    start = int(time.time()) - 3600
+    for proof, mtime in ((fresh, start + 1), (old, start)):
+        proof.write_text('fixture proof')
+        os.utime(proof, (mtime, mtime))
+    (Path(tmp) / 'directory-proof').mkdir()
+    rows = [
+        dict(id='fresh', content=f'Check (evidence: {fresh.name})', status='in_progress', started_at=start),
+        dict(id='missing', content='Check (evidence: absent)', status='in_progress', started_at=start),
+        dict(id='old', content=f'Check (evidence: {old})', status='in_progress', started_at=start),
+        dict(id='unmarked', content='Check', status='in_progress', started_at=start),
+        dict(id='directory', content='Check (evidence: directory-proof)', status='in_progress', started_at=start),
+        dict(id='recent', content='Check (evidence: absent)', status='in_progress', started_at=int(time.time())),
+        dict(id='unknown', content=f'Check (evidence: {old})', status='in_progress'),
+        dict(id='unknown-missing', content='Check (evidence: absent)', status='in_progress'),
+        dict(id='pending', content=f'Check (evidence: {fresh})', status='pending', started_at=start),
+    ]
+    original = json.dumps(rows)
+    roadmap.write_text(original)
+    auto_env = {'TODO_GATE_TODOS_FILE': str(roadmap)}
+    stale_result = (3, 'TODO: STALE missing\nTODO: STALE old\nTODO: STALE unmarked\n'
+                       'TODO: STALE directory\n', '')
+    check('auto read-only stale verdict', run(['check', '--stale'], extra=auto_env), stale_result)
+    check('auto stale check leaves file intact', roadmap.read_text(), original)
+    check('auto sync completes fresh proof and reports remaining stale', run(['sync'], extra=auto_env),
+          stale_result)
+    completed = list(rows)
+    completed[0] = dict(rows[0], status='completed', evidence=fresh.name)
+    completed[6] = dict(rows[6], status='completed', evidence=str(old))
+    check('auto sync stores only proven completions', json.loads(roadmap.read_text()), completed)
+    before = roadmap.stat()
+    check('auto repeat still reports stale', run(['sync'], extra=auto_env), stale_result)
+    check('auto repeat leaves file unchanged', roadmap.stat().st_ino, before.st_ino)
+    roadmap.write_text(json.dumps([rows[0], rows[5]]))
+    check('auto check treats fresh proof as current', run(['check', '--stale', '--file', str(roadmap)]),
+          (0, '', ''))
+    check('auto sync without unresolved stale items', run(['sync'], extra=auto_env), (0, '', ''))
+    check('auto successful sync is persisted', json.loads(roadmap.read_text()), [completed[0], rows[5]])
+    invalid = json.dumps([rows[0], dict(rows[1], started_at='invalid')])
+    roadmap.write_text(invalid)
+    check('auto malformed source is rejected', run(['sync'], extra=auto_env),
+          (2, '', 'TODO-GATE: ERROR reason=source_unavailable\n'))
+    check('auto malformed source prevents partial writes', roadmap.read_text(), invalid)
+
     def claim(label, record, code, reason=None, item_id='T1', args=None, **kw):
         result = run(['--claim', *(binding if args is None else args)], record, **kw)
         rc, out, err = result
