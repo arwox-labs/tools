@@ -15,6 +15,7 @@ warn() {
 }
 
 if [ "$name" = "pre-commit" ]; then
+  /root/workspaces/tools/bin/dedup-guard --staged >&2 || exit $?
   if [ -x /root/workspaces/tools/bin/atom-gate ]; then
     /root/workspaces/tools/bin/atom-gate || exit $?
   fi

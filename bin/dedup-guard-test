@@ -44,13 +44,17 @@ check() {
   local description=$1 expected=$2 pattern=$3 output rc=0
   shift 3
   output=$("$@" 2>&1) || rc=$?
-  if [[ $rc -eq $expected && $output == $pattern ]]; then
+  if [[ $output == $pattern ]] && { [[ $rc == "$expected" ]] || [[ $expected == nonzero && $rc != 0 ]]; }; then
     printf 'ok - %s\n' "$description"
     passed=$((passed + 1))
   else
     printf 'FAIL - %s (expected rc=%s, got rc=%s)\n%s\n' "$description" "$expected" "$rc" "$output"
     failed=$((failed + 1))
   fi
+}
+
+stderr_only() {
+  "$@" 2>&1 >/dev/null
 }
 
 stage() {
@@ -70,19 +74,30 @@ fixture_commit() {
   git update-ref HEAD "$commit"
 }
 
+fixture_repo() {
+  git init -q --template= "$1"
+  git -C "$1" config core.hooksPath "$bin/../git-hooks"
+}
+
+hook_markers() {
+  git -C "$1" hook run pre-commit 2>&1 | sed -n '/^HOOK: /p'
+}
+
 guard=("$bin/dedup-guard" --staged)
+printf '{"git_dirs": []}\n' > "$tmp/outside.json"
+outside=(env "COMMIT_GATE_CONF=$tmp/outside.json" git hook run pre-commit)
+# The dedup rule applies to every repository using dispatch, regardless of git_dirs.
 stage first fixture
 check 'single staged file' 0 '' "${guard[@]}"
 check 'pre-commit allows a single file' 0 '*ATOM-GATE: skip outside*' git hook run pre-commit
+check 'empty git_dirs allows a single staged file' 0 '*ATOM-GATE: skip outside*' "${outside[@]}"
 fixture_commit
 
 stage second fixture
 printf 'unstaged edit\n' > second
 check 'duplicate detected using the staged blob' 1 'DUP file-sha256:* first second' "${guard[@]}"
 check 'pre-commit blocks the duplicate' 1 '*DUP file-sha256:* first second' git hook run pre-commit
-printf '{"git_dirs": []}\n' > "$tmp/outside.json"
-check 'pre-commit leaves an out-of-scope repository alone' 0 '*ATOM-GATE: skip outside*' \
-  env COMMIT_GATE_CONF="$tmp/outside.json" git hook run pre-commit
+check 'empty git_dirs blocks a staged duplicate' 1 'DUP file-sha256:* first second' stderr_only "${outside[@]}"
 fixture_commit
 
 git update-index --force-remove -- second
@@ -122,6 +137,30 @@ check 'intent to add does not stage an empty file' 0 '' "${guard[@]}"
 
 printf 'invalid index\n' > "$tmp/bad-index"
 check 'unreadable index' 2 '*dedup-guard:*' env GIT_INDEX_FILE="$tmp/bad-index" "${guard[@]}"
+check 'dispatch preserves code 2 and reports an invalid index on stderr' 2 '*dedup-guard:*' \
+  stderr_only env GIT_INDEX_FILE="$tmp/bad-index" git hook run pre-commit
+
+local_repo="$tmp/local-hook"
+beads_repo="$tmp/beads-hook"
+fixture_repo "$local_repo"
+fixture_repo "$beads_repo"
+mkdir -p -- "$local_repo/.git/hooks" "$local_repo/.beads/hooks" "$beads_repo/.beads/hooks"
+printf '#!/bin/sh\necho "HOOK: local"\n' > "$local_repo/.git/hooks/pre-commit"
+chmod +x -- "$local_repo/.git/hooks/pre-commit"
+for repo in "$local_repo" "$beads_repo"; do
+  printf '#!/bin/sh\necho "HOOK: Beads"\n' > "$repo/.beads/hooks/pre-commit"
+  chmod +x -- "$repo/.beads/hooks/pre-commit"
+done
+check 'local pre-commit takes precedence over Beads' 0 'HOOK: local' hook_markers "$local_repo"
+check 'Beads pre-commit runs when the local hook is absent' 0 'HOOK: Beads' hook_markers "$beads_repo"
+
+duplicate_repo="$tmp/duplicate-commit"
+fixture_repo "$duplicate_repo"
+printf 'identical bytes\n' > "$duplicate_repo/first"
+cp -- "$duplicate_repo/first" "$duplicate_repo/second"
+git -C "$duplicate_repo" add -- first second
+check 'git commit rejects two identical staged files and prints DUP on stderr' \
+  nonzero 'DUP file-sha256:* first second' stderr_only git -C "$duplicate_repo" commit -m 'Duplicate fixture'
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
