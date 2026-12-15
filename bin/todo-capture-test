@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIRST = br'{ "content" : "\u041f\u043b\u0430\u043d", "status":"pending", "id":"keep-1" }'
+SECOND = br'{"status":"completed", "content":"Original", "extra":{"reason":"kept"}}'
+ORIGINAL = (FIRST + b",\n  " + SECOND).decode()
+SEED = '{"name":"todowrite","state":{"status":"completed","input":{"todos":[' + ORIGINAL + ']}}}'
+
+
+def invoke(env, message, contents, session="test-session"):
+    return subprocess.run(
+        [ROOT / "bin/todo-capture", "append", "--session", session,
+         "--message-id", message, f"--text={contents}"],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+
+
+def captures(db):
+    return db.execute("""
+        SELECT message_id, ordinal, call_id, time_created, time_updated, data
+        FROM session_part
+        WHERE session_id = 'test-session' AND type = 'tool' AND call_id LIKE 'call_capture_%'
+        ORDER BY ordinal
+    """).fetchall()
+
+
+def run(db, env, scratch):
+    db.executescript("""
+        CREATE TABLE session_part(
+            message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(message_id, ordinal)
+        );
+    """)
+    rows = [
+        ("old", "test-session", 2, "tool", "old", 1, 1, SEED.replace("Original", "Older")),
+        ("roadmap", "test-session", 0, "tool", "seed", 3, 3, SEED),
+        ("other-part", "test-session", 5, "text", None, 4, 4, "{}"),
+        ("foreign", "other-session", 90, "tool", "foreign", 8, 8, SEED),
+    ]
+    with db:
+        db.executemany("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+    first = invoke(env, "user-1", "  Первая\n  задача\t" + "я" * 120)
+    assert first.returncode == 0, first.stderr
+    assert first.stdout == "CAPTURED items=1 session=test-session\n", first.stdout
+    captured_once = captures(db)
+    repeat = invoke(env, "user-1", "changed duplicate")
+    assert repeat.returncode == 0 and not repeat.stdout and not repeat.stderr, repeat
+    assert len(captured_once) == 1 and captures(db) == captured_once
+    print("PASS duplicate message is a no-op")
+
+    second = invoke(env, "user-2", "--вторая\tзадача")
+    assert second.returncode == 0, second.stderr
+    assert second.stdout == "CAPTURED items=2 session=test-session\n", second.stdout
+    captured_twice = captures(db)
+    assert len(captured_twice) == 2, captured_twice
+    expected = [
+        {"content": "[U1] Владелец: " + ("Первая задача " + "я" * 120)[:100], "status": "pending"},
+        {"content": "[U2] Владелец: --вторая задача", "status": "pending"},
+    ]
+    for number, (message, ordinal, call_id, created, updated, raw) in enumerate(captured_twice, 1):
+        assert (message, ordinal, call_id) == ("roadmap", 5 + number, f"call_capture_{number}")
+        assert created == updated and created > 3
+        body = json.loads(raw)
+        assert body["id"] == call_id and body["type"] == "tool" and body["name"] == "todowrite"
+        assert body["executed"] is False and body["state"]["status"] == "completed"
+        assert body["state"]["input"]["todos"] == json.loads("[" + ORIGINAL + "]") + expected[:number]
+        assert ORIGINAL.encode() in raw.encode()
+    assert db.execute("SELECT COUNT(*) FROM todo_capture").fetchone() == (2,)
+    assert [db.execute("SELECT * FROM session_part WHERE message_id=? AND ordinal=?", (r[0], r[2])).fetchone()
+            for r in rows] == rows
+    print("PASS sequential captures keep the original items byte-identical and leave other rows intact")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        parallel = list(pool.map(lambda _: invoke(env, "user-3", "parallel"), range(2)))
+    assert all(result.returncode == 0 for result in parallel), parallel
+    assert sorted(result.stdout for result in parallel) == ["", "CAPTURED items=3 session=test-session\n"]
+    assert len(captures(db)) == 3
+    print("PASS concurrent repeats produce 1 capture")
+
+    no_roadmap = invoke(env, "first", "no roadmap yet", "empty-session")
+    assert no_roadmap.returncode == 1 and "no completed todowrite" in no_roadmap.stderr
+    assert db.execute("SELECT COUNT(*) FROM todo_capture WHERE session='empty-session'").fetchone() == (0,)
+    missing_path = scratch / "absent.db"
+    missing = invoke(dict(env, TODO_CAPTURE_DB=str(missing_path)), "user-4", "missing")
+    assert (missing.returncode, missing.stderr) == (3, "TODO_CAPTURE_DB_MISSING\n")
+    assert not missing_path.exists()
+    print("PASS failed appends leave no deduplication marker and missing DB is reported")
+
+    plugin_test = """
+import plugin, { todoCapture } from "./opencode-plugins/todo-capture/index.js";
+const legacy = (await todoCapture({}))["chat.message"];
+const input = { sessionID: "test-session", messageID: "user-4" };
+await legacy(input, { message: { role: "assistant", id: "ignored" }, parts: [] });
+await legacy(input, { message: { role: "user", id: input.messageID }, parts: [
+  { type: "text", text: "legacy" },
+  { type: "text", text: "ignored", synthetic: true },
+  { type: "text", text: "hook" }
+] });
+await plugin.setup({ session: { hook: async (name, handler) => {
+  if (name !== "prompt") throw new Error("unexpected hook");
+  await handler({ ...input, messageID: "user-5", prompt: { text: "current hook" } });
+} } });
+"""
+    node = subprocess.run(
+        ["node", "--input-type=module", "-e", plugin_test],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert node.returncode == 0 and not node.stderr, node
+    final = captures(db)
+    assert len(final) == 5, final
+    for row, content in zip(final[-2:], ("[U4] Владелец: legacy hook", "[U5] Владелец: current hook")):
+        assert json.loads(row[-1])["state"]["input"]["todos"][-1]["content"] == content
+    print("PASS both plugin handlers capture the owner text against the temporary DB")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="todo-capture-") as directory:
+        scratch = Path(directory)
+        database = scratch / "test.db"
+        with closing(sqlite3.connect(database)) as db:
+            run(db, dict(os.environ, TODO_CAPTURE_DB=str(database)), scratch)

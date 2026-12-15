@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+
+DATABASE = "/root/.local/share/opencode/opencode.db"
+MISSING_DB = 3
+DECODER = json.JSONDecoder()
+
+
+def object_field(source, key):
+    """Return a field's original JSON so existing todo bytes are preserved."""
+    cursor = 1  # Opening brace.
+    while True:
+        cursor += len(source[cursor:]) - len(source[cursor:].lstrip())
+        if source[cursor] == "}":
+            raise ValueError(f"missing roadmap field {key}")
+        name, end = DECODER.raw_decode(source, cursor)
+        value_start = source.index(":", end) + 1
+        value_start += len(source[value_start:]) - len(source[value_start:].lstrip())
+        _, end = DECODER.raw_decode(source, value_start)
+        if name == key:
+            return source[value_start:end]
+        cursor = end + 1 + len(source[end:]) - len(source[end:].lstrip())
+
+
+def append(db, session, message_id, text):
+    # Serialize both the duplicate check and the read/append/write sequence.
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("""CREATE TABLE IF NOT EXISTS todo_capture(
+        session TEXT, message_id TEXT, PRIMARY KEY(session, message_id)
+    )""")
+    inserted = db.execute(
+        "INSERT INTO todo_capture VALUES (?, ?) ON CONFLICT(session, message_id) DO NOTHING",
+        (session, message_id),
+    )
+    if not inserted.rowcount:
+        return None
+
+    row = db.execute("""
+        SELECT message_id, time_updated, data
+        FROM session_part
+        WHERE session_id = ? AND type = 'tool'
+          AND json_extract(data, '$.name') = 'todowrite'
+          AND json_extract(data, '$.state.status') = 'completed'
+          AND json_type(data, '$.state.input.todos') = 'array'
+        ORDER BY time_updated DESC, ordinal DESC
+        LIMIT 1
+    """, (session,)).fetchone()
+    if row is None:
+        raise ValueError("session has no completed todowrite row")
+
+    roadmap_message, updated, data = row
+    original = object_field(object_field(object_field(data.lstrip(), "state"), "input"), "todos")
+    todos = json.loads(original)
+    number = 1 + sum(item["content"].startswith("[U") for item in todos)
+    summary = " ".join(text.split())[:100]
+    item = {"content": f"[U{number}] Владелец: {summary}", "status": "pending"}
+    call_id = f"call_capture_{number}"
+    # Keep the original JSON for all existing items, including key order and escapes.
+    updated_todos = original[:-1] + ("," if todos else "") + json.dumps(item, ensure_ascii=False) + "]"
+    header = json.dumps({"type": "tool", "id": call_id, "name": "todowrite", "executed": False})
+    payload = header[:-1] + ', "state": {"status": "completed", "input": {"todos": '
+    payload += updated_todos + "}}}"
+    timestamp = max(time.time_ns() // 1_000_000, updated + 1)
+    db.execute("""
+        INSERT INTO session_part
+            (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+        SELECT ?, ?, COALESCE(MAX(ordinal), -1) + 1, 'tool', ?, ?, ?, ?
+        FROM session_part WHERE session_id = ?
+    """, (roadmap_message, session, call_id, timestamp, timestamp, payload, session))
+    return number
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    command = parser.add_subparsers(dest="command", required=True).add_parser("append")
+    command.add_argument("--session", required=True)
+    command.add_argument("--message-id", required=True)
+    command.add_argument("--text", required=True)
+    args = parser.parse_args()
+    path = Path(os.environ.get("TODO_CAPTURE_DB", DATABASE)).absolute()
+
+    try:
+        path.stat()
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+            number = append(db, args.session, args.message_id, args.text)
+    except FileNotFoundError:
+        print("TODO_CAPTURE_DB_MISSING", file=sys.stderr)
+        return MISSING_DB
+    except (OSError, sqlite3.Error, ValueError, KeyError) as error:
+        print(f"todo-capture: {error}", file=sys.stderr)
+        return 1
+    if number is not None:
+        print(f"CAPTURED items={number} session={args.session}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
