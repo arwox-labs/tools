@@ -3,3 +3,12 @@ repos:
   rev: v6.0.0
   hooks:
   - id: no-commit-to-branch
+- repo: local
+  hooks:
+  - id: code-loss-guard
+    name: code-loss-guard
+    entry: bin/code-loss-guard
+    language: system
+    stages: [pre-commit]
+    always_run: true
+    pass_filenames: false

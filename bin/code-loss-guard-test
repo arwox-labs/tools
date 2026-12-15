@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+LEGACY = "tests/legacy.txt"
+BOUNDARY = "tests/boundary.txt"
+WHOLE = "tests/whole.txt"
+CARD = ".agent-work/atoms/work.md"
+WRONG_PATH_CARD = ".agent-work/atoms/wrong-path.md"
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def run_test(repo):
+    env = os.environ.copy()
+    local_vars = subprocess.check_output(
+        ["git", "rev-parse", "--local-env-vars"], text=True
+    )
+    for name in local_vars.splitlines():
+        env.pop(name, None)
+    env.pop("ATOM_CARD", None)
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+    def git(*args, expected=0):
+        result = subprocess.run(
+            ["git", *args], cwd=repo, env=env, text=True, capture_output=True
+        )
+        if expected is not None:
+            require(
+                result.returncode == expected,
+                f"git {' '.join(args)} returned {result.returncode}\n"
+                f"{result.stdout}{result.stderr}",
+            )
+        return result
+
+    def commit_refused(path, count):
+        head = git("rev-parse", "HEAD").stdout
+        result = git("commit", "-m", "attempt mass deletion", expected=None)
+        require(result.returncode != 0, f"commit succeeded for {path}")
+        require(git("rev-parse", "HEAD").stdout == head, "refused commit moved HEAD")
+        message = f"{path} — удалено {count} строк, предел 40"
+        require(
+            message in result.stderr,
+            f"missing diagnostic: {message}\n{result.stdout}{result.stderr}",
+        )
+
+    def write_lines(path, count):
+        (repo / path).write_text(
+            "".join(f"line {number}\n" for number in range(1, count + 1)),
+            encoding="utf-8",
+        )
+
+    git("init", "--initial-branch=code-loss-test", "--template=")
+    git("config", "user.name", "Code Loss Guard Test")
+    git("config", "user.email", "code-loss-test@example.invalid")
+    git("config", "core.hooksPath", ".git/hooks")
+    (repo / ".git/hooks").mkdir()
+    shutil.copy2(Path(__file__).with_name("code-loss-guard"), repo / ".git/hooks/pre-commit")
+    (repo / CARD).parent.mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / CARD).write_text("# Active atom\n", encoding="utf-8")
+    write_lines(LEGACY, 120)
+    write_lines(BOUNDARY, 120)
+    write_lines(WHOLE, 45)
+    git("add", ".")
+    git("commit", "-m", "create fixture")
+
+    write_lines(LEGACY, 20)
+    git("add", LEGACY)
+    expected = f"0\t100\t{LEGACY}\n"
+    require(git("diff", "--cached", "--numstat").stdout == expected, "wrong staged diff")
+    blob = git("rev-parse", f":{LEGACY}").stdout
+    commit_refused(LEGACY, 100)
+    require(git("rev-parse", f":{LEGACY}").stdout == blob, "refusal changed staged blob")
+    print("PASS 100 deletions refused, HEAD and staged blob preserved")
+
+    env["ATOM_CARD"] = str(repo / CARD)
+    (repo / CARD).write_text(f"REMOVES: {LEGACY} 100\n", encoding="utf-8")
+    git("add", CARD)
+    commit_refused(LEGACY, 100)
+    print("PASS staged card edit refused")
+
+    git("commit", "-m", "approve exact deletion", "--only", "--", CARD)
+    head = git("rev-parse", "HEAD").stdout
+    require(git("rev-parse", f":{LEGACY}").stdout == blob, "approval changed staged blob")
+    git("commit", "-m", "apply approved deletion")
+    require(git("rev-parse", "HEAD").stdout != head, "approved commit did not move HEAD")
+    require(git("diff", "--numstat", "HEAD^", "HEAD").stdout == expected, "wrong committed diff")
+    require(git("rev-parse", f"HEAD:{LEGACY}").stdout == blob, "wrong committed blob")
+    print("PASS committed card permits exactly 100 deletions from the same staged blob")
+
+    write_lines(BOUNDARY, 80)
+    git("add", BOUNDARY)
+    git("commit", "-m", "delete exactly 40 lines")
+    require(
+        git("diff", "--numstat", "HEAD^", "HEAD").stdout == f"0\t40\t{BOUNDARY}\n",
+        "wrong boundary diff",
+    )
+    write_lines(BOUNDARY, 39)
+    git("add", BOUNDARY)
+    commit_refused(BOUNDARY, 41)
+    print("PASS 40 deletions committed and 41 refused")
+
+    (repo / WRONG_PATH_CARD).write_text("REMOVES: tests/other.txt 41\n", encoding="utf-8")
+    os.utime(repo / CARD, (1, 1))
+    git("add", WRONG_PATH_CARD)
+    git("commit", "-m", "approve a different path", "--only", "--", WRONG_PATH_CARD)
+    env.pop("ATOM_CARD")
+    commit_refused(BOUNDARY, 41)
+    print("PASS permission for a different path refused")
+
+    (repo / WRONG_PATH_CARD).write_text(f"REMOVES: {BOUNDARY} 42\n", encoding="utf-8")
+    git("add", WRONG_PATH_CARD)
+    git("commit", "-m", "approve a different count", "--only", "--", WRONG_PATH_CARD)
+    commit_refused(BOUNDARY, 41)
+    print("PASS permission for a different count refused")
+
+    (repo / WHOLE).unlink()
+    git("add", WHOLE)
+    commit_refused(WHOLE, 45)
+    print("PASS full file deletion refused")
+
+    (repo / WRONG_PATH_CARD).write_text(
+        f"REMOVES: {BOUNDARY} 41\nREMOVES: {WHOLE} 45\n", encoding="utf-8"
+    )
+    git("add", WRONG_PATH_CARD)
+    git("commit", "-m", "approve both paths", "--only", "--", WRONG_PATH_CARD)
+    git("commit", "-m", "apply both approvals from newest card")
+    print("PASS newest committed card permits both deletions")
+
+
+if __name__ == "__main__":
+    try:
+        with TemporaryDirectory(prefix="code-loss-guard-test-") as directory:
+            run_test(Path(directory))
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        sys.exit(1)
+    print("rc=0")
