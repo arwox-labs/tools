@@ -49,14 +49,33 @@ export function createHooks({
   runGate = execFileAsync, fileExists = existsSync, getParentID = readParentID, env = process.env,
 } = {}) {
   async function beforeExecute(input, output) {
+    const tool = input?.tool ?? input?.name;
+    const sessionID = input?.sessionID;
+    const args = output?.args ?? input?.args ?? input?.input;
+    if (isDelegationLaunch(tool, args)) {
+      if (!/^ses_[A-Za-z0-9]+$/.test(sessionID ?? "")) {
+        throw new Error("DELEGATION[DENY]: missing or invalid OpenCode session ID");
+      }
+      // The shell tool exports its session ID. Bind the launcher to the
+      // current hook invocation so it can reject an inconsistent environment.
+      const command = typeof args === "string" ? args : args.command ?? args.cmd;
+      const boundCommand = `${command.trim()} --opencode-session-id ${sessionID}`;
+      if (output?.args !== undefined) {
+        output.args = typeof args === "string" ? boundCommand : {
+          ...args, [args.command !== undefined ? "command" : "cmd"]: boundCommand,
+        };
+      } else {
+        input.input = typeof args === "string" ? boundCommand : {
+          ...args, [args.command !== undefined ? "command" : "cmd"]: boundCommand,
+        };
+      }
+      return;
+    }
+
     let ownWork;
     try {
-      const tool = input?.tool ?? input?.name;
-      const sessionID = input?.sessionID;
       if (!workTools.has(tool) || typeof sessionID !== "string" || !sessionID) return;
       if (env.DELEGATION_ENFORCE_OFF === "1" || fileExists(offFile)) return;
-      const args = output?.args ?? input?.args ?? input?.input;
-      if (isDelegationLaunch(tool, args)) return;
       if (await getParentID(sessionID) !== null) return null;
 
       const configuredLimit = env.DELEGATION_SHELL_LIMIT ?? "20";
