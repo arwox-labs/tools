@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+GUARD = Path(__file__).resolve().with_name("naming-guard")
+BANNED = (
+    "report-v1",
+    "report_ver2",
+    "report.version3",
+    "report-v12.md",
+    "report-copy",
+    "report copy.md",
+    "report (1).md",
+    "report-old",
+    "report_new.md",
+    "report.final",
+    "report-backup",
+    "report-bak",
+    "report-orig",
+    "report-tmp",
+    "report-temp",
+    "report-fixed",
+    "report-updated",
+    "report.disabled-20261215",
+    "index.index.html",
+    "report.md.md",
+    "script.sh.sh",
+)
+
+
+def test(root):
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith("GIT_") and key != "ATOM_CARD"
+    }
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(*args, input=None):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Naming Guard Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=root,
+            env=env,
+            input=input,
+        ).strip()
+
+    def stage(path, content="fixture\n"):
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        git("add", "--", path)
+
+    def check(label, *blocked, card=None):
+        guard_env = env if card is None else dict(env, ATOM_CARD=str(card))
+        result = subprocess.run(
+            [GUARD, "--staged"], cwd=root, env=guard_env, capture_output=True,
+        )
+        diagnostics = result.stderr.decode("utf-8", errors="replace").splitlines()
+        prefixes = [f"NAME {path} — запрещённая копия (правило: " for path in blocked]
+        if (result.returncode != int(bool(blocked))
+                or len(diagnostics) != len(prefixes)
+                or any(not line.startswith(prefix) for line, prefix in zip(diagnostics, prefixes))):
+            raise SystemExit(f"FAIL {label}: rc={result.returncode}, stderr={result.stderr!r}")
+        print(f"PASS {label}")
+
+    git("init", "-q", "--template=")
+    allowed = "docs/approved-copy.md"
+    denied = "docs/other-copy.md"
+    stage("atom.md", f"NAMES: {allowed}\n")
+    tree = git("write-tree").decode("ascii")
+    head = git("commit-tree", tree, input=b"Naming guard fixture\n").decode("ascii")
+    git("update-ref", "HEAD", head)
+
+    for path in BANNED:
+        stage(path)
+        check(path, path)
+        git("read-tree", "HEAD")
+
+    for path in ("report.md", "code-loss-guard", "0001-decision.md", "folder-v1/report.md"):
+        stage(path)
+    check("normal names and basename-only matching")
+
+    stage(allowed)
+    check("committed card allows the exact path", card="atom.md")
+    stage(denied)
+    stage("atom.md", f"NAMES: {denied}\n")
+    check("staged card edits do not change approvals", denied, card=root / "atom.md")
+    (root / "atom.md").write_text(f"NAMES: {allowed}\nNAMES: {denied}\n", encoding="utf-8")
+    check("working tree card edits do not change approvals", denied, card="atom.md")
+    stage("uncommitted.md", f"NAMES: {allowed}\nNAMES: {denied}\n")
+    check("uncommitted card fails closed", allowed, denied, card="uncommitted.md")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="naming-guard-test-") as directory:
+        test(Path(directory))

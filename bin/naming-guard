@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+SUFFIX_FORMS = (
+    r"[-_.]v[0-9]+$",
+    r"[-_.]ver[0-9]+$",
+    r"[-_.]version[0-9]+$",
+    r"[-_.](old|new|final|backup|bak|orig|tmp|temp|fixed|updated)$",
+    r"\.disabled-[0-9]{8}$",
+)
+SUFFIX_RULES = [(form, re.compile(form[:-1] + r"\Z")) for form in SUFFIX_FORMS]
+COPY_FORM = r"[ _-]copy(\.[a-z0-9]+)?$"
+COPY_RULE = re.compile(COPY_FORM[:-1] + r"\Z")
+NUMBER_FORM = r"\([0-9]+\)"
+NUMBER_RULE = re.compile(NUMBER_FORM)
+DOUBLE_EXTENSION_RULE = re.compile(r"(?:^|\.)([a-z0-9]+)\.\1(?=\.|\Z)")
+
+
+def banned_form(basename):
+    if COPY_RULE.search(basename):
+        return COPY_FORM
+    if NUMBER_RULE.search(basename):
+        return NUMBER_FORM
+    if DOUBLE_EXTENSION_RULE.search(basename):
+        return "двойное расширение"
+
+    stem = basename.rpartition(".")[0]
+    for form, suffix in SUFFIX_RULES:
+        if suffix.search(basename) or suffix.search(stem):
+            return form
+    return None
+
+
+def approved_names(root):
+    requested = os.environ.get("ATOM_CARD")
+    if not requested:
+        return set()
+
+    card = Path(os.path.abspath(root / requested))
+    if not card.is_relative_to(root):
+        return set()
+
+    result = subprocess.run(
+        ["git", "cat-file", "blob", f"HEAD:{card.relative_to(root)}"],
+        cwd=root,
+        capture_output=True,
+    )
+    if result.returncode:
+        return set()
+    return set(result.stdout.split(b"\n"))
+
+
+def main():
+    if sys.argv[1:] != ["--staged"]:
+        print("Usage: naming-guard --staged", file=sys.stderr)
+        return 2
+
+    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"])
+    root = Path(os.fsdecode(top.removesuffix(b"\n")))
+    staged = subprocess.check_output(
+        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
+        cwd=root,
+    )
+    approvals = approved_names(root)
+    blocked = False
+    for path in staged.split(b"\0")[:-1]:
+        if b"NAMES: " + path in approvals:
+            continue
+        form = banned_form(os.fsdecode(path.rsplit(b"/", 1)[-1]))
+        if form:
+            print(f"NAME {os.fsdecode(path)} — запрещённая копия (правило: {form})", file=sys.stderr)
+            blocked = True
+    return int(blocked)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
