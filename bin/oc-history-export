@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Recover todo-capture parts in an isolated OpenCode database copy."""
+
+import json
+from contextlib import closing
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+
+
+LIVE = Path("/root/.local/share/opencode/opencode.db")
+RECOVERY = Path("/tmp/opencode/oc-recover")
+DOCS = Path("/root/workspaces/projects/docs/recovery/20261215-opencode-sessions")
+MATCH = r"json_extract(data,'$.id') LIKE 'call\_capture\_%' ESCAPE '\'"
+EXPECTED_PARTS = 20
+EXPECTED_SESSIONS = 7
+PREFIX = "Захвачено плагином todo-capture 15.12.2026 (не вызов инструмента): "
+
+
+def live_count():
+    result = subprocess.run(
+        ["sqlite3", "-init", "/dev/null", "-readonly", str(LIVE),
+         f"SELECT count(*) FROM session_part WHERE {MATCH}"],
+        text=True, capture_output=True, check=True, timeout=30,
+    )
+    count = int(result.stdout)
+    print(f"live_count={count}", flush=True)
+    if count != EXPECTED_PARTS:
+        raise ValueError(f"Expected {EXPECTED_PARTS} live rows, got {count}")
+
+
+def fingerprint(paths):
+    states = [path.stat() for path in paths]
+    return [(s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in states]
+
+
+def patch_copy(copy):
+    with closing(sqlite3.connect(copy.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        sessions = db.execute(
+            f"SELECT DISTINCT session_id FROM session_part WHERE {MATCH} ORDER BY session_id"
+        ).fetchall()
+        if len(sessions) != EXPECTED_SESSIONS or any(
+            not re.fullmatch(r"ses_[A-Za-z0-9]+", sid) for sid, in sessions
+        ):
+            raise ValueError(f"Expected {EXPECTED_SESSIONS} valid affected session IDs")
+        changed = db.execute(
+            f"""UPDATE session_part
+                SET type = 'text', call_id = NULL,
+                    data = json_object('type', 'text', 'text',
+                        ? || json_extract(data, '$.state.input.todos'))
+                WHERE {MATCH} AND json_type(data, '$.state.input.todos') = 'array'""",
+            (PREFIX,),
+        ).rowcount
+        if changed != EXPECTED_PARTS or db.execute(f"SELECT 1 FROM session_part WHERE {MATCH}").fetchone():
+            raise ValueError(f"Unexpected number of patched rows: {changed}")
+    print(f"copy_patched={changed} sessions={len(sessions)}", flush=True)
+    return [sid for sid, in sessions]
+
+
+def quick_check(copy):
+    with closing(sqlite3.connect(copy.as_uri() + "?mode=ro", uri=True)) as db:
+        result = db.execute("PRAGMA quick_check").fetchall()
+    if result != [("ok",)]:
+        raise ValueError("Copy quick_check failed")
+    print("copy_quick_check=ok", flush=True)
+
+
+def scan(path):
+    result = subprocess.run(
+        ["gitleaks", "dir", "--redact=100", "--ignore-gitleaks-allow",
+         "--exit-code=23", "--max-target-megabytes=0", str(path)],
+        cwd=RECOVERY, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+    )
+    if result.returncode:
+        outcome = "findings" if result.returncode == 23 else "scan error"
+        raise ValueError(f"Gitleaks {outcome} for {path.name} (rc={result.returncode})")
+
+
+def export_session(sid, env):
+    path = RECOVERY / f"{sid}.json"
+    with path.open("xb") as output, (RECOVERY / f"{sid}.stderr").open("xb") as errors:
+        try:
+            result = subprocess.run(
+                ["opencode", "--standalone", "session", "export", sid],
+                cwd=RECOVERY, env=env, stdout=output, stderr=errors, timeout=120,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(f"{sid} export timed out") from exc
+    print(f"{sid} export_rc={result.returncode} json_bytes={path.stat().st_size}", flush=True)
+    if result.returncode or not path.stat().st_size:
+        raise ValueError(f"{sid} export failed")
+    return path
+
+
+def render(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    messages = data["messages"]
+    lines = [f"# {path.stem}", ""]
+    for index, message in enumerate(messages, 1):
+        role = message["type"]
+        if role not in ("user", "assistant"):
+            continue
+        lines.extend((f"## {index}. {role}", ""))
+        if role == "user":
+            lines.extend((message["text"], ""))
+            continue
+        for part in message["content"]:
+            if part["type"] == "text":
+                lines.extend((part["text"], ""))
+            elif part["type"] == "tool":
+                lines.extend((f"Инструмент: {part['name']}", ""))
+    markdown = RECOVERY / path.with_suffix(".md").name
+    markdown.write_text("\n".join(lines), encoding="utf-8")
+    print(f"{path.stem} messages={len(messages)} markdown_bytes={markdown.stat().st_size}", flush=True)
+    return markdown
+
+
+def write_markdown(exports):
+    for path in exports:
+        scan(path)
+    markdown = [render(path) for path in exports]
+    for path in markdown:
+        scan(path)
+    DOCS.mkdir(parents=True, exist_ok=True)
+    for path in markdown:
+        path.replace(DOCS / path.name)
+
+
+def recover():
+    os.umask(0o077)
+    live_count()
+    RECOVERY.mkdir(mode=0o700, parents=True)
+    copy = RECOVERY / "data/opencode/opencode.db"
+    copy.parent.mkdir(parents=True)
+    sources = [Path(f"{LIVE}{suffix}") for suffix in ("", "-wal", "-shm")]
+    before = fingerprint(sources)
+    subprocess.run(["cp", "--", *sources, copy.parent], check=True, timeout=60)
+    if fingerprint(sources) != before:
+        raise ValueError("Live database files changed during the snapshot")
+
+    sessions = patch_copy(copy)
+    quick_check(copy)
+    env = os.environ.copy()
+    for name in ("data", "config", "cache", "state"):
+        env[f"XDG_{name.upper()}_HOME"] = str(RECOVERY / name)
+    exports = [export_session(sid, env) for sid in sessions]
+    quick_check(copy)
+    live_count()
+    write_markdown(exports)
+
+
+if __name__ == "__main__":
+    try:
+        recover()
+    except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
+        sys.exit(f"oc-history-export: {error}")
