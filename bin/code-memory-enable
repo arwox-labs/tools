@@ -162,6 +162,33 @@ PY
   fi
 }
 
+client_index_root() {
+  local changed_path="$1" client_dir dir root
+  case "$changed_path" in
+    clients/*) changed_path=${changed_path#clients/} ;;
+    *) return 1 ;;
+  esac
+  [ -n "$changed_path" ] || return 1
+  client_dir="$CME_CLIENTS_ROOT/${changed_path%%/*}"
+  dir="$CME_CLIENTS_ROOT/$changed_path"
+  # Deleted paths may need to climb to the nearest surviving directory.
+  while [ ! -d "$dir" ] && [ "$dir" != "$client_dir" ]; do
+    dir=${dir%/*}
+  done
+  [ -d "$dir" ] || return 1
+
+  root="$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || root=
+  case "$root" in
+    "$client_dir"|"$client_dir"/*) printf '%s\n' "$root"; return ;;
+  esac
+  # Clients tracked only by the aggregate repository can still have an index.
+  if [ ! -e "$client_dir/.git" ] && [ -f "$client_dir/.repowise/state.json" ]; then
+    printf '%s\n' "$client_dir"
+    return
+  fi
+  return 1
+}
+
 exec 9>"$CME_LOCK"
 flock 9
 
@@ -172,20 +199,28 @@ fi
 
 if [ "$path" = "$CME_PROJECTS_ROOT" ] && [ "$untrack" -eq 0 ]; then
   GIT_DIR_PROJECTS=$(. "$CME_TOOLS_ROOT/bin/git-auto-lib"; GA_PROJECTS="$path" ga_projects_gitdir)
-  if [ -n "$CME_PARENT_REV" ]; then
-    changed="$(git --git-dir="$GIT_DIR_PROJECTS" --work-tree="$path" diff-tree --no-commit-id --name-only -r -m --first-parent "$CME_PARENT_REV")"
-  else
-    changed="$(git --git-dir="$GIT_DIR_PROJECTS" --work-tree="$path" diff --name-only "HEAD@{1}" HEAD 2>/dev/null)" \
-      || changed="$(git --git-dir="$GIT_DIR_PROJECTS" --work-tree="$path" diff-tree --no-commit-id --name-only -r -m --first-parent HEAD)"
-  fi
-  clients="$(printf '%s\n' "$changed" | sed -n 's#^clients/\([^/]*\)/.*$#\1#p' | sort -u)"
-  for x in $clients; do
-    if [ ! -f "$CME_CLIENTS_ROOT/$x/.repowise/state.json" ]; then continue; fi
-    if [ -d "$CME_CLIENTS_ROOT/$x/.git" ]; then continue; fi
-    if [ -f "$CME_DENY" ] && grep -xq "$x" "$CME_DENY"; then continue; fi
-    path="$CME_CLIENTS_ROOT/$x"
-    base="$x"
-    ( run_enable ) || echo "$x failed rc=$?"
+  mapfile -d '' -t changed < <(
+    if [ -n "$CME_PARENT_REV" ]; then
+      git --git-dir="$GIT_DIR_PROJECTS" --work-tree="$path" diff-tree --no-commit-id --name-only -z -r -m --first-parent "$CME_PARENT_REV"
+    else
+      git --git-dir="$GIT_DIR_PROJECTS" --work-tree="$path" diff --name-only -z "HEAD@{1}" HEAD 2>/dev/null \
+        || git --git-dir="$GIT_DIR_PROJECTS" --work-tree="$path" diff-tree --no-commit-id --name-only -z -r -m --first-parent HEAD
+    fi
+  )
+  wait "$!"
+
+  for changed_path in "${changed[@]}"; do
+    if root="$(client_index_root "$changed_path")"; then
+      printf '%s\0' "$root"
+    fi
+  done | sort -zu | while IFS= read -r -d '' path; do
+    [ -f "$path/.repowise/state.json" ] || continue
+    case "$path" in *hh-scoring*) continue ;; esac
+    base="${path##*/}"
+    client="${path#"$CME_CLIENTS_ROOT"/}"
+    client="${client%%/*}"
+    if [ -f "$CME_DENY" ] && grep -Fxq -e "$base" -e "$client" -- "$CME_DENY"; then continue; fi
+    ( run_enable ) || echo "$base failed rc=$?"
   done
   exit 0
 fi
