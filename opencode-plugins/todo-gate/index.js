@@ -26,7 +26,9 @@ catch (error) {
   if (error?.code !== "EEXIST") console.warn("TODO-GATE: WARN reason=load_journal_unavailable")
 }
 
-export const LAW = `16. Maintain a nonempty roadmap for the host-bound provider, session and task before starting work. Give each item a stable ID and a checkable acceptance target. Retain every ID and update the roadmap whenever the plan changes. Start a fresh list only at an authenticated new task boundary. Use exactly 4 item states:
+export const LAW = `16. Maintain a nonempty roadmap for the host-bound provider, session and task before starting work. Give each item a stable ID and a checkable acceptance target. Retain every ID and update the roadmap whenever the plan changes. Start a fresh list only at an authenticated new task boundary.
+    Reconcile every owner message in the session with the last accepted todo list and update it through native todowrite before the next action. Submit the full list and preserve every other item and its ID. Add 1 item for a new task, edit only the clarification's own item, and resubmit the unchanged list for a status question. Confirm each message only after its todowrite is accepted. If interrupted before acceptance, keep the message open and reconcile it against the latest accepted list before resuming work or replying.
+    Use exactly 4 item states:
     - in_progress: queued, active or reopened work.
     - completed: fresh verifier evidence records a passing check for this item, target and committed revision.
     - failed: verifier evidence records the failed check and its observed result. Reopen the item before retrying.

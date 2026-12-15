@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -eu
+exec python3 - <<'PY'
+from pathlib import Path
+import sys
+
+
+DOCS = Path('/root/workspaces/projects/docs')
+INDEX = DOCS / 'INDEX.md'
+QUERY = 'START-HERE.md'
+
+
+def documented_path(todo, reads):
+    if 'source' in todo:
+        reads.append(('reuse', todo['source']))
+        return todo['source']
+
+    links = [row.split('|')[1].strip().strip('`')
+             for row in INDEX.read_text(encoding='utf-8').splitlines()
+             if row.startswith(f'| `{todo["query"]}` |')]
+    if len(links) != 1 or not (DOCS / links[0]).is_file():
+        raise ValueError(f'no unique documented path for {todo["query"]}')
+    todo['source'] = DOCS / links[0]
+    return todo['source']
+
+
+def check_static():
+    reads = []
+
+    def record_access(event, args):
+        if event == 'open':
+            reads.append(('read', Path(args[0])))
+        elif event in {'os.listdir', 'os.scandir', 'subprocess.Popen', 'os.system'}:
+            reads.append((event, args[0]))
+
+    sys.addaudithook(record_access)
+    todo = {'query': QUERY}
+    expected = DOCS / QUERY
+    first = documented_path(todo, reads)
+    repeat = documented_path(todo, reads)
+    if first != expected or repeat != expected or todo.get('source') != expected:
+        raise ValueError('the todo item must retain the documented source link')
+    if reads != [('read', INDEX), ('reuse', expected)]:
+        raise ValueError(f'expected one index read and direct reuse without rescanning: {reads}')
+    print(f'Static: {INDEX} read once; reused {expected} from the todo item')
+
+
+def observe(state, trace):
+    snapshot = state.copy()
+    trace.append(('observe', snapshot))
+    return snapshot
+
+
+def act(state, trace):
+    snapshot = observe(state, trace)
+    trace.append(('use', snapshot.copy()))
+
+
+def check_dynamic():
+    before = {'session': 'fixture-a', 'todo_gate': True, 'accepted_todowrite': 1}
+    after = {'session': 'fixture-b', 'todo_gate': False, 'accepted_todowrite': 2}
+    state = before.copy()
+    trace = []
+    act(state, trace)
+    state.update(after)
+    act(state, trace)
+    expected = [(event, snapshot) for snapshot in (before, after)
+                for event in ('observe', 'use')]
+    if trace != expected:
+        raise ValueError(f'expected a fresh observation before each action, got {trace}')
+    print('Dynamic: observed and used fixture-a/on/1, then fixture-b/off/2')
+
+
+try:
+    check_static()
+    check_dynamic()
+except (OSError, ValueError) as error:
+    print(f'FAIL: {error}', file=sys.stderr)
+    sys.exit(1)
+
+print('PASS: documented link reuse and fresh observations')
+PY

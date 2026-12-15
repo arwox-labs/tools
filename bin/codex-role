@@ -16,6 +16,10 @@ usage: codex-role --list
        --live-checks permits read-only service checks for verifier, analyst, reviewer, and guard
        --model ID overrides the model for builder, tester, integrator, and verifier
        --effort low|medium|high overrides reasoning effort for the same roles
+       --opencode-session-id ID requires the inherited OpenCode session ID to match ID
+       CODEX_ROLE_EXEC_STUB selects a test executable in place of Codex.
+       The stub receives the normal exec arguments plus --opencode-session-id ID
+       after exec (empty if no parent ID was supplied) and inherits the launcher environment.
 
 Роли (13): plan critic designer explorer analyst builder tester verifier
            reviewer integrator reporter guard log-auditor
@@ -77,11 +81,22 @@ live_checks=0
 writable_dirs=()
 model_override=
 effort_override=
+expected_opencode_session_id=
+check_opencode_session=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --project) project=${2:?}; shift 2 ;;
         --out)     out=${2:?}; shift 2 ;;
         --repo)    repo=${2:?}; shift 2 ;;
+        --opencode-session-id)
+            if (( check_opencode_session )) || [[ ! ${2:-} =~ ^ses_[A-Za-z0-9]+$ ]]; then
+                echo 'codex-role: invalid expected OpenCode session ID' >&2
+                exit 2
+            fi
+            expected_opencode_session_id=$2
+            check_opencode_session=1
+            shift 2
+            ;;
         --model|--effort)
             case "$role" in
                 builder|tester|integrator|verifier) ;;
@@ -140,6 +155,16 @@ while [[ $# -gt 0 ]]; do
         *) echo "codex-role: лишний аргумент '$1'" >&2; exit 2 ;;
     esac
 done
+if (( check_opencode_session )) || [[ ${OPENCODE:-} == 1 ]]; then
+    if [[ ! ${OPENCODE_SESSION_ID:-} =~ ^ses_[A-Za-z0-9]+$ ]]; then
+        echo 'codex-role: missing or invalid inherited OpenCode session ID' >&2
+        exit 2
+    fi
+    if (( check_opencode_session )) && [[ "$OPENCODE_SESSION_ID" != "$expected_opencode_session_id" ]]; then
+        echo 'codex-role: conflicting OpenCode session IDs' >&2
+        exit 2
+    fi
+fi
 case "$role" in
     builder|tester|integrator)
         architect_gate=$(dirname "$0")/architect-gate
@@ -178,8 +203,11 @@ case "$out" in
     /tmp/*) echo "codex-role: отказ по правилу владельца — артефакты не в /tmp, а в tools/docs" >&2; exit 2 ;;
 esac
 
-codex_exec_bin=${CODEX_ROLE_EXEC_BIN:-codex}
-command -v "$codex_exec_bin" >/dev/null || { echo "codex-role: codex не найден в PATH" >&2; exit 127; }
+codex_exec=("${CODEX_ROLE_EXEC_BIN:-codex}" exec)
+if [[ -v CODEX_ROLE_EXEC_STUB ]]; then
+    codex_exec=("$CODEX_ROLE_EXEC_STUB" exec --opencode-session-id "$expected_opencode_session_id")
+fi
+command -v "${codex_exec[0]}" >/dev/null || { echo "codex-role: codex не найден в PATH" >&2; exit 127; }
 mkdir -p "$out" || exit 2
 [[ -d "$project" ]] || { echo "codex-role: нет каталога проекта '$project'" >&2; exit 2; }
 
@@ -196,6 +224,7 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     cp -f "$0" "$snapshot" && chmod +x "$snapshot" || { rm -f "$snapshot"; exit 2; }
     snapshot_args=("$role" "$atom" --project "$project" --out "$out")
     [[ -n "$repo" ]] && snapshot_args+=(--repo "$repo")
+    (( check_opencode_session )) && snapshot_args+=(--opencode-session-id "$expected_opencode_session_id")
     [[ -n "$write_passport" ]] && snapshot_args+=(--write-passport "$write_passport")
     [[ -n "$model_override" ]] && snapshot_args+=(--model "$model_override")
     [[ -n "$effort_override" ]] && snapshot_args+=(--effort "$effort_override")
@@ -518,10 +547,10 @@ run_attempt() {
     done
     session_snapshot=$snapshot.sessions
     session_snapshot_ok=0
-    if list_codex_sessions >"$session_snapshot"; then
+    if [[ ! -v CODEX_ROLE_EXEC_STUB ]] && list_codex_sessions >"$session_snapshot"; then
         session_snapshot_ok=1
     fi
-    "$codex_exec_bin" exec -m "$model" \
+    "${codex_exec[@]}" -m "$model" \
         -c model_reasoning_effort="$effort" \
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \
@@ -561,7 +590,9 @@ PY
     done
     wait "$codex_pid"; rc=$?
     transcript=none
-    if [[ $session_snapshot_ok -eq 0 ]] ||
+    if [[ -v CODEX_ROLE_EXEC_STUB ]]; then
+        : # A stub does not own any Codex transcripts.
+    elif [[ $session_snapshot_ok -eq 0 ]] ||
         ! session_jsonl=$(list_codex_sessions | LC_ALL=C comm -13 "$session_snapshot" -) ||
         [[ "$session_jsonl" == *$'\n'* ]]; then
         transcript=ambiguous

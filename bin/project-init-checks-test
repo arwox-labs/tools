@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 registry=/root/.agents/skills/project-init/references/checks.tsv
-validator=/root/workspaces/tools/bin/project-init-checks
+validator=$(dirname -- "${BASH_SOURCE[0]}")/project-init-checks
 passed=0
 failed=0
 assert_result() {
@@ -35,5 +35,104 @@ if awk -F '\t' 'NR > 1 { if (length($4) < length("ok")) bad = 1 } END { exit bad
 else
   assert_result 1 'every registry expectation is at least as long as ok'
 fi
+
+if python3 - "$validator" <<'PY'
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+limits = {
+    "root/.config/opencode/AGENTS.md": 25203,
+    "root/AGENTS.md": 3729,
+    "root/workspaces/AGENTS.md": 10987,
+    "root/workspaces/projects/AGENTS.md": 17402,
+}
+global_rule = "Сверяй версию перед изменением."
+failures = 0
+
+
+def check(label, expected, message=""):
+    global failures
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode == expected and message in (result.stdout + result.stderr):
+        print(f"PASS: {label}")
+    else:
+        failures += 1
+        print(f"FAIL: {label} (rc={result.returncode}, expected {expected})")
+        print(result.stdout + result.stderr, end="")
+
+
+with tempfile.TemporaryDirectory(prefix="project-init-checks-") as directory:
+    sandbox = Path(directory)
+    project = sandbox / "project"
+    passport = project / "docs/passport/init.md"
+    passport.parent.mkdir(parents=True)
+    agents = project / "AGENTS.md"
+    agents_content = (
+        "# Project rules\n"
+        "- Run the parser checks against the local examples.\n"
+        "- global: /root/global-contract.md@1\n"
+        "Полный контракт: docs/contract.md\n"
+    )
+    passport_content = (
+        "# Init passport\n"
+        "The [acceptance criteria](../contract.md#acceptance) cover local examples.\n"
+        "[Source]: <../contract.md>\n"
+    )
+    agents.write_text(agents_content, encoding="utf-8")
+    passport.write_text(passport_content, encoding="utf-8")
+    (project / "docs/contract.md").write_text("## Acceptance\n", encoding="utf-8")
+    declared_rule = "Archive the review evidence before changing the setup."
+    (sandbox / "root").mkdir()
+    (sandbox / "root/global-contract.md").write_text(declared_rule + "\n", encoding="utf-8")
+    for relative_path, limit in limits.items():
+        path = sandbox / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rule = f"- {global_rule}\n".encode()
+        path.write_bytes(rule + b"\n" * (limit - len(rule)))
+
+    command = [sys.argv[1], "--global-root", directory, str(project)]
+    check("good fixture at all byte limits", 0, "AUDIT:")
+    for relative_path in limits:
+        path = sandbox / relative_path
+        original = path.read_bytes()
+        path.write_bytes(original + b"x")
+        check(f"+1 byte rejected in /{relative_path}", 1, f"LIMIT-EXCEEDED: {path}")
+        path.write_bytes(original)
+
+    agents.write_text(agents_content + f"1. **{global_rule}**\n", encoding="utf-8")
+    check("copied global rule in local AGENTS rejected", 1, f"GLOBAL-COPY: {agents}")
+    agents.write_text(agents_content, encoding="utf-8")
+
+    passport.write_text(passport_content + declared_rule + "\n", encoding="utf-8")
+    check("copied declared global rule in passport rejected", 1, f"GLOBAL-COPY: {passport}")
+    passport.write_text(passport_content, encoding="utf-8")
+
+    agents.write_text(agents_content.replace("global-contract.md", "missing.md"), encoding="utf-8")
+    check("broken declarative link rejected", 1, f"BROKEN-LINK: {agents}")
+    agents.write_text(agents_content, encoding="utf-8")
+
+    passport.write_text(passport_content.replace("#acceptance", "#missing"), encoding="utf-8")
+    check("broken passport link rejected", 1, f"BROKEN-LINK: {passport}")
+    passport.write_text(passport_content, encoding="utf-8")
+
+    hook = project / ".agent/hooks/pre-init"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    check("executable hook rejected", 1, f"EXECUTABLE-HOOK: {hook}")
+    hook.chmod(0o644)
+    check("fixture restored", 0, "AUDIT:")
+
+sys.exit(bool(failures))
+PY
+then
+  assert_result 0 'project audit fixtures'
+else
+  assert_result 1 'project audit fixtures'
+fi
+
 printf 'TESTS: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))

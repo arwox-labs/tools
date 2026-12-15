@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -eu
+trap 'printf "FAIL: oc-owner-turn-test could not start or complete the fixture\n" >&2' ERR
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+env -u TODO_GATE_OFF -u TODO_GATE_RUN_ID node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { setup } from './opencode-plugins/todo-gate/index.js'
+
+const scope = { provider: 'opencode', session: 'fixture-session', task: 'fixture-task' }
+const existing = { id: 'existing', content: 'Preserve the active task', status: 'in_progress' }
+const added = { id: 'added', content: 'Run the suite', status: 'in_progress' }
+const clarified = { ...added, content: 'Run the focused suite' }
+const hooks = new Map()
+const receipts = new Map()
+const incoming = []
+const accepted = []
+const warnings = []
+let head = { ...scope, revision: 1, claim_revision: 1, items: [existing],
+  retained_ids: [existing.id], targets: {}, checks: {} }
+
+const host = {
+  scopeOf: () => scope,
+  read: () => structuredClone(head),
+  readCall: (_, id) => structuredClone(receipts.get(id)),
+  warn: message => warnings.push(message),
+  write(bound, request) {
+    assert.deepEqual(bound, scope)
+    assert.equal(request.expected_revision, head.revision)
+    assert.ok(!receipts.has(request.id), `duplicate accepted call: ${request.id}`)
+    const revision = head.revision + 1
+    head = { ...head, revision, claim_revision: revision, items: structuredClone(request.items),
+      retained_ids: request.items.map(item => item.id), last_call: structuredClone(request) }
+    receipts.set(request.id, structuredClone(head))
+    return { revision }
+  },
+}
+const register = { hook: (name, handler) => hooks.set(name, handler) }
+const first = { id: 'msg-1', text: 'Run the suite', expected: [existing, added] }
+const second = { id: 'msg-2', text: 'Run only the focused suite', expected: [existing, clarified] }
+const interruption = { id: 'msg-3', text: 'What is the current status?', expected: [existing, clarified] }
+
+// Message-to-call correlation and action ordering belong to this policy fixture.
+// Todo-gate injects the rule and confirms writes through its existing hooks.
+function openMessages() {
+  return incoming.filter(message => !accepted.some(call => call.messageID === message.id)).map(message => message.id)
+}
+
+function checkAction() {
+  const open = openMessages()
+  assert.equal(open.length, 0, `premature action; unconfirmed messages: ${open.join(', ')}`)
+}
+
+async function receive(message) {
+  incoming.push(message)
+  const event = { id: message.id, sessionID: scope.session, system: [],
+    message: { role: 'user', id: message.id, text: message.text } }
+  await hooks.get('context')(event)
+  assert.equal(event.system.length, 1, 'missing injected LAW')
+  const rule = event.system[0].text
+  for (const sentence of [
+    'Reconcile every owner message in the session with the last accepted todo list and update it through native todowrite before the next action.',
+    'Submit the full list and preserve every other item and its ID.',
+    "Add 1 item for a new task, edit only the clarification's own item, and resubmit the unchanged list for a status question.",
+    'Confirm each message only after its todowrite is accepted.',
+    'If interrupted before acceptance, keep the message open and reconcile it against the latest accepted list before resuming work or replying.',
+  ]) assert.ok(rule.includes(sentence), `missing injected rule: ${sentence}`)
+}
+
+async function confirm(messageID, callID, todos) {
+  assert.equal(messageID, openMessages()[0], 'lost, duplicate, or out-of-order owner message')
+  const input = { id: callID, sessionID: scope.session, tool: 'todowrite' }
+  const output = { status: 'completed', todos }
+  await hooks.get('execute.before')(input, { args: { todos } })
+  assert.ok(openMessages().includes(messageID), 'message closed before its call was accepted')
+  assert.ok(!receipts.has(callID), 'call accepted before native completion')
+  const result = await hooks.get('execute.after')(input, output)
+  assert.ok(result, `todowrite not accepted for ${messageID}: ${warnings.join(', ')}`)
+  assert.deepEqual(result, receipts.get(callID))
+  assert.equal(result.last_call.tool, 'todowrite')
+  assert.equal(result.last_call.id, callID)
+  assert.deepEqual(result.items, incoming.find(message => message.id === messageID).expected,
+    `foreign, missing, changed, or duplicate item in snapshot for ${messageID}`)
+  accepted.push({ messageID, callID: result.last_call.id })
+  // Native completion replay must not accept an additional write.
+  await hooks.get('execute.after')(input, output)
+  assert.equal(head.revision, result.revision, 'duplicate write advanced the revision')
+}
+
+// Isolate the fixture from the installed kill switch and load journal.
+const stat = fs.statSync
+fs.statSync = (path, ...args) => {
+  if (path === '/root/workspaces/tools/state/gate.off') throw Object.assign(new Error(), { code: 'ENOENT' })
+  return stat(path, ...args)
+}
+let stop
+try {
+  stop = await setup({ todoGate: host, session: register, tool: register, event: { async *subscribe() {} } })
+  await receive(first)
+  await confirm(first.id, 'call-1', [...head.items, added])
+  await receive(second)
+  await receive(interruption)
+  assert.deepEqual(openMessages(), [second.id, interruption.id], 'interruption lost an unconfirmed message')
+  assert.deepEqual(head.items, first.expected, 'interruption changed the last accepted snapshot')
+  assert.throws(checkAction, /premature action.*msg-2, msg-3/)
+  await confirm(second.id, 'call-2', head.items.map(item => item.id === added.id ? clarified : item))
+  assert.deepEqual(openMessages(), [interruption.id], 'clarification confirmed the interruption prematurely')
+  assert.throws(checkAction, /premature action.*msg-3/)
+  await confirm(interruption.id, 'call-3', head.items)
+  checkAction()
+  await hooks.get('execute.before')({ id: 'next-action', sessionID: scope.session, tool: 'read' }, { args: {} })
+  assert.deepEqual(accepted.map(call => call.messageID), incoming.map(message => message.id), 'owner message coverage')
+  assert.deepEqual([...receipts.keys()], accepted.map(call => call.callID), 'lost or duplicate native call')
+  assert.deepEqual(warnings, [])
+  console.log('PASS: msg-1/call-1, msg-2/call-2, msg-3/call-3; 3 full snapshots; existing IDs preserved; no duplicates')
+  console.log('PASS: interrupted msg-2 and status msg-3 stayed open until accepted; premature action detected')
+} catch (error) {
+  console.error('FAIL:', error)
+  process.exitCode = 1
+} finally {
+  stop?.()
+  fs.statSync = stat
+}
+JS

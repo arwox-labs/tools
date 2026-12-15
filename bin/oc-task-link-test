@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -eu
+trap 'printf "FAIL: oc-task-link-test fixture failed\n" >&2' ERR
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+env -u TODO_GATE_OFF -u TODO_GATE_RUN_ID node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { setup } from './opencode-plugins/todo-gate/index.js'
+
+const scope = { provider: 'opencode', session: 'fixture-session', task: 'fixture-contract' }
+const local = { id: 'local-item', content: 'Keep the local task', status: 'in_progress' }
+const hooks = new Map()
+const receipts = new Map()
+const warnings = []
+let head = { ...scope, revision: 1, claim_revision: 1, items: [local],
+  retained_ids: [local.id], targets: {}, checks: {} }
+
+const host = {
+  scopeOf: () => scope,
+  read: () => structuredClone(head),
+  readCall: (_, id) => structuredClone(receipts.get(id)),
+  warn: message => warnings.push(message),
+  write(bound, request) {
+    assert.deepEqual(bound, scope)
+    assert.equal(request.expected_revision, head.revision)
+    assert.ok(!receipts.has(request.id), `duplicate native call ${request.id}`)
+    const revision = head.revision + 1
+    head = { ...head, revision, claim_revision: revision, items: structuredClone(request.items),
+      retained_ids: request.items.map(item => item.id), last_call: structuredClone(request) }
+    receipts.set(request.id, structuredClone(head))
+    return { revision }
+  },
+}
+const register = { hook: (name, handler) => hooks.set(name, handler) }
+
+// The fixture models the owner's-message policy. The plugin confirms the native write.
+const nativeIDs = new Map()
+function reconcile(message, items) {
+  const task = /^Task (\d+): (.+)$/.exec(message)
+  if (!task) return items
+  const [, externalID, content] = task
+  const nativeID = nativeIDs.get(externalID)
+  if (nativeID) return items.map(item => item.id === nativeID ? { ...item, content } : item)
+
+  const id = `native-${nativeIDs.size + 1}`
+  nativeIDs.set(externalID, id)
+  return [...items, { id, content, status: 'in_progress' }]
+}
+
+const first = { id: 'native-1', content: 'Run the suite', status: 'in_progress' }
+const clarified = { ...first, content: 'Run the focused suite' }
+const other = { id: 'native-2', content: 'Check the logs', status: 'in_progress' }
+const turns = [
+  ['Task 17: Run the suite', [local, first]],
+  ['Task 17: Run the focused suite', [local, clarified]],
+  ['Task 170: Check the logs', [local, clarified, other]],
+  ['Task 17 or 170: Update the description', [local, clarified, other]],
+]
+
+// Keep the fixture independent of the installed kill switch.
+const stat = fs.statSync
+fs.statSync = (path, ...args) => {
+  if (path === '/root/workspaces/tools/state/gate.off') throw Object.assign(new Error(), { code: 'ENOENT' })
+  return stat(path, ...args)
+}
+let stop
+try {
+  stop = await setup({ todoGate: host, session: register, tool: register, event: { async *subscribe() {} } })
+  for (const [index, [message, expected]] of turns.entries()) {
+    const todos = reconcile(message, head.items)
+    const call = { id: `call-${index + 1}`, sessionID: scope.session, tool: 'todowrite' }
+    await hooks.get('execute.before')(call, { args: { todos } })
+    const accepted = await hooks.get('execute.after')(call, { status: 'completed', todos })
+    assert.ok(accepted, `todowrite unconfirmed for ${message}: ${warnings.join(', ')}`)
+    assert.deepEqual(accepted, receipts.get(call.id))
+    assert.deepEqual(accepted.items, expected, `duplicate, missing, or changed item for ${message}`)
+  }
+  assert.equal(receipts.size, turns.length)
+  assert.deepEqual(warnings, [])
+  console.log('PASS: 4 accepted snapshots; 17 kept native-1 and updated its text; 170 added native-2; ambiguous reference preserved both items and the local item')
+} catch (error) {
+  console.error(error)
+  process.exitCode = 1
+} finally {
+  stop?.()
+  fs.statSync = stat
+}
+JS
