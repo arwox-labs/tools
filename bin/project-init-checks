@@ -1,6 +1,250 @@
 #!/usr/bin/env bash
-# Read-only inventory: commands in the registry are descriptions, never executed.
+# Read-only byte guard, project audit, and check inventory.
 set -u
+
+if [[ ${1:-} == --help ]]; then
+  printf 'Usage: %s [--global-root DIR] [--limits-only | PROJECT]\n' "${0##*/}"
+  printf 'Without PROJECT, check the byte limits and print the check inventory.\n'
+  printf 'Use --global-root with a temporary fixture tree mirroring the live paths.\n'
+  exit 0
+fi
+
+global_root=/
+if [[ ${1:-} == --global-root ]]; then
+  if (( $# < 2 )) || [[ ! -d $2 ]]; then
+    printf 'ERROR: --global-root requires a directory\n' >&2
+    exit 2
+  fi
+  global_root=${2%/}
+  shift 2
+fi
+if (( $# > 1 )) || [[ ${1:-} == -* && $1 != --limits-only ]]; then
+  printf 'ERROR: use --help for usage\n' >&2
+  exit 2
+fi
+
+globals=(
+  /root/.config/opencode/AGENTS.md
+  /root/AGENTS.md
+  /root/workspaces/AGENTS.md
+  /root/workspaces/projects/AGENTS.md
+)
+limits=(25203 3729 10987 17402)
+failed=0
+for i in "${!globals[@]}"; do
+  file=${global_root%/}${globals[i]}
+  if [[ ! -f $file ]] || ! bytes=$(wc -c < "$file"); then
+    printf 'UNREADABLE: %s\n' "$file" >&2
+    failed=1
+  elif (( bytes > limits[i] )); then
+    printf 'LIMIT-EXCEEDED: %s (%d > %d bytes)\n' "$file" "$bytes" "${limits[i]}" >&2
+    failed=1
+  elif (( $# )); then
+    printf 'BYTES: %d / %d %s\n' "$bytes" "${limits[i]}" "$file"
+  fi
+done
+(( failed == 0 )) || exit 1
+[[ ${1:-} != --limits-only ]] || exit 0
+
+if (( $# )); then
+  python3 - "$1" "$global_root" "${globals[@]}" <<'PY'
+import re
+import stat
+import sys
+from pathlib import Path
+from urllib.parse import unquote
+
+
+project = Path(sys.argv[1]).resolve()
+global_root = Path(sys.argv[2] or "/").resolve()
+global_files = [global_root / name.lstrip("/") for name in sys.argv[3:]]
+global_docs = global_root / "root/workspaces/projects/docs/agent-rules/global"
+documents = (project / "AGENTS.md", project / "docs/passport/init.md")
+hook_dirs = (".agent/hooks", ".agents/hooks", ".opencode/hooks", ".codex/hooks",
+             ".claude/hooks", ".githooks", ".git/hooks", ".husky", "hooks")
+fence = re.compile(r"^\s*(`{3,}|~{3,})")
+link = re.compile(
+    r"""\[[^\]\n]*\]\(\s*(<[^>]+>|(?:[^\s()]|\([^()]*\))+)(?:\s+["'][^"'\n]*["'])?\s*\)"""
+)
+reference = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)")
+directive = re.compile(r"^\s*(?:[-*+]\s+)?(global|never-copy|Полный контракт|hooks?):\s*(.*)", re.I)
+heading = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+failed = False
+
+
+def report(kind, location, detail):
+    global failed
+    failed = True
+    print(f"{kind}: {location}: {detail}", file=sys.stderr)
+
+
+def read_document(path):
+    try:
+        if not path.is_file():
+            raise OSError("expected a regular file")
+        content = path.read_text(encoding="utf-8")
+        if not content.strip():
+            raise ValueError("empty document")
+        return content
+    except (OSError, ValueError) as error:
+        report("UNREADABLE", path, error)
+        return ""
+
+
+def prose_lines(content):
+    marker = None
+    for number, line in enumerate(content.splitlines(), 1):
+        match = fence.match(line)
+        if marker:
+            if match and match[1].startswith(marker) and not line[match.end():].strip():
+                marker = None
+        elif match:
+            marker = match[1]
+        else:
+            yield number, line
+
+
+def rule_text(line):
+    line = re.sub(r"^\s*(?:>\s*)?(?:(?:[-*+]|\d+[.)])\s+)?", "", line)
+    if not line or line.startswith(("#", "<!--", "|")) or directive.match(line):
+        return ""
+    if link.fullmatch(line.rstrip(".")) or reference.match(line):
+        return ""
+    return " ".join(line.replace("`", "").replace("**", "").casefold().split())
+
+
+def local_target(document, value):
+    value = value.strip("<>")
+    # External links are declarations only. Resolve filesystem links locally.
+    if value.startswith("//") or re.match(r"^(?!file:)[a-z][a-z0-9+.-]*:", value, re.I):
+        return None, ""
+    path, _, fragment = value.removeprefix("file://").partition("#")
+    path = unquote(path)
+    if path.startswith("~/"):
+        path = "/root/" + path[2:]
+    if path.startswith("/root/"):
+        return global_root / path.lstrip("/"), unquote(fragment)
+    return (document.parent / path if path else document), unquote(fragment)
+
+
+def check_link(document, value, location, require_file=False):
+    target, fragment = local_target(document, value)
+    if target is None:
+        if require_file:
+            report("BROKEN-LINK", location, value)
+        return None
+    try:
+        target = target.resolve(strict=True)
+        if require_file and not target.is_file():
+            report("BROKEN-LINK", location, value)
+            return None
+        if fragment and target.is_file() and target.suffix.lower() == ".md":
+            anchors = set()
+            content = read_document(target)
+            for _, line in prose_lines(content):
+                match = heading.match(line)
+                if match:
+                    slug = re.sub(r"[^\w -]", "", match[1].lower().replace("`", "")).replace(" ", "-")
+                    unique, count = slug, 1
+                    while unique in anchors:
+                        unique = f"{slug}-{count}"
+                        count += 1
+                    anchors.add(unique)
+                anchors.update(re.findall(r'<(?:a|span)\b[^>]*\b(?:id|name)=["\']([^"\']+)["\']', line))
+            if fragment not in anchors:
+                report("BROKEN-LINK", location, value)
+        return target
+    except (OSError, RuntimeError, ValueError):
+        report("BROKEN-LINK", location, value)
+        return None
+
+
+def executable_hook(path):
+    if path.name.endswith(".sample"):
+        return False
+    mode = path.stat().st_mode
+    return stat.S_ISREG(mode) and bool(mode & 0o111)
+
+
+global_rules = {}
+local_rules = []
+global_sources = set(global_files)
+
+for document in documents:
+    for number, line in prose_lines(read_document(document)):
+        location = f"{document}:{number}"
+        values = [match[1] for match in link.finditer(line)]
+        if match := reference.match(line):
+            values.append(match[1])
+        declaration = directive.match(line)
+        declared_global = None
+        declared_file = None
+        if declaration:
+            field, value = declaration.groups()
+            field = field.casefold()
+            if field in ("hook", "hooks"):
+                if value.strip() not in ("", "[]", "{}", "none"):
+                    report("EXECUTABLE-HOOK", location, field)
+            elif not values:
+                if field == "полный контракт":
+                    value = value.split(maxsplit=1)[0].strip("`.,;") if value.strip() else ""
+                if field == "global":
+                    value = re.sub(r"@\d+$", "", value)
+                    declared_global = value
+                if field in ("global", "полный контракт"):
+                    declared_file = value
+                if value:
+                    values.append(value)
+                else:
+                    report("BROKEN-LINK", location, field)
+            elif field == "global":
+                declared_global = values[0]
+                declared_file = declared_global
+            elif field == "полный контракт":
+                declared_file = values[0]
+        for value in values:
+            target = check_link(document, value, location, require_file=value == declared_file)
+            if target is None:
+                continue
+            if (value == declared_global or target.is_relative_to(global_docs)) and target.is_file():
+                global_sources.add(target)
+            if any(part in Path(unquote(value)).parts for part in ("hooks", ".githooks", ".husky")):
+                if executable_hook(target):
+                    report("EXECUTABLE-HOOK", location, target)
+        if normalized := rule_text(line):
+            local_rules.append((location, normalized))
+
+for path in sorted(global_sources):
+    if path in documents:
+        report("BROKEN-LINK", path, "global rule source points to a local audit document")
+        continue
+    for number, line in prose_lines(read_document(path)):
+        if normalized := rule_text(line):
+            global_rules.setdefault(normalized, f"{path}:{number}")
+
+for location, normalized in local_rules:
+    if normalized in global_rules:
+        report("GLOBAL-COPY", location, global_rules[normalized])
+
+for name in hook_dirs:
+    directory = project / name
+    if not directory.is_dir():
+        continue
+    try:
+        for path in directory.rglob("*"):
+            if path.exists() and executable_hook(path):
+                report("EXECUTABLE-HOOK", path, "executable file in hook directory")
+    except OSError as error:
+        report("UNREADABLE", directory, error)
+
+if not failed:
+    print(f"AUDIT: {project}")
+sys.exit(int(failed))
+PY
+  exit $?
+fi
+
+# Registry commands remain descriptions and are never executed.
 registry=/root/.agents/skills/project-init/references/checks.tsv
 if [[ ! -f $registry ]]; then
   printf 'MISSING: %s\n' "$registry"

@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+live=/root/.local/share/opencode
+if [[ ! -f "$live/opencode.db" ]]; then
+    echo "FAIL: missing $live/opencode.db" >&2
+    exit 1
+fi
+for path in "$live" "$live/opencode.db" "$live/opencode.db-wal" "$live/opencode.db-shm"; do
+    [[ -e "$path" ]] || continue
+    if ! mount=$(findmnt -nro TARGET,VFS-OPTIONS -T "$path"); then
+        echo "FAIL: cannot verify the mount for $path" >&2
+        exit 1
+    fi
+    printf '%s %s\n' "$path" "$mount"
+    if [[ ",${mount#* }," != *,ro,* ]]; then
+        echo "FAIL: live OpenCode storage is writable" >&2
+        exit 1
+    fi
+done
+
+if node --input-type=module - "$(dirname -- "$(realpath -- "$0")")" <<'JS'
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const tools = join(process.argv[2], "..");
+const launcher = join(tools, "bin/codex-role");
+const { createHooks } = await import(join(tools, "opencode-plugins/delegation-enforce/index.js"));
+const beforeExecute = createHooks()["tool.execute.before"];
+const fixture = mkdtempSync(join(tools, "state/oc-session-key-"));
+
+try {
+    const project = join(fixture, "project");
+    const atom = join(fixture, "probe.md");
+    const stub = join(fixture, "stub");
+    mkdirSync(project);
+    writeFileSync(atom, "## Roadmap\n- [ ] Read environment\n- [ ] Report value\n");
+    writeFileSync(stub, `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == exec && "$2" == --opencode-session-id ]]
+printf 'OPENCODE_SESSION_ID=%s\\nPARENT_SESSION_ID=%s\\nPASS\\n' "$OPENCODE_SESSION_ID" "$3"
+`, { mode: 0o700 });
+
+    const ids = Array.from({ length: 2 }, () => "ses_" + randomBytes(16).toString("hex"));
+    if (ids[0] === ids[1]) throw new Error("expected distinct session IDs");
+
+    async function launch(label, parent, inherited, rejection) {
+        const out = join(fixture, label);
+        const attempts = join(fixture, label + "-attempts");
+        const artifact = join(out, "02-plan-probe.md");
+        const output = { args: { command: `${launcher} plan ${atom} --project ${project} --out ${out}` } };
+        await beforeExecute({ tool: "shell", sessionID: parent }, output);
+        const [command, ...args] = output.args.command.split(/\s+/);
+        let rc = 0;
+        let log;
+        try {
+            const result = await run(command, args, {
+                cwd: project,
+                env: {
+                    PATH: process.env.PATH,
+                    OPENCODE: "1",
+                    OPENCODE_SESSION_ID: inherited,
+                    CODEX_ROLE_EXEC_STUB: stub,
+                    CODEX_ROLE_EXEC_BIN: join(fixture, "real-codex-disabled"),
+                    CODEX_ROLE_TIMEOUT: "10",
+                    ATOM_ATTEMPTS_DIR: attempts,
+                },
+                timeout: 12_000,
+            });
+            log = result.stdout + result.stderr;
+        } catch (error) {
+            rc = error.code ?? error.signal ?? "unknown";
+            log = [error.message, error.stdout, error.stderr].filter(Boolean).join("\n");
+        }
+
+        const report = existsSync(artifact) ? readFileSync(artifact, "utf8") : "";
+        if (rejection) {
+            const updated = existsSync(out) || existsSync(attempts);
+            const ok = rc === 2 && log.includes(`codex-role: ${rejection}`) && !updated;
+            console.log(`${label} rc=${rc} updated=${updated} ${ok ? rejection : log.trim()}`);
+            return ok;
+        }
+
+        const samples = report.trimEnd().split("\n");
+        const ok = rc === 0 && samples[0] === `OPENCODE_SESSION_ID=${parent}` &&
+            samples[1] === `PARENT_SESSION_ID=${parent}` && samples[2] === "PASS" && samples.length === 3;
+        console.log(`${label} rc=${rc} parent=${parent} ${samples.slice(0, 2).join(" ")}`);
+        if (!ok) console.error(log, report);
+        return ok;
+    }
+
+    const sessions = await Promise.allSettled(ids.map(async (id, index) => {
+        const first = await launch(`session-${index + 1}-call-1`, id, id);
+        const second = await launch(`session-${index + 1}-call-2`, id, id);
+        return first && second;
+    }));
+    const empty = await launch("empty", ids[0], "", "missing or invalid inherited OpenCode session ID");
+    const conflict = await launch("conflict", ids[0], ids[1], "conflicting OpenCode session IDs");
+    for (const result of sessions) {
+        if (result.status === "rejected") console.error(result.reason);
+    }
+    process.exitCode = sessions.every(result => result.value === true) && empty && conflict ? 0 : 1;
+} finally {
+    rmSync(fixture, { recursive: true, force: true });
+}
+JS
+then
+    echo PASS
+else
+    rc=$?
+    echo FAIL >&2
+    exit "$rc"
+fi
