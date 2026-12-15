@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+LIMIT = 40
+
+
+def staged_deletions(root):
+    diff = subprocess.check_output(
+        ["git", "diff", "--cached", "--numstat", "-z", "--no-ext-diff", "--no-textconv"],
+        cwd=root,
+    )
+    records = iter(diff.split(b"\0")[:-1])
+    for record in records:
+        _, deleted, path = record.split(b"\t", 2)
+        if not path:
+            # A rename or copy records the old path and then the staged path.
+            next(records)
+            path = next(records)
+        if deleted != b"-" and int(deleted) > LIMIT:
+            yield path, deleted
+
+
+def approved_removals(root):
+    requested = os.environ.get("ATOM_CARD")
+    if requested:
+        card = Path(requested)
+        if not card.is_absolute():
+            card = root / card
+        card = Path(os.path.abspath(card))
+    else:
+        cards = (root / ".agent-work/atoms").glob("*.md")
+        card = max(
+            (path for path in cards if path.is_file()),
+            key=lambda path: (path.stat().st_mtime_ns, path.name),
+            default=None,
+        )
+    if card is None or not card.is_relative_to(root):
+        return set()
+
+    ref = f"HEAD:{card.relative_to(root)}"
+    kind = subprocess.run(
+        ["git", "cat-file", "-t", ref], cwd=root, capture_output=True
+    )
+    if kind.returncode or kind.stdout != b"blob\n":
+        return set()
+    content = subprocess.check_output(["git", "show", ref], cwd=root)
+    return set(content.split(b"\n"))
+
+
+def main():
+    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"])
+    root = Path(os.fsdecode(top.removesuffix(b"\n")))
+    deletions = list(staged_deletions(root))
+    if not deletions:
+        return 0
+
+    approvals = approved_removals(root)
+    blocked = False
+    for path, deleted in deletions:
+        if b"REMOVES: " + path + b" " + deleted not in approvals:
+            print(
+                f"{os.fsdecode(path)} — удалено {int(deleted)} строк, предел {LIMIT}",
+                file=sys.stderr,
+            )
+            blocked = True
+    return int(blocked)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
