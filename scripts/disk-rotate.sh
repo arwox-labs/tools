@@ -1253,9 +1253,13 @@ cleanup_codex() {
 
   # codex-review: заменимые turn-файлы старше 24 ч
   if [ -d "$turns" ]; then
-    handle codex-review < <(find -P "$turns" -mindepth 2 -type f -mmin +"$review_min" -print0 2>/dev/null)
-    if [ "$MODE" = run ]; then
-      find "$turns" -mindepth 1 -type d -empty -delete 2>/dev/null
+    if [ "$MODE" = run ] && [ "${DR_CODEX_CLEAR_TURNS:-0}" = 1 ]; then
+      find "$turns" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>>"$DR_LOG"
+    else
+      handle codex-review < <(find -P "$turns" -mindepth 2 -type f -mmin +"$review_min" -print0 2>/dev/null)
+      if [ "$MODE" = run ]; then
+        find "$turns" -mindepth 1 -type d -empty -delete 2>/dev/null
+      fi
     fi
   fi
 
