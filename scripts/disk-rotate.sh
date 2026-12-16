@@ -1248,10 +1248,12 @@ cleanup_codex() {
   local current d mt newest newest_mt b
   local offload_min=$(( ${DR_CODEX_OFFLOAD_DAYS:-14} * 1440 ))
   local tmp_min=$(( 14 * 1440 ))
+  local review_min=${DR_CODEX_REVIEW_AGE_MIN:-1440}
+  local keep_prev=${DR_CODEX_KEEP_PREV:-1}
 
   # codex-review: заменимые turn-файлы старше 24 ч
   if [ -d "$turns" ]; then
-    handle codex-review < <(find -P "$turns" -mindepth 2 -type f -mmin +1440 -print0 2>/dev/null)
+    handle codex-review < <(find -P "$turns" -mindepth 2 -type f -mmin +"$review_min" -print0 2>/dev/null)
     if [ "$MODE" = run ]; then
       find "$turns" -mindepth 1 -type d -empty -delete 2>/dev/null
     fi
@@ -1270,7 +1272,7 @@ cleanup_codex() {
     for d in "$releases"/*; do
       [ -d "$d" ] || continue
       [ "$(readlink -f -- "$d" 2>/dev/null)" = "$current" ] && continue
-      [ "$d" = "$newest" ] && continue
+      [ "$keep_prev" = 1 ] && [ "$d" = "$newest" ] && continue
       handle codex-releases < <(find -P "$d" -type f -print0 2>/dev/null)
     done
     if [ "$MODE" = run ]; then
