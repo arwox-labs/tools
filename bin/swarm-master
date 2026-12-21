@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Validate and run a swarm manifest. Usage: swarm-master {run,status,stop} --help.
+Re-running run reloads state, retaining done and failed items and retrying pending items.
+"""
+
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import quote
+
+READ_ONLY_ROLES = {"analyst", "explorer", "designer", "reviewer", "critic", "verifier", "plan"}
+
+
+def load_manifest(path):
+    """Return the manifest with normalized items, or exit 2 on invalid input."""
+    try:
+        with open(path, encoding="utf-8") as source:
+            manifest = json.load(source)
+        items = manifest.get("items") if isinstance(manifest, dict) else None
+        if not isinstance(items, list) or not items:
+            raise ValueError("items must be a non-empty list")
+        graph = {}
+        for index, item in enumerate(items):
+            for key in ("id", "role", "card", "project"):
+                if not isinstance(item, dict) or not isinstance(item.get(key), str) or not item[key].strip():
+                    raise ValueError(f"items[{index}].{key} must be a non-empty string")
+            item_id = item["id"]
+            if item_id in graph:
+                raise ValueError(f"duplicate item id {item_id!r}")
+            dependencies = item.setdefault("depends_on", [])
+            if not isinstance(dependencies, list) or not all(isinstance(dep, str) for dep in dependencies):
+                raise ValueError(f"{item_id!r}: depends_on must be a list of IDs")
+            graph[item_id] = dependencies
+            expect = item.setdefault("expect", "^PASS$")
+            if not isinstance(expect, str) or not isinstance(item.get("read_only", False), bool):
+                raise ValueError(f"{item_id!r}: expect must be a string and read_only a boolean")
+            re.compile(expect)
+            item.setdefault("writable", [])
+            item["read_only"] = item.get("read_only", False) or item["role"] in READ_ONLY_ROLES
+        visited, active = set(), set()
+        for root in graph:
+            stack = [(root, False)]
+            while stack:
+                node, leaving = stack.pop()
+                if leaving:
+                    active.remove(node)
+                    visited.add(node)
+                    continue
+                if node in visited:
+                    continue
+                if node in active:
+                    raise ValueError(f"dependency cycle at {node!r}")
+                if node not in graph:
+                    raise ValueError(f"unknown dependency {node!r}")
+                active.add(node)
+                stack.append((node, True))
+                stack.extend((dep, False) for dep in reversed(graph[node]))
+        return manifest
+    except (OSError, ValueError, re.error, OverflowError, RecursionError) as error:
+        print(f"swarm-master: {path}: {error}", file=sys.stderr)
+        raise SystemExit(2) from None
+
+
+def save_state(audit, state, filename="swarm-master.state.json"):
+    audit = Path(audit)
+    audit.mkdir(parents=True, exist_ok=True)
+    target = audit / filename
+    temporary = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=audit, delete=False)
+    try:
+        with temporary:
+            json.dump(state, temporary, indent=2)
+            temporary.write("\n")
+        os.replace(temporary.name, target)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
+
+
+def init_state(audit, manifest_path, items):
+    path = Path(audit) / "swarm-master.state.json"
+    try:
+        manifest_path = Path(manifest_path).resolve()
+        manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        try:
+            with path.open(encoding="utf-8") as source:
+                state = json.load(source)
+        except FileNotFoundError:
+            state = {
+                "manifest": str(manifest_path),
+                "manifest_sha": manifest_sha,
+                "items": {
+                    item["id"]: {"status": "pending", "attempts": 0, "rc": None, "reason": "", "artifact": ""}
+                    for item in items
+                },
+            }
+            save_state(audit, state)
+        if not isinstance(state, dict) or state.get("manifest_sha") != manifest_sha:
+            raise ValueError("manifest SHA-256 does not match saved state")
+        return state
+    except (OSError, ValueError) as error:
+        print(f"swarm-master: {path}: {error}", file=sys.stderr)
+        raise SystemExit(2) from None
+
+
+def cmd_status(audit, manifest_path, items):
+    state = init_state(audit, manifest_path, items)
+    for item in items:
+        item_id = item["id"]
+        entry = state["items"][item_id]
+        rc = "-" if entry["rc"] is None else entry["rc"]
+        print(f"{item_id} {entry['status']} rc={rc} attempts={entry['attempts']} {entry['reason']}")
+    return 0
+
+
+def cmd_stop(audit):
+    audit = Path(audit)
+    audit.mkdir(parents=True, exist_ok=True)
+    (audit / "swarm-master.stop").write_text(datetime.now(timezone.utc).isoformat() + "\n", encoding="utf-8")
+    print("SWARM-MASTER stop requested")
+    return 0
+
+
+def stop_requested(audit):
+    return (Path(audit) / "swarm-master.stop").exists()
+
+
+def terminate_child(child):
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            child.poll()
+            os.killpg(child.pid, 0)
+            time.sleep(0.05)
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    finally:
+        child.wait()
+
+
+def read_receipt(log, offset, process_rc, expect):
+    fields = {}
+    rc = 124 if process_rc is None else process_rc
+    try:
+        with log.open("rb") as output:
+            output.seek(offset)
+            for line in output:
+                if line.startswith(b"RUNNER "):
+                    fields = dict(re.findall(r"(\w+)=(.*?)(?=\s+\w+=|$)", line.decode(errors="replace").rstrip("\r\n")))
+        if process_rc is not None:
+            rc = int(fields.get("rc", rc))
+    except (OSError, ValueError):
+        pass
+    artifact = fields.get("out", "")
+    if rc != 0 or not artifact:
+        return rc, artifact, False
+    try:
+        path = Path(artifact)
+        content = path.read_text(encoding="utf-8") if path.is_file() else ""
+    except (OSError, ValueError):
+        content = ""
+    return rc, artifact, bool(content and re.search(expect, content, re.MULTILINE))
+
+
+def cmd_run(args, manifest):
+    audit = Path(args.audit)
+    items = manifest["items"]
+    state = init_state(audit, args.manifest, items)
+    entries = state["items"]
+    log_dir = audit / "swarm-master-logs"
+    log_dir.mkdir(exist_ok=True)
+    runner = os.environ.get("SWARM_MASTER_ROLE_BIN") or shutil.which("codex-role") or "/root/workspaces/tools/bin/codex-role"
+    projects = {item["id"]: Path(item["project"]).resolve() for item in items}
+    running, retry_at, lock_retries = {}, {}, {}
+    stopped = None
+    def check_stop():
+        nonlocal stopped
+        if stopped is None and stop_requested(audit):
+            stopped = state["stopped"] = "stop"
+            save_state(audit, state)
+        return stopped is not None
+
+    try:
+        while True:
+            for item_id, (child, log, offset, expect, deadline, _) in list(running.items()):
+                process_rc = child.poll()
+                if process_rc is None:
+                    if time.monotonic() < deadline:
+                        continue
+                    terminate_child(child)
+                rc, artifact, matches = read_receipt(log, offset, process_rc, expect)
+                status, reason = "failed", f"rc={rc}"
+                if rc == 29:
+                    status, reason = "quota", "quota"
+                    stopped = state["stopped"] = "quota"
+                elif rc == 3:
+                    reason = "lock"
+                    if lock_retries.get(item_id, 0) < 5:
+                        lock_retries[item_id] = lock_retries.get(item_id, 0) + 1
+                        retry_at[item_id] = time.monotonic() + args.interval
+                        status = "pending"
+                elif rc == 124:
+                    reason = "timeout"
+                elif rc == 0:
+                    status, reason = ("done", "") if matches else ("failed", "missing-pass")
+                entries[item_id].update(status=status, rc=rc, reason=reason, artifact=artifact)
+                save_state(audit, state)
+                del running[item_id]
+            check_stop()
+            changed = False
+            writers = {writer for _, _, _, _, _, writer in running.values() if writer is not None}
+            for item in items:
+                item_id = item["id"]
+                entry = entries[item_id]
+                if entry["status"] != "pending":
+                    continue
+                dependencies = item["depends_on"]
+                failed_dep = next(
+                    (dep for dep in dependencies if entries[dep]["status"] in {"failed", "skipped", "quota"}),
+                    None,
+                )
+                if failed_dep is not None:
+                    entry.update(status="skipped", reason=f"dep {failed_dep}")
+                    changed = True
+                    continue
+                if stopped or len(running) >= args.window:
+                    continue
+                if any(entries[dep]["status"] != "done" for dep in dependencies):
+                    continue
+                writer = None if item["read_only"] else projects[item_id]
+                if writer in writers or time.monotonic() < retry_at.get(item_id, 0):
+                    continue
+                command = [runner, item["role"], item["card"], "--project", item["project"]]
+                writable = item["writable"] or []
+                for directory in ([writable] if isinstance(writable, str) else writable):
+                    command.extend(["--writable", directory])
+                retrying = item_id in retry_at
+                attempt = entry["attempts"] if retrying else entry["attempts"] + 1
+                log = log_dir / f"{quote(item_id, safe='')}-{attempt}.log"
+                if check_stop():
+                    continue
+                retry_at.pop(item_id, None)
+                try:
+                    with log.open("ab" if retrying else "wb") as output:
+                        offset = output.tell()
+                        child = subprocess.Popen(
+                            command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                        )
+                        running[item_id] = (
+                            child, log, offset, item["expect"], time.monotonic() + args.timeout, writer,
+                        )
+                except (OSError, TypeError, ValueError) as error:
+                    entry.update(status="failed", attempts=attempt, rc=None, reason=f"launch: {error}", artifact="")
+                else:
+                    entry.update(status="running", attempts=attempt, rc=None, reason="", artifact="")
+                    if writer is not None:
+                        writers.add(writer)
+                changed = True
+                save_state(audit, state)
+            if changed:
+                save_state(audit, state)
+            if not running and (stopped or not retry_at):
+                if changed:
+                    continue
+                break
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        for item_id, (child, *_) in running.items():
+            terminate_child(child)
+            entries[item_id].update(status="failed", rc=130, reason="interrupt")
+        stopped = state["stopped"] = stopped or "stop"
+        save_state(audit, state)
+    finally:
+        for child, *_ in running.values():
+            if child.returncode is None:
+                terminate_child(child)
+
+    counts = Counter(entry["status"] for entry in entries.values())
+    stopped = stopped or ("quota" if counts["quota"] else "done")
+    filename = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ.json")
+    save_state(audit / "cycles", {"manifest": state["manifest"], "stopped": stopped, "items": entries}, filename)
+    outcomes = " ".join(f"{status}={counts[status]}" for status in ("done", "failed", "skipped", "quota"))
+    print(f"SWARM-MASTER total={len(entries)} {outcomes} stopped={stopped}")
+    return 29 if stopped == "quota" else int(stopped != "done" or bool(counts["failed"] or counts["skipped"]))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("run", "status", "stop"):
+        command = commands.add_parser(name)
+        command.add_argument("--manifest", required=True)
+        command.add_argument("--audit", required=True)
+        if name == "run":
+            command.add_argument("--window", type=int, choices=range(1, 11), default=5)
+            command.add_argument("--timeout", type=float, default=1800)
+            command.add_argument("--interval", type=float, default=10)
+    args = parser.parse_args(argv)
+    if args.command == "run" and not (1 <= args.timeout < float("inf") and 0 <= args.interval < float("inf")):
+        commands.choices["run"].error("--timeout must be finite and >= 1, and --interval must be finite and >= 0")
+    manifest = load_manifest(args.manifest)
+    if args.command == "status":
+        return cmd_status(args.audit, args.manifest, manifest["items"])
+    if args.command == "stop":
+        return cmd_stop(args.audit)
+    return cmd_run(args, manifest)
+
+if __name__ == "__main__":
+    sys.exit(main())
