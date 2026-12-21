@@ -1,0 +1,753 @@
+--- a/src/SyncEngine.php
++++ b/src/SyncEngine.php
+@@ -33,7 +33,7 @@
+     private LazyGate $lazy;
+     private array $bookingStatusCache = [];
+     private bool $bookingStatusProjectionFailed = false;
+-    private ?string $invoicePrintFormReference = null;
++    private PaymentSync $paymentSync;
+     private CrmLookup $crmLookup;
+     private const array DEAL_GUEST_FIELDS = [
+         'CONTACT_ID' => true,
+@@ -95,6 +95,31 @@
+     ) {
+         $this->lazy = new LazyGate($this->store);
+         $this->crmLookup = new CrmLookup($this->b24);
++        $this->paymentSync = new PaymentSync(
++            $this->kint,
++            $this->b24,
++            $this->store,
++            $this->crmLookup,
++            $this->lazy,
++            $this->pendingBatchStates,
++            $this->pendingBillingMappings,
++            $this->pendingCommentEvents,
++            $this->pendingInvoiceAttempts,
++            $this->pendingPdfState,
++            $this->pendingWrites,
++            $this->assertWritable(...),
++            $this->bookingRefQuarantined(...),
++            $this->createdB24Id(...),
++            $this->dealReconcileBlocked(...),
++            $this->mappedDealId(...),
++            $this->readWithTelemetry(...),
++            $this->recordDataChange(...),
++            $this->rememberBillingSignature(...),
++            $this->syncDealProductRows(...),
++            $this->unchangedBilling(...),
++            $this->unresolvedDealCreate(...),
++            $this->withInvoiceStage(...),
++        );
+         $registryClient = new class(
+             $this->b24,
+             $this->recordDataChange(...),
+@@ -5058,8 +5083,6 @@
+         )));
+     }
+ 
+-    // ── Invoice processing ────────────────────────────────────────────────────
+-
+     protected function processInvoicesForBooking(
+         string $kintBookingId,
+         int $dealId,
+@@ -5067,170 +5090,7 @@
+         ?int &$pdfCount = null
+     ): int
+     {
+-        $this->assertWritable();
+-        if ($this->bookingRefQuarantined($kintBookingId) || $this->dealReconcileBlocked($kintBookingId)
+-            || $this->unresolvedDealCreate($kintBookingId)) {
+-            return 1;
+-        }
+-        if ($dealId <= 0) {
+-            throw new \RuntimeException("invoice[booking=$kintBookingId] invalid deal ID");
+-        }
+-        $failures = 0;
+-        if ($invoiceCount !== null) {
+-            $invoiceCount = 0;
+-        }
+-        if ($pdfCount !== null) {
+-            $pdfCount = 0;
+-        }
+-        $detail = $this->readWithTelemetry(
+-            'deal_state', 'GetData', 'deal', (string)$dealId,
+-            fn () => $this->kint->get('GetData', ['Method' => 'PaymentStatusByDocument', 'Document' => ['ID' => $kintBookingId], 'Детализация' => true]),
+-        );
+-        if (is_string($detail)) {
+-            $detail = json_decode($detail, true);
+-        }
+-        $key = 'invoices-cheap:' . $kintBookingId;
+-        $sig = is_array($detail) ? hash('sha256', serialize(['invoice-rows', $dealId, $detail])) : null;
+-        $pendingBefore = $this->pendingWrites;
+-        $invoices = FieldMapper::invoicesFromDetail(is_array($detail) ? $detail : []);
+-        $fromDetail = $invoices !== [];
+-        if (!$fromDetail) {
+-            $invoices = $this->readWithTelemetry(
+-                'deal_state', 'GetInvoices', 'deal', (string)$dealId,
+-                fn () => $this->kint->getPaged('GetInvoices', ['Основание' => ['ID' => $kintBookingId], 'Fields' => 'СуммаДокумента'], ''),
+-            );
+-        }
+-
+-        // One order = one deal: every invoice of the booking is aggregated into
+-        // the single deal, so any invoice count is accepted.
+-        $valid = [];
+-        foreach ($invoices as $invoice) {
+-            $invoiceId = (string)($invoice['Идентификатор'] ?? '');
+-            if ($invoiceId === '') {
+-                $failures++;
+-                $this->store->error('invoice BLOCKED_INVOICE_ID');
+-                continue;
+-            }
+-
+-            if (!$fromDetail && FieldMapper::invoiceAmount($invoice) === null) {
+-                $failures++;
+-                $this->store->error("invoice[$invoiceId] BLOCKED_INVOICE_PAYLOAD");
+-                continue;
+-            }
+-            $valid[] = $invoice;
+-        }
+-
+-        // The invoice fields and product rows share the same invoice order.
+-        usort($valid, static fn(array $a, array $b): int => strcmp(
+-            FieldMapper::isoDate($a['Дата'] ?? null) ?? '',
+-            FieldMapper::isoDate($b['Дата'] ?? null) ?? '',
+-        ) ?: strcmp((string)$a['Идентификатор'], (string)$b['Идентификатор']));
+-
+-        $unchanged = $this->unchangedBilling($key, $sig, "invoice[booking=$kintBookingId] unchanged (cheap), skip");
+-        if ($unchanged || $valid === []) {
+-            if ($failures === 0) {
+-                $this->syncDealProductRows($dealId, FieldMapper::invoiceProductRows($valid), $kintBookingId);
+-            }
+-            if (!$unchanged) {
+-                $this->commentPaymentsForBooking($dealId, $kintBookingId);
+-            }
+-            return $failures;
+-        }
+-
+-        $invoicedTotal = FieldMapper::invoicedTotalFromRows($valid);
+-        $total = $invoicedTotal ?? 0.0;
+-
+-        // UF_CRM_KINT_INVOICE_AMOUNT keeps its single-invoice meaning: the amount
+-        // of the primary (earliest) invoice. The multi-invoice sum is written to
+-        // UF_CRM_KINT_INVOICED_TOTAL.
+-        $fields = FieldMapper::invoiceFields($valid[0], $total);
+-        $paid = $this->paidTotalForBooking($kintBookingId, $fields);
+-        if ($paid !== null) {
+-            $fields = FieldMapper::invoiceFields($valid[0], $total, $paid);
+-        }
+-
+-        $fields = $this->withInvoiceStage($kintBookingId, $fields, $total, $paid);
+-        if ($this->bookingRefQuarantined($kintBookingId)) {
+-            return $failures + 1;
+-        }
+-        if ($failures === 0) {
+-            $this->syncDealProductRows($dealId, FieldMapper::invoiceProductRows($valid), $kintBookingId);
+-        }
+-
+-        $stateKey = "invoices:$kintBookingId";
+-        $hash     = hash('sha256', json_encode($fields, JSON_THROW_ON_ERROR));
+-        $changed = !$this->lazy->unchangedSince($stateKey, $hash, '');
+-        if ($changed) {
+-            $alias = "invoices-{$dealId}";
+-            $this->pendingWrites[$alias] = ['method' => 'crm.deal.update', 'params' => ['id' => $dealId, 'fields' => $fields]];
+-
+-            unset($this->pendingInvoiceAttempts[$alias]);
+-            $productRows = FieldMapper::invoiceProductRows($valid);
+-            $rows = [];
+-            $seenInvoiceIds = [];
+-            foreach ($valid as $i => $invoice) {
+-                $invoiceId = (string)$invoice['Идентификатор'];
+-                $amount = FieldMapper::invoiceAmount($invoice);
+-                if ($amount === null || !is_finite((float)$amount)
+-                    || isset($seenInvoiceIds[$invoiceId]) || !isset($productRows[$i])) {
+-                    break;
+-                }
+-                $seenInvoiceIds[$invoiceId] = true;
+-                $rows[] = [
+-                    'invoiceId' => $invoiceId,
+-                    'productName' => (string)($productRows[$i]['PRODUCT_NAME'] ?? ''),
+-                    'amount' => (float)$amount,
+-                    'quantity' => (int)($productRows[$i]['QUANTITY'] ?? 1),
+-                ];
+-            }
+-            if ($failures === 0 && $rows !== [] && count($rows) === count($valid) && $invoicedTotal !== null) {
+-                $this->pendingInvoiceAttempts[$alias] = [
+-                    'ref' => $kintBookingId,
+-                    'dealId' => $dealId,
+-                    'alias' => $alias,
+-                    'command' => $this->pendingWrites[$alias],
+-                    'rows' => $rows,
+-                    'primaryAmount' => $rows[0]['amount'],
+-                    'invoicedTotal' => (float)$invoicedTotal,
+-                    'rowsHash' => hash('sha256', serialize($rows)),
+-                ];
+-            }
+-
+-            $this->pendingBatchStates[$alias][$stateKey] = $hash;
+-            if (isset($fields['STAGE_ID'])) {
+-                $this->pendingBatchStates[$alias]["deal-stage:$kintBookingId"] = (string)$fields['STAGE_ID'];
+-            }
+-            foreach ($valid as $invoice) {
+-                $invoiceId = (string)$invoice['Идентификатор'];
+-                $this->pendingBillingMappings[$alias][$invoiceId] = 'invoice';
+-                $this->pendingBatchStates[$alias]["invoice:$invoiceId"] = hash(
+-                    'sha256', json_encode(FieldMapper::invoiceFields($invoice), JSON_THROW_ON_ERROR)
+-                );
+-            }
+-        }
+-        if ($invoiceCount !== null) {
+-            $invoiceCount = count($valid);
+-        }
+-        if ($changed) {
+-            $this->store->info("invoices[booking=$kintBookingId] queued for deal[$dealId] count=" . count($valid) . " total=$total");
+-        }
+-        foreach ($valid as $invoice) {
+-            if ($this->attachInvoicePdf($invoice, $dealId, $total, (float)($paid ?? 0.0)) && $pdfCount !== null) {
+-                $pdfCount++;
+-            }
+-        }
+-        $commentsComplete = $this->commentPaymentsForBooking($dealId, $kintBookingId);
+-        // GetInvoices can change independently when GetData contains no invoice rows.
+-        if ($sig !== null && $this->invoiceSignatureReady(
+-            $failures,
+-            $fromDetail,
+-            $commentsComplete,
+-            $valid,
+-            $dealId
+-        )) {
+-            $this->rememberBillingSignature($key, $sig, $pendingBefore);
+-        }
+-        return $failures;
++        return $this->paymentSync->processInvoicesForBooking($kintBookingId, $dealId, $invoiceCount, $pdfCount);
+     }
+ 
+     private function syncBookingProductRows(string $kintBookingId, ?int $dealId, ?array $document): void
+@@ -5289,125 +5149,19 @@
+         return $fields;
+     }
+ 
+-    private function invoiceSignatureReady(
+-        int $failures,
+-        bool $fromDetail,
+-        bool $commentsComplete,
+-        array $invoices,
+-        int $dealId
+-    ): bool {
+-        if ($failures !== 0 || !$fromDetail || !$commentsComplete) {
+-            return false;
+-        }
+-        foreach ($invoices as $invoice) {
+-            $invoiceId = (string)$invoice['Идентификатор'];
+-            if (!isset($this->pendingWrites["pdf-$invoiceId"])
+-                && $this->store->getState("comment-event:invoice:$invoiceId:$dealId") === 'pending') {
+-                return false;
+-            }
+-        }
+-        return true;
+-    }
+-
+-    private function commentPaymentsForBooking(int $dealId, string $kintBookingId): bool
+-    {
+-        $complete = true;
+-        try {
+-            $payload = $this->readWithTelemetry(
+-                'deal_state', 'GetData', 'deal', (string)$dealId,
+-                fn () => $this->kint->get('GetData', [
+-                    'Method' => 'PaymentStatusByDocument',
+-                    'Document' => ['ID' => $kintBookingId],
+-                    'Детализация' => true,
+-                ]),
+-            );
+-            if (is_string($payload)) {
+-                $payload = json_decode($payload, true);
+-            }
+-            if (!is_array($payload)) {
+-                return false;
+-            }
+-
+-            foreach (FieldMapper::paymentsFromDetail($payload) as $payment) {
+-                if (!is_array($payment)) {
+-                    continue;
+-                }
+-                $paymentId = FieldMapper::scalar($payment['Идентификатор'] ?? '');
+-                $eventKey = 'billing-event:' . $paymentId;
+-                $commentKey = 'comment-event:payment:' . $paymentId;
+-                $eventFrom = getenv('BILLING_EVENTS_FROM');
+-                $eventFrom = is_string($eventFrom) && trim($eventFrom) !== '' ? trim($eventFrom) : '2026-12-03';
+-                $paymentDate = FieldMapper::scalar($payment['ДатаПлатежа'] ?? $payment['Дата'] ?? '');
+-                if ($paymentId === '' || $this->store->getState($commentKey) === 'sent'
+-                    || $this->store->getState($eventKey) !== null
+-                    || $paymentDate === '' || substr($paymentDate, 0, 10) < $eventFrom) {
+-                    continue;
+-                }
+-                try {
+-                    $number = FieldMapper::normalizeDocNumber(FieldMapper::scalar($payment['НомерПлатежа'] ?? $payment['Номер'] ?? ''));
+-                    $amount = (float)($payment['СуммаПлатежа'] ?? $payment['СуммаДокумента'] ?? $payment['Сумма'] ?? 0);
+-                    $comment = FieldMapper::paymentEventText([
+-                        'Номер' => $number,
+-                        'Дата' => $paymentDate,
+-                        'Сумма' => $amount,
+-                        'Выставлено' => (float)($payload['Выставлено'] ?? 0),
+-                        'Оплачено' => (float)($payload['Оплачено'] ?? 0),
+-                    ]);
+-                    if ($this->timelineCommentExists($dealId, $comment)) {
+-                        $this->store->saveState($commentKey, 'sent');
+-                        $this->logCommentEvent('payment', $paymentId, $dealId, 'skip_duplicate', 'matching_comment_exists');
+-                        continue;
+-                    }
+-                    $this->store->saveState($commentKey, 'pending');
+-                    $this->logCommentEvent('payment', $paymentId, $dealId, 'retry', 'sending');
+-                    $result = $this->b24->call('crm.timeline.comment.add', ['fields' => [
+-                        'ENTITY_ID' => $dealId,
+-                        'ENTITY_TYPE' => 'deal',
+-                        'COMMENT' => $comment,
+-                    ]]);
+-                    $addedId = is_array($result) ? ($result['ID'] ?? null) : null;
+-                    if (!(is_int($addedId) || (is_string($addedId) && trim($addedId) !== '')) || (int)$addedId <= 0) {
+-                        $complete = false;
+-                        $this->store->saveState($commentKey, 'pending');
+-                        $this->logCommentEvent('payment', $paymentId, $dealId, 'retry', 'add_without_id');
+-                        $this->store->warn("payment[$paymentId] timeline comment add returned no ID");
+-                        continue;
+-                    }
+-                    $this->recordDataChange('deal', $dealId);
+-                    $this->store->saveState($commentKey, 'sent');
+-                    $this->logCommentEvent('payment', $paymentId, $dealId, 'sent', 'comment_added');
+-                } catch (\Throwable $e) {
+-                    $complete = false;
+-                    $this->store->saveState($commentKey, 'pending');
+-                    $this->logCommentEvent('payment', $paymentId, $dealId, 'retry', 'exception=' . get_class($e));
+-                    $this->store->warn("payment[$paymentId] timeline comment failed: " . $e->getMessage());
+-                }
+-            }
+-        } catch (\Throwable $e) {
+-            $this->store->warn("payments[booking=$kintBookingId] detail failed: " . $e->getMessage());
+-            return false;
+-        }
+-        return $complete;
+-    }
+-
+     private function timelineCommentExists(int $dealId, string $comment): bool
+     {
+-        return (new TimelineComments($this->crmLookup))->exists($dealId, $comment);
++        return $this->paymentSync->timelineCommentExists($dealId, $comment);
+     }
+ 
+     private function logCommentEvent(string $kind, string $kintId, int $dealId, string $action, string $reason): void
+     {
+-        $message = "comment[$kind:$kintId] kind=$kind kintId=$kintId dealId=$dealId action=$action reason=$reason";
+-        if ($action === 'retry') {
+-            $this->store->warn($message);
+-            return;
+-        }
+-        $this->store->info($message);
++        $this->paymentSync->logCommentEvent($kind, $kintId, $dealId, $action, $reason);
+     }
+ 
+     private function timelineCommentId(mixed $result): ?int
+     {
+-        return $this->createdB24Id($result);
++        return $this->paymentSync->timelineCommentId($result);
+     }
+ 
+     private function createdB24Id(mixed $result): ?int
+@@ -5452,285 +5206,17 @@
+ 
+     private function attachInvoicePdf(array $invoice, int $dealId, float $invoicedTotal, float $paidTotal): bool
+     {
+-        $invoiceId = (string)($invoice['Идентификатор'] ?? '');
+-        $commentKey = "comment-event:invoice:$invoiceId:$dealId";
+-        $invoiceDate = FieldMapper::scalar($invoice['Дата'] ?? '');
+-        if ($invoiceId === '' || $invoiceDate === '') {
+-            return false;
+-        }
+-        $stateKey = "invoice-pdf:$invoiceId:$dealId";
+-        if ($this->store->getState($stateKey) === 'attached') {
+-            return false;
+-        }
+-
+-        $number = FieldMapper::scalar($invoice['НомерСчёта'] ?? $invoice['Номер'] ?? '');
+-        $comment = FieldMapper::invoiceEventText([
+-            'Номер' => FieldMapper::normalizeDocNumber($number !== '' ? $number : $invoiceId),
+-            'Дата' => $invoiceDate,
+-            'Сумма' => FieldMapper::invoiceAmount($invoice) ?? 0.0,
+-            'Выставлено' => $invoicedTotal,
+-            'Оплачено' => $paidTotal,
+-        ]);
+-        try {
+-            if ($this->timelineCommentExists($dealId, $comment)) {
+-                $this->store->saveState($commentKey, 'sent');
+-                $this->logCommentEvent('invoice', $invoiceId, $dealId, 'skip_duplicate', 'matching_comment_exists');
+-                return false;
+-            }
+-            $eventFrom = getenv('BILLING_EVENTS_FROM');
+-            $eventFrom = is_string($eventFrom) && trim($eventFrom) !== '' ? trim($eventFrom) : '2026-12-03';
+-            if (substr($invoiceDate, 0, 10) < $eventFrom) {
+-                $deal = $this->readWithTelemetry(
+-                    'deal_state', 'crm.deal.get', 'deal', (string)$dealId,
+-                    fn () => $this->crmLookup->deal(['id' => $dealId]),
+-                );
+-                $created = is_array($deal) ? FieldMapper::scalar($deal['DATE_CREATE'] ?? '') : '';
+-                if ($created === '' || substr($created, 0, 10) < $eventFrom) {
+-                    return false;
+-                }
+-            }
+-        } catch (\Throwable $e) {
+-            $this->store->saveState($commentKey, 'pending');
+-            $this->logCommentEvent('invoice', $invoiceId, $dealId, 'retry', 'lookup_failed');
+-            $this->store->warn("invoice[$invoiceId] timeline comment lookup failed: " . $e->getMessage());
+-            return false;
+-        }
+-
+-        try {
+-            $formReference = $this->invoicePrintFormReference();
+-            $pdf = $this->readWithTelemetry(
+-                'unknown_intent', 'GetPrintForm', 'unknown', null,
+-                fn () => $this->kint->get('GetPrintForm', [
+-                    'Объект' => ['ID' => $invoiceId],
+-                    'ПечатнаяФорма' => ['ID' => $formReference],
+-                    'Формат' => 'PDF',
+-                    'стрТипВыходныхДанных' => 'Base64',
+-                ]),
+-            );
+-            if (!is_string($pdf)) {
+-                throw new \RuntimeException('KINT returned no PDF data');
+-            }
+-
+-            $pdfBytes = base64_decode($pdf, true);
+-            if (!is_string($pdfBytes) || !str_starts_with($pdfBytes, '%PDF-')) {
+-                throw new \RuntimeException('KINT returned invalid PDF data');
+-            }
+-
+-            $safeNumber = preg_replace('/[^\pL\pN._-]+/u', '_', $number);
+-            $filename = (is_string($safeNumber) && trim($safeNumber, '._-') !== '' ? $safeNumber : substr(sha1($invoiceId), 0, 12)) . '.pdf';
+-
+-            $this->pendingWrites["pdf-$invoiceId"] = ['method' => 'crm.timeline.comment.add', 'params' => ['fields' => [
+-                'ENTITY_ID' => $dealId,
+-                'ENTITY_TYPE' => 'deal',
+-                'COMMENT' => $comment,
+-                'FILES' => [[$filename, $pdf]],
+-            ]]];
+-            $this->pendingPdfState["pdf-$invoiceId"] = $stateKey;
+-            $this->store->saveState($commentKey, 'pending');
+-            $this->pendingCommentEvents["pdf-$invoiceId"] = [
+-                'kind' => 'invoice', 'kintId' => $invoiceId, 'dealId' => $dealId,
+-                'stateKey' => $commentKey,
+-            ];
+-            $this->logCommentEvent('invoice', $invoiceId, $dealId, 'retry', 'queued');
+-            return true;
+-        } catch (\Throwable $e) {
+-            $this->store->warn(sprintf(
+-                '[push] step=pdf number=%s failed: %s code=%d',
+-                $invoiceId,
+-                get_class($e),
+-                (int)$e->getCode()
+-            ));
+-            error_log(sprintf('[sync] invoice[%s] PDF attachment failed: %s', $invoiceId, get_class($e)));
+-            $number = FieldMapper::scalar($invoice['НомерСчёта'] ?? $invoice['Номер'] ?? '');
+-            $this->pendingWrites["pdf-$invoiceId"] = ['method' => 'crm.timeline.comment.add', 'params' => ['fields' => [
+-                'ENTITY_ID' => $dealId,
+-                'ENTITY_TYPE' => 'deal',
+-                'COMMENT' => $comment,
+-            ]]];
+-            unset($this->pendingPdfState["pdf-$invoiceId"]);
+-            $this->store->saveState($commentKey, 'pending');
+-            $this->pendingCommentEvents["pdf-$invoiceId"] = [
+-                'kind' => 'invoice', 'kintId' => $invoiceId, 'dealId' => $dealId,
+-                'stateKey' => $commentKey,
+-            ];
+-            $this->logCommentEvent('invoice', $invoiceId, $dealId, 'retry', 'queued_without_pdf');
+-            return false;
+-        }
+-    }
+-
+-    private function invoicePrintFormReference(): string
+-    {
+-        if ($this->invoicePrintFormReference !== null) {
+-            return $this->invoicePrintFormReference;
+-        }
+-
+-        $matches = [];
+-        $forms = $this->readWithTelemetry(
+-            'unknown_intent', 'GetCatalog', 'unknown', null,
+-            fn () => $this->kint->getPaged('GetCatalog', [
+-                'CatalogName' => 'яъПечатныеФормы',
+-                'Fields' => 'Ссылка,Наименование',
+-            ]),
+-        );
+-        foreach ($forms as $form) {
+-            if (!is_array($form)) {
+-                continue;
+-            }
+-            $name = FieldMapper::scalar($form['Ссылка']['Наименование'] ?? $form['Наименование'] ?? $form['Name'] ?? '');
+-            $reference = FieldMapper::scalar($form['Ссылка']['Идентификатор'] ?? '');
+-            if ($name === 'Счет на оплату Автомобилист для физ. лиц' && $reference !== '') {
+-                $matches[$reference] = true;
+-            }
+-        }
+-        if (count($matches) !== 1) {
+-            throw new \RuntimeException('Invoice print form is missing or ambiguous');
+-        }
+-
+-        return $this->invoicePrintFormReference = (string)array_key_first($matches);
+-    }
+-
+-    /** Paid total of the booking document; null when КИНТ gives no numeric total. */
++        return $this->paymentSync->attachInvoicePdf($invoice, $dealId, $invoicedTotal, $paidTotal);
++    }
++
+     private function paidTotalForBooking(string $kintBookingId, array $invoiceFields = []): ?float
+     {
+-        foreach (['Оплачено', 'ИтогоОплачено'] as $key) {
+-            if (array_key_exists($key, $invoiceFields)) {
+-                return (float)$invoiceFields[$key];
+-            }
+-        }
+-
+-        try {
+-            $status = $this->readWithTelemetry(
+-                'deal_state', 'GetData', 'booking', $kintBookingId,
+-                fn () => $this->kint->get('GetData', [
+-                    'Method'   => 'PaymentStatusByDocument',
+-                    'Document' => ['ID' => $kintBookingId],
+-                ]),
+-            );
+-        } catch (\Throwable $e) {
+-            $this->store->warn("invoice[booking=$kintBookingId] payment totals unavailable: " . $e->getMessage());
+-            return null;
+-        }
+-        if (!is_array($status)) {
+-            return null;
+-        }
+-        foreach (['Оплачено', 'ИтогоОплачено'] as $key) {
+-            if (array_key_exists($key, $status) && is_numeric($status[$key]) && is_finite((float)$status[$key])) {
+-                return (float)$status[$key];
+-            }
+-        }
+-        return null;
+-    }
+-
+-    // ── Payment processing ────────────────────────────────────────────────────
++        return $this->paymentSync->paidTotalForBooking($kintBookingId, $invoiceFields);
++    }
+ 
+     protected function processPaymentsForBooking(string $kintBookingId, int $dealId, bool $force = false): int
+     {
+-        $this->assertWritable();
+-        if ($this->bookingRefQuarantined($kintBookingId) || $this->dealReconcileBlocked($kintBookingId)
+-            || $this->unresolvedDealCreate($kintBookingId)) {
+-            return 1;
+-        }
+-        if ($dealId <= 0) {
+-            throw new \RuntimeException("payment[booking=$kintBookingId] invalid deal ID");
+-        }
+-
+-        $status = $this->readWithTelemetry(
+-            'deal_state', 'GetData', 'deal', (string)$dealId,
+-            fn () => $this->kint->get('GetData', [
+-                'Method'   => 'PaymentStatusByDocument',
+-                'Document' => ['ID' => $kintBookingId],
+-            ]),
+-        );
+-
+-        if (!is_array($status) || $status === []) {
+-            throw new \RuntimeException('BLOCKED_PAYMENT_PAYLOAD');
+-        }
+-
+-        $snapshotRaw = (string)($this->store->getState('billing:invoice-rows:v1:' . $dealId . ':' . rawurlencode($kintBookingId)) ?? '');
+-        $sig = hash('sha256', serialize([$status, $snapshotRaw]));
+-        $key = 'payments-cheap:' . $kintBookingId;
+-        if ($force) {
+-            $this->store->saveState($key, '');
+-        }
+-        if ($this->unchangedBilling($key, $sig, "payment[booking=$kintBookingId] unchanged (cheap), skip")) {
+-            return 0;
+-        }
+-        foreach (['Оплачено', 'ИтогоОплачено'] as $paidKey) {
+-            if (!is_numeric($status[$paidKey] ?? null) || !is_finite((float)$status[$paidKey])) {
+-                unset($status[$paidKey]);
+-            }
+-        }
+-        $this->validatePaymentStatus($status);
+-
+-        $pendingBefore = $this->pendingWrites;
+-        $acceptancesComplete = $this->applyAcceptances($kintBookingId, $dealId, $force);
+-
+-        $fields = $this->queuePaymentProjection($kintBookingId, $dealId, $status, $snapshotRaw, $force);
+-        if ($acceptancesComplete) {
+-            $this->rememberBillingSignature($key, $sig, $pendingBefore);
+-        }
+-        return $fields === [] ? 0 : 1;
+-    }
+-
+-    /**
+-     * Queue changed deal payment fields using confirmed invoice totals and current paid totals.
+-     *
+-     * @return array The mapped deal fields, including when the projection is unchanged.
+-     */
+-    private function queuePaymentProjection(
+-        string $kintBookingId,
+-        int $dealId,
+-        array $status,
+-        string $snapshotRaw,
+-        bool $force = false
+-    ): array {
+-        $snapshot = json_decode($snapshotRaw, true);
+-        $source = $status;
+-        $snapshotRowsHash = '';
+-        $invoiceAlias = 'invoices-' . $dealId;
+-        if (isset($this->pendingWrites[$invoiceAlias]) || isset($this->pendingInvoiceAttempts[$invoiceAlias])) {
+-            unset($source['Выставлено'], $source['ИтогоНачислено']);
+-        } elseif (is_array($snapshot)
+-            && (int)($snapshot['dealId'] ?? 0) === $dealId
+-            && (string)($snapshot['ref'] ?? '') === $kintBookingId
+-            && array_key_exists('invoicedTotal', $snapshot)
+-            && (string)($snapshot['rowsHash'] ?? '') !== ''
+-            && is_numeric($snapshot['invoicedTotal']) && is_finite((float)$snapshot['invoicedTotal'])
+-        ) {
+-            unset($source['ИтогоНачислено']);
+-            $source['Выставлено'] = (float)$snapshot['invoicedTotal'];
+-            $snapshotRowsHash = (string)($snapshot['rowsHash'] ?? '');
+-        } elseif ($snapshotRaw !== '') {
+-            unset($source['Выставлено'], $source['ИтогоНачислено']);
+-        }
+-
+-        $fields = FieldMapper::paymentFields($source);
+-        $paymentId = (string)($status['Идентификатор'] ?? $kintBookingId . '_pay');
+-        $stateKey = 'payment-projection:' . $dealId;
+-        $marker = hash('sha256', json_encode([$fields, $snapshotRowsHash], JSON_THROW_ON_ERROR));
+-        if ($force) {
+-            $this->store->saveState($stateKey, '');
+-        }
+-        if ($fields !== [] && !$this->lazy->unchangedSince($stateKey, $marker, '')) {
+-            $alias = "payment-$paymentId";
+-            $command = ['method' => 'crm.deal.update', 'params' => ['id' => $dealId, 'fields' => $fields]];
+-            if ($this->mappedDealId($kintBookingId) !== $dealId || isset($this->pendingWrites[$alias])) {
+-                throw new \RuntimeException('BLOCKED_PAYMENT_MAPPING_OR_ALIAS');
+-            }
+-            $attempt = [
+-                'id' => bin2hex(random_bytes(16)), 'ref' => $kintBookingId, 'dealId' => $dealId,
+-                'invoiceVersion' => hash('sha256', $snapshotRaw), 'alias' => $alias,
+-                'command' => $command, 'paymentId' => $paymentId, 'states' => [$stateKey => $marker],
+-            ];
+-            $attemptKey = 'payment-attempt:v1:' . $dealId . ':' . rawurlencode($kintBookingId);
+-            $wire = json_encode($attempt, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+-            $this->store->saveState($attemptKey, $wire);
+-            $this->pendingWrites[$alias] = $command;
+-            $this->pendingBillingMappings[$alias][$paymentId] = 'payment';
+-            $this->pendingBatchStates[$alias] = $attempt['states'];
+-            $this->store->info("payment[$paymentId] queued for deal[$dealId]");
+-        }
+-        return $fields;
++        return $this->paymentSync->processPaymentsForBooking($kintBookingId, $dealId, $force);
+     }
+ 
+     private function unchangedBilling(string $key, ?string $signature, string $skipMessage): bool
+@@ -5748,28 +5234,6 @@
+     {
+         if ($savedSignature !== null && $savedSignature !== '') {
+             $this->store->saveState($key, '');
+-        }
+-    }
+-
+-    private function validatePaymentStatus(array $status): void
+-    {
+-        $recognized = false;
+-        foreach (['СуммаПлатежа', 'Выставлено', 'ИтогоНачислено', 'Оплачено', 'ИтогоОплачено'] as $field) {
+-            if (array_key_exists($field, $status)) {
+-                if (!is_numeric($status[$field])) {
+-                    throw new \RuntimeException('BLOCKED_PAYMENT_PAYLOAD');
+-                }
+-                $recognized = true;
+-            }
+-        }
+-        if (array_key_exists('СтатусОплаты', $status)) {
+-            if (!is_string($status['СтатусОплаты']) || trim($status['СтатусОплаты']) === '') {
+-                throw new \RuntimeException('BLOCKED_PAYMENT_PAYLOAD');
+-            }
+-            $recognized = true;
+-        }
+-        if (!$recognized) {
+-            throw new \RuntimeException('BLOCKED_PAYMENT_PAYLOAD');
+         }
+     }
+ 
+@@ -5790,78 +5254,6 @@
+         if ($this->config->b24Profile() === 'prod' && !$this->config->prodWritesAllowed()) {
+             throw new \RuntimeException('sync: prod writes are locked (set PROD_WRITE_ALLOWED=1 to enable)');
+         }
+-    }
+-
+-    /**
+-     * Payment acceptances of the booking invoices → deal fields.
+-     *
+-     * GetAcceptances is a business list: "no acceptances" is an empty list, not a
+-     * failure, so neither an unreadable invoice nor an empty answer aborts the tick.
+-     */
+-    private function applyAcceptances(string $kintBookingId, int $dealId, bool $force = false): bool
+-    {
+-        $complete = true;
+-        try {
+-            $invoices = $this->readWithTelemetry(
+-                'deal_state', 'GetInvoices', 'deal', (string)$dealId,
+-                fn () => $this->kint->getPaged('GetInvoices', ['Основание' => ['ID' => $kintBookingId], 'Fields' => ''], ''),
+-            );
+-        } catch (\Throwable $e) {
+-            $this->store->warn("acceptances[booking=$kintBookingId] invoices unavailable: " . $e->getMessage());
+-            return false;
+-        }
+-
+-        foreach ($invoices as $invoice) {
+-            $invoiceId = (string)($invoice['Идентификатор'] ?? '');
+-            if ($invoiceId === '') {
+-                continue;
+-            }
+-            try {
+-                $acceptances = $this->readWithTelemetry(
+-                    'deal_state', 'GetAcceptances', 'deal', (string)$dealId,
+-                    fn () => $this->kint->getPaged('GetAcceptances', [
+-                        'Счет'   => ['Идентификатор' => $invoiceId],
+-                        'Fields' => '',
+-                    ], ''),
+-                );
+-            } catch (\Throwable $e) {
+-                $complete = false;
+-                $this->store->warn("acceptances[invoice=$invoiceId] unavailable: " . $e->getMessage());
+-                continue;
+-            }
+-
+-            foreach ($acceptances as $acceptance) {
+-                $paymentId = (string)($acceptance['Идентификатор'] ?? '');
+-                if ($paymentId === '') {
+-                    continue;
+-                }
+-                $fields = FieldMapper::paymentFields($acceptance);
+-                unset(
+-                    $fields['UF_CRM_KINT_INVOICED_TOTAL'],
+-                    $fields['UF_CRM_KINT_PAID_TOTAL'],
+-                    $fields['UF_CRM_KINT_BALANCE'],
+-                );
+-                if ($fields === []) {
+-                    continue;
+-                }
+-
+-                $stateKey = "acceptance:$paymentId";
+-                $hash     = hash('sha256', json_encode($fields, JSON_THROW_ON_ERROR));
+-                if ($force) {
+-                    $this->store->saveState($stateKey, '');
+-                }
+-                if ($this->lazy->unchangedSince($stateKey, $hash, '')) {
+-                    continue;
+-                }
+-
+-                $alias = "acceptance-$paymentId";
+-                $this->pendingWrites[$alias] = ['method' => 'crm.deal.update', 'params' => ['id' => $dealId, 'fields' => $fields]];
+-                $this->pendingBillingMappings[$alias][$paymentId] = 'payment';
+-                $this->pendingBatchStates[$alias][$stateKey] = $hash;
+-                $this->store->info("acceptance[$paymentId] queued for deal[$dealId]");
+-            }
+-        }
+-        return $complete;
+     }
+ 
+     // ── Guest card processing ─────────────────────────────────────────────────
