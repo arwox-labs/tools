@@ -590,6 +590,112 @@ role_tree_fingerprint() {
     } | sha256sum | cut -d' ' -f1
 }
 
+budget_dir=/root/workspaces/tools/state/codex-role-budget
+budget_lock_dir=$budget_dir/locks
+budget_lock_file=
+
+# Tests and sandbox runs execute a fake codex (a stub or a shim earlier in PATH).
+# They must not consume the real daily quota, so the budget applies only when the
+# resolved codex binary lives outside temporary and scratch trees.
+budget_applies=1
+if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then
+    budget_applies=0
+else
+    budget_codex_bin=$(command -v -- "${codex_exec[0]}" 2>/dev/null || true)
+    budget_codex_real=$(realpath -m -- "${budget_codex_bin:-${codex_exec[0]}}" 2>/dev/null || true)
+    case $budget_codex_real in
+        /tmp/*|"${TMPDIR:-/tmp}"/*|*/.agent-work/*) budget_applies=0 ;;
+    esac
+fi
+
+release_codex_role_budget() {
+    [[ -n "$budget_lock_file" ]] || return 0
+    if [[ "$(cat "$budget_lock_file" 2>/dev/null || true)" == "$$" ]]; then
+        rm -f -- "$budget_lock_file"
+    fi
+    budget_lock_file=
+}
+
+acquire_codex_role_budget() {
+    local limit max_parallel count_file count slot slot_file slot_pid active deadline
+    limit=${CODEX_ROLE_DAILY_LIMIT:-80}
+    if [[ ! "$limit" =~ ^[0-9]+$ ]]; then
+        echo 'codex-role: CODEX_ROLE_DAILY_LIMIT must be a non-negative integer' >&2
+        return 2
+    fi
+    max_parallel=${CODEX_ROLE_MAX_PARALLEL:-2}
+    if [[ ! "$max_parallel" =~ ^[1-9][0-9]*$ ]]; then
+        echo 'codex-role: CODEX_ROLE_MAX_PARALLEL must be a positive integer' >&2
+        return 2
+    fi
+    mkdir -p "$budget_lock_dir" || return 2
+
+    exec 7>"$budget_dir/count.lock" || return 2
+    flock -x 7 || { exec 7>&-; return 2; }
+    count_file=$budget_dir/$(date -u +%Y%m%d).count
+    count=$(cat "$count_file" 2>/dev/null || true)
+    [[ "$count" =~ ^[0-9]+$ ]] || count=0
+    if (( count >= limit )); then
+        flock -u 7
+        exec 7>&-
+        printf 'RUNNER role=%s rc=29 reason=daily_budget_exceeded count=%s limit=%s\n' \
+            "$role" "$count" "$limit" >&2
+        printf -v runner_line 'RUNNER role=%s rc=29 reason=daily_budget_exceeded count=%s limit=%s' \
+            "$role" "$count" "$limit"
+        return 29
+    fi
+    flock -u 7
+    exec 7>&-
+
+    deadline=$((SECONDS + 30))
+    while :; do
+        active=0
+        for slot_file in "$budget_lock_dir"/slot-*.lock; do
+            [[ -f "$slot_file" ]] || continue
+            slot_pid=$(cat "$slot_file" 2>/dev/null || true)
+            if [[ "$slot_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$slot_pid" 2>/dev/null; then
+                active=$((active + 1))
+            else
+                rm -f -- "$slot_file" 2>/dev/null || true
+            fi
+        done
+        if (( active < max_parallel )); then
+            for ((slot = 1; slot <= max_parallel; slot++)); do
+                slot_file=$budget_lock_dir/slot-$slot.lock
+                if ( set -o noclobber; printf '%s\n' "$$" >"$slot_file" ) 2>/dev/null; then
+                    budget_lock_file=$slot_file
+                    break 2
+                fi
+            done
+        fi
+        (( SECONDS < deadline )) || break
+        sleep 0.2
+    done
+    if [[ -z "$budget_lock_file" ]]; then
+        printf 'RUNNER role=%s rc=29 reason=parallel_budget_exceeded\n' "$role" >&2
+        printf -v runner_line 'RUNNER role=%s rc=29 reason=parallel_budget_exceeded' "$role"
+        return 29
+    fi
+
+    exec 7>"$budget_dir/count.lock" || { release_codex_role_budget; return 2; }
+    flock -x 7 || { exec 7>&-; release_codex_role_budget; return 2; }
+    count=$(cat "$count_file" 2>/dev/null || true)
+    [[ "$count" =~ ^[0-9]+$ ]] || count=0
+    if (( count >= limit )); then
+        flock -u 7
+        exec 7>&-
+        release_codex_role_budget
+        printf 'RUNNER role=%s rc=29 reason=daily_budget_exceeded count=%s limit=%s\n' \
+            "$role" "$count" "$limit" >&2
+        printf -v runner_line 'RUNNER role=%s rc=29 reason=daily_budget_exceeded count=%s limit=%s' \
+            "$role" "$count" "$limit"
+        return 29
+    fi
+    printf '%s\n' "$((count + 1))" >"$count_file" || { flock -u 7; exec 7>&-; release_codex_role_budget; return 2; }
+    flock -u 7
+    exec 7>&-
+}
+
 run_attempt() {
     before=$(role_tree_fingerprint)
     transcript_path=${artifact%.md}.transcript.jsonl
@@ -603,6 +709,11 @@ run_attempt() {
     session_snapshot_ok=0
     if [[ ! -v CODEX_ROLE_EXEC_STUB ]] && list_codex_sessions >"$session_snapshot"; then
         session_snapshot_ok=1
+    fi
+    budget_rc=0
+    if (( budget_applies == 1 )); then
+        acquire_codex_role_budget || budget_rc=$?
+        (( budget_rc == 0 )) || return "$budget_rc"
     fi
     "${codex_exec[@]}" -m "$model" \
         -c model_reasoning_effort="$effort" \
@@ -644,6 +755,7 @@ PY
             "$role" "$model" "${active_todo:-не определён}" "$((SECONDS - hb_start))" "$artifact" >&2
     done
     wait "$codex_pid"; rc=$?
+    release_codex_role_budget
     transcript=none
     if [[ -v CODEX_ROLE_EXEC_STUB ]]; then
         : # A stub does not own any Codex transcripts.
