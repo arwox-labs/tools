@@ -319,11 +319,11 @@ case "$role" in
         ;;
 esac
 prompt+=$'\n\nКниговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.'
-prompt+=$'\n\nНавыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.'
+prompt+=$'\n\nРаботай в границах атома. Навыки и плагины не подключай. Для структурных вопросов сначала используй разрешённые read-only инструменты уже подключённого codebase-memory-mcp. Выбирай проект по Project root из задания. До использования результатов вызови index_status и сверь проект, ready, indexed_at, целевую ветку и полный SHA по правилам ниже. Доверяй графу только при подтверждённой привязке этой сборки индекса к чистому целевому HEAD. Время само по себе такую привязку не подтверждает. При расхождении, неизвестной версии или недоступном MCP читай целевой SHA через git grep и git show, укажи причину лиду. Перед выводом об отсутствии вызови check_index_coverage и проверь целевую область по исходникам, включая parse_unusable. При смене ветки прекрати операции с рабочим деревом. Индекс не создавай, не обновляй и не удаляй. Если навык или правило ссылается на отсутствующий файл, выполни доступную часть задания и укажи отсутствие 1 строкой в конце.'
 # В read-only контуре внутренний инструмент чтения Codex может быть недоступен —
 # тогда роль обязана читать файлы через shell, иначе артефакт будет пустым отказом.
 if [[ "$sandbox" == "read-only" ]]; then
-    prompt+=$'\n\nФайлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.'
+    prompt+=$'\n\nДля конфигов, тестов, литералов, точной цитаты и пробелов покрытия читай только нужные строки через shell. При нестабильном рабочем дереве читай Git-объекты целевого SHA. Если доступ явно запрещён, сообщи об ограничении.'
 fi
 prompt+=$'\n\nPut PASS on its own line in the final report only if all acceptance checks passed. Report FAIL otherwise.'
 
@@ -555,6 +555,7 @@ run_attempt() {
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \
         -s "$launch_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
+        -c 'mcp_servers.codebase-memory-mcp={command="/root/.local/bin/codebase-memory-mcp",args=[],env_vars=["CBM_CACHE_DIR","CBM_RUNTIME_DIR"],enabled_tools=["index_status","check_index_coverage","search_graph","query_graph","trace_path","get_code_snippet","get_file_outline","get_architecture","search_code","detect_changes","compare_graphs"]}' \
         </dev/null >"$artifact" 2>"$artifact.err" &
     codex_pid=$!
     hb_start=$SECONDS
