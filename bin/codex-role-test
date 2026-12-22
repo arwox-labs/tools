@@ -5,7 +5,7 @@ runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp_root=${TMPDIR:-$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work}
 tmp=$(mktemp -d "$tmp_root/codex-role-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
-unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID
+unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID ROADMAP_CHECK OPENCODE
 export ATOM_ATTEMPTS_DIR="$tmp/attempts"
 export CODEX_LAUNCH_RIGHT_OFF=1
 passed=0
@@ -45,9 +45,13 @@ check "$( [[ "$help_output" == *'--model ID'* && "$help_output" == *'--effort lo
     'help lists both override flags'
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
+ln -s -- "$runner" "$tmp/bin/codex-role" || exit 2
 cat >"$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
+if [[ -n ${CODEX_TEST_IDENTITY_LOG:-} ]]; then
+    printf '%s\n' "${OPENCODE-}" "${OPENCODE_SESSION_ID-}" >"$CODEX_TEST_IDENTITY_LOG"
+fi
 if [[ -n ${CODEX_TEST_MODEL_LOG:-} ]]; then
     [[ $1 == exec && $2 == -m ]] || exit 2
     printf '%s\n' "$3" >>"$CODEX_TEST_MODEL_LOG"
@@ -80,7 +84,11 @@ cat >"$tmp/bin/find" <<'EOF'
 [[ $1 == /root/.codex/sessions ]] && exit 0
 exec /usr/bin/find "$@"
 EOF
-chmod +x "$tmp/bin/codex" "$tmp/bin/git" "$tmp/bin/bd" "$tmp/bin/find"
+cat >"$tmp/bin/outer-roadmap-check" <<'EOF'
+#!/usr/bin/env bash
+[[ ! -v CODEX_ROLE_SNAPSHOT ]] && touch -- "$ROADMAP_OVERRIDE_LOG"
+EOF
+chmod +x "$tmp/bin/codex" "$tmp/bin/git" "$tmp/bin/bd" "$tmp/bin/find" "$tmp/bin/outer-roadmap-check"
 
 cat >"$tmp/no-roadmap.md" <<'EOF'
 # Atom
@@ -91,8 +99,10 @@ Make the change.
 - [ ] Step 2
 EOF
 sed -i '/## Roadmap/,$d' "$tmp/no-roadmap.md"
-output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/no-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 2 && "$output" == *'RUNNER role=plan rc=2 reason=no-roadmap'* && "$output" != *'RUNNER role='*'rc=0'* && "$output" != *'STUB'* ]] && echo 1 || echo 0 )"
+output=$(CODEX_ARGS_LOG="$tmp/no-roadmap.args" PATH="$tmp/bin:$PATH" \
+    codex-role plan "$tmp/no-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 2 && "$output" == 'RUNNER role=plan rc=2 reason=no-roadmap'$'\nADD: '* &&
+    ! -e "$tmp/no-roadmap.args" ]] && echo 1 || echo 0 )" 'the PATH symlink validates the roadmap before launch'
 
 output=$("$runner" plan '' 2>&1); rc=$?
 check "$( [[ $rc -eq 2 ]] && echo 1 || echo 0 )"
@@ -105,6 +115,32 @@ Make the change.
 - [ ] Step 1
 - [x] Step 2
 EOF
+
+explorer_project="$tmp/explorer project"
+mkdir -- "$explorer_project"
+explorer_args="$tmp/explorer.args"
+explorer_identity="$tmp/explorer.identity"
+explorer_session=ses_WorkerContract
+output=$(OPENCODE=1 OPENCODE_SESSION_ID="$explorer_session" CODEX_ROLE_EXEC_STUB="$tmp/bin/codex" \
+    CODEX_ARGS_LOG="$explorer_args" CODEX_TEST_IDENTITY_LOG="$explorer_identity" PATH="$tmp/bin:$PATH" \
+    codex-role explorer "$tmp/with-roadmap.md" --project "$explorer_project/." --out "$tmp/out" \
+    --opencode-session-id "$explorer_session" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=explorer'*'rc=0'* &&
+    $(sed -n '2,3p' "$explorer_args") == "--opencode-session-id"$'\n'"$explorer_session" &&
+    $(<"$explorer_identity") == $'1\n'"$explorer_session" ]] && echo 1 || echo 0 )" \
+    'the bound explorer preserves its session identity in arguments and environment'
+
+contract='Worker contract: Stay within the assigned task and project scope. Apply applicable AGENTS.override.md or AGENTS.md rules for the target paths, including when launched from an artifact directory. Keep session boundaries. Do not delegate or manage Goals. Reuse verified evidence while inputs and scope match. Limit tool output. Return concise evidence, changes and unresolved risks to the caller.'
+printf -v expected_brief 'Project root: %q\n\nTask:\n%s' "$(realpath -e -- "$explorer_project")" "$(<"$tmp/with-roadmap.md")"
+check "$( [[ $(grep -c '^Worker contract:' "$explorer_args") -eq 1 &&
+    $(<"$explorer_args") == *$'\n\n'"$expected_brief"$'\n'* ]] && echo 1 || echo 0 )" \
+    'one shared contract, fixed blocks, quoted canonical root and intact task card'
+check "$( [[ $(sed -n '5p' "$explorer_args") == gpt-6-luna &&
+    $(sed -n '12,17p' "$explorer_args") == $'-s\nread-only\n--ignore-user-config\n--skip-git-repo-check\n-C\n'"$tmp/out" ]] &&
+    grep -Fxq 'model_reasoning_effort=low' "$explorer_args" &&
+    grep -q '^SANDBOX: read-only\.' "$explorer_args" &&
+    grep -Fq 'Границы: Не устанавливай причину за analyst' "$explorer_args" && echo 1 || echo 0 )" \
+    'the explorer keeps its role rules, model, effort, isolated sandbox and artifact workdir'
 
 touch "$tmp/override-release"
 run_override_fixture() (
@@ -147,8 +183,13 @@ output=$(CODEX_ARGS_LOG="$tmp/invalid-effort.args" PATH="$tmp/bin:$PATH" \
 check "$( [[ $rc -eq 2 && "$output" == 'codex-role: --effort requires low, medium, or high' &&
     ! -e "$tmp/invalid-effort.args" ]] && echo 1 || echo 0 )" 'invalid reasoning effort is rejected before launch'
 
-output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 0 && -f "$tmp/out/02-plan-with-roadmap.md" && $(cat "$tmp/out/02-plan-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=plan'*'rc=0'* && "$output" != *'reason=no-roadmap'* ]] && echo 1 || echo 0 )"
+output=$(ROADMAP_CHECK="$tmp/bin/outer-roadmap-check" ROADMAP_OVERRIDE_LOG="$tmp/roadmap-override" \
+    CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" \
+    codex-role plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && -e "$tmp/roadmap-override" && -f "$tmp/out/02-plan-with-roadmap.md" &&
+    $(cat "$tmp/out/02-plan-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=plan'*'rc=0'* &&
+    "$output" != *'reason=no-roadmap'* ]] && echo 1 || echo 0 )" \
+    'the PATH symlink uses the outer override and the snapshot uses the installed validator'
 
 output=$(CODEX_TEST_VERDICT='PASS mentioned in prose' CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" \
     "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
@@ -263,7 +304,7 @@ check "$( [[ $rc -eq 1 && "$output" == *'verdict=fail'* &&
 
 daily_jobs=()
 for card in daily-a daily-b daily-c; do
-    write_card "$card" 'Test concurrent retries.'
+    write_card "$card" "Card ID $card. Test concurrent retries."
     run_failed_launch "$card" >/dev/null 2>&1
     run_failed_launch "$card" >"$tmp/$card.log" 2>&1 &
     daily_jobs+=("$!")
@@ -378,7 +419,8 @@ output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=FA
     CODEX_ARGS_LOG="$tmp/launch-retry.args" PATH="$tmp/bin:$PATH" \
     "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $first_rc -eq 1 && "$first_output" == *'verdict=fail'* && -s "$tmp/launch-first.args" && $rc -eq 3 &&
-    "$output" == *'delegate to the OpenCode worker'* && ! -e "$tmp/launch-retry.args" ]] && echo 1 || echo 0 )" \
+    "$output" == *'record the refusal reason and stop the operation'* &&
+    "$output" != *'delegate to the OpenCode worker'* && ! -e "$tmp/launch-retry.args" ]] && echo 1 || echo 0 )" \
     'launch right refuses the second identical failed fingerprint before invoking Codex'
 
 cp "$tmp/with-roadmap.md" "$tmp/fresh-atom.md"

@@ -66,7 +66,9 @@ read -r model effort sandbox order <<<"$spec"
 [[ $# -ge 1 ]] || { echo "codex-role: нужен atom-file" >&2; exit 2; }
 atom=$1; shift
 [[ -r "$atom" ]] || { echo "codex-role: нет файла '$atom'" >&2; exit 2; }
-roadmap_check=${ROADMAP_CHECK:-$(dirname "$0")/roadmap-check}
+launcher_path=$(realpath -e -- "$0") || exit 2
+installed_roadmap_check=$(dirname -- "$launcher_path")/roadmap-check
+roadmap_check=${ROADMAP_CHECK:-$installed_roadmap_check}
 if ! "$roadmap_check" "$atom" >/dev/null; then
     printf 'RUNNER role=%s rc=2 reason=no-roadmap\n' "$role" >&2
     printf "ADD: раздел '## Roadmap' с 2+ пунктами '- [ ]' в %s\n" "$atom" >&2
@@ -234,7 +236,7 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     done
 
     # Keep the snapshot and all its commands in timeout's process group.
-    ROADMAP_CHECK=$(dirname "$0")/roadmap-check CODEX_ROLE_SNAPSHOT=$runner_sha \
+    ROADMAP_CHECK="$installed_roadmap_check" CODEX_ROLE_SNAPSHOT=$runner_sha \
         timeout --signal=KILL "$timeout_s" bash "$snapshot" "${snapshot_args[@]}"
     rc=$?
     if [[ $rc -eq 137 ]]; then
@@ -244,6 +246,25 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     fi
     rm -f -- "$snapshot" "$snapshot.sessions"
     exit "$rc"
+fi
+project_real=$(realpath -e -- "$project") || exit 2
+active_key=$(printf '%s\0%s\0%s' "$project_real" "$role" "$atom_sha" | sha256sum | cut -d' ' -f1) || exit 2
+active_lock_dir=$project_real/.agent-work/codex-role-active
+refuse_duplicate_lock_path() {
+    echo "codex-role: refusing $1" >&2
+    exit 2
+}
+if [[ -L "$project_real/.agent-work" || -L "$active_lock_dir" ]] || [[ $(realpath -m -- "$active_lock_dir") != "$active_lock_dir" ]]; then refuse_duplicate_lock_path 'symlinked duplicate-lock path'; fi
+mkdir -p -- "$active_lock_dir" || exit 2
+if [[ -L "$project_real/.agent-work" || -L "$active_lock_dir" ]] || [[ $(realpath -e -- "$active_lock_dir") != "$active_lock_dir" ]]; then refuse_duplicate_lock_path 'symlinked duplicate-lock path'; fi
+active_lock=$active_lock_dir/$active_key
+if [[ -L "$active_lock" ]] || [[ $(realpath -m -- "$active_lock") != "$active_lock" ]]; then refuse_duplicate_lock_path 'symlinked duplicate-lock file'; fi
+exec 8>>"$active_lock" || exit 2
+active_fd_path=$(readlink -e -- "/proc/$$/fd/8" 2>/dev/null) || exit 2
+[[ "$active_fd_path" == "$active_lock" ]] || { echo 'codex-role: refusing symlinked duplicate-lock file' >&2; exit 2; }
+if ! flock -n 8; then
+    echo 'codex-role: duplicate launch active' >&2
+    exit 3
 fi
 snapshot=$0
 
@@ -291,18 +312,58 @@ if (( ! live_checks )); then
 fi
 
 card=$(cat "$atom")
-prompt=$card
+if [[ "$role" == verifier ]]; then
+    phpstan_config=$(awk '
+        /^## / { in_checks = $0 ~ /^## (Checks|Проверки)([[:space:]]*\([^)]*\))?[[:space:]]*$/; next }
+        in_checks && /^- \[ \] PHPStan local: [^[:space:]]+[[:space:]]*$/ { sub(/^- \[ \] PHPStan local: /, ""); print }
+    ' <<<"$card") || exit 2
+    if [[ -n "$phpstan_config" ]]; then
+        phpstan_unknown=1
+        config_path=$(realpath -e -- "$project_real/$phpstan_config" 2>/dev/null) || config_path=
+        project_prefix=$project_real/
+        if [[ -n "$config_path" && "$config_path" == "$project_prefix"* && -f "$config_path" && -r "$config_path" ]] &&
+            ! grep -Eq '^[[:space:]]*includes:' "$config_path" && ! grep -q '%' "$config_path"; then
+            tmpdir=$(awk '
+                /^[[:space:]]*tmpDir:[[:space:]]*/ { sub(/^[[:space:]]*tmpDir:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; count++ }
+                END { if (count != 1) exit 1 }
+            ' "$config_path") || tmpdir=
+            if [[ -n "$tmpdir" ]]; then
+                out_real=$(realpath -m -- "$out") || out_real=
+                if [[ "$tmpdir" == /* ]]; then
+                    tmp_path=$(realpath -m -- "$tmpdir") || tmp_path=
+                else
+                    tmp_path=$(realpath -m -- "$project_real/$tmpdir") || tmp_path=
+                fi
+                if [[ -n "$out_real" && -n "$tmp_path" && ( "$tmp_path" == "$out_real" || "$tmp_path" == "$out_real"/* ) ]]; then
+                    phpstan_unknown=0
+                fi
+            fi
+        fi
+        if (( phpstan_unknown )); then
+            printf 'RUNNER role=verifier rc=2 reason=phpstan-environment-unavailable route=tester\n' >&2
+            exit 2
+        fi
+    fi
+    card+=$'\n\nFor the marked PHPStan local check only, inspect and verify the existing tester receipt against exact inputs, config and tool versions, raw command output, and exit code. Reuse an exact valid receipt; if it is missing or the environment prevented analysis, report UNKNOWN and route that PHPStan check to tester. Leave all other checks under their existing acceptance criteria.'
+fi
+printf -v prompt 'Worker contract: Stay within the assigned task and project scope. Apply applicable AGENTS.override.md or AGENTS.md rules for the target paths, including when launched from an artifact directory. Keep session boundaries. Do not delegate or manage Goals. Reuse verified evidence while inputs and scope match. Limit tool output. Return concise evidence, changes and unresolved risks to the caller.'
+prompt+=$'\n\nКниговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.'
+prompt+=$'\n\nРаботай в границах атома. Навыки и плагины не подключай. Для структурных вопросов сначала используй разрешённые read-only инструменты уже подключённого codebase-memory-mcp. Выбирай проект по Project root из задания. До использования результатов вызови index_status и сверь проект, ready, indexed_at, целевую ветку и полный SHA по правилам ниже. Доверяй графу только при подтверждённой привязке этой сборки индекса к чистому целевому HEAD. Время само по себе такую привязку не подтверждает. При расхождении, неизвестной версии или недоступном MCP читай целевой SHA через git grep и git show, укажи причину лиду. Перед выводом об отсутствии вызови check_index_coverage и проверь целевую область по исходникам, включая parse_unusable. При смене ветки прекрати операции с рабочим деревом. Индекс не создавай, не обновляй и не удаляй. Если навык или правило ссылается на отсутствующий файл, выполни доступную часть задания и укажи отсутствие 1 строкой в конце.'
+prompt+=$'\n\nPut PASS on its own line in the final report only if all acceptance checks passed. Report FAIL otherwise.'
+# В read-only контуре внутренний инструмент чтения Codex может быть недоступен —
+# тогда роль обязана читать файлы через shell, иначе артефакт будет пустым отказом.
 if [[ "$sandbox" == "read-only" ]]; then
-    prompt=$'SANDBOX: read-only. You cannot write files. Print the entire report to stdout; it is captured as the artifact. Do not attempt to create files.\n'"$prompt"
+    prompt+=$'\n\nSANDBOX: read-only. You cannot write files. Print the entire report to stdout; it is captured as the artifact. Do not attempt to create files.'
     bd_open_snapshot=$out/bd-open.json
     (cd "$project" && bd list --status=open --json) >"$bd_open_snapshot" 2>/dev/null || :
     prompt+=$'\n\nОткрытые атомы Beads: '"$bd_open_snapshot"$' (снимок, только чтение)'
+    prompt+=$'\n\nДля конфигов, тестов, литералов, точной цитаты и пробелов покрытия читай только нужные строки через shell. При нестабильном рабочем дереве читай Git-объекты целевого SHA. Если доступ явно запрещён, сообщи об ограничении.'
 fi
 if (( live_checks )); then
     prompt+=$'\n\nRead-only live checks permitted: docker ps, pm2 list, pm2 logs, curl -sS -o /dev/null -w \'%{http_code}\'. Any mutating command is forbidden.'
 fi
 if [[ -n "$write_passport" ]]; then
-    prompt=$'SANDBOX: workspace-write. You may create exactly '"$write_passport"$' and nothing else; the artifact is still your report.\n'"$prompt"
+    prompt+=$'\n\nSANDBOX: workspace-write. You may create exactly '"$write_passport"$' and nothing else; the artifact is still your report.'
 fi
 roles_file=/root/workspaces/tools/docs/roles/ROLES.md
 if [[ -r "$roles_file" ]] && role_rules=$(sed -n "/^## $role$/,/^## /{ /^## $role$/d; /^## /d; p; }" "$roles_file") && [[ -n "$role_rules" ]]; then
@@ -314,18 +375,11 @@ case "$role" in
         ;;
     verifier)
         if [[ -n "$write_passport" ]]; then
-            prompt+=$'\n\nВ режиме --write-passport запиши паспорт по указанному выше пути. Это указание имеет приоритет над описанием режима read-only в тексте роли.'
+            prompt+=$'\n\nВ режиме --write-passport запиши паспорт по указанному пути: '"$write_passport"$'. Это указание имеет приоритет над описанием режима read-only в тексте роли.'
         fi
         ;;
 esac
-prompt+=$'\n\nКниговодство ведёт лид: не создавай Goal, не создавай, не закрывай и не меняй атомы bd (чтение `bd list`, `bd show` разрешено), не делай git commit/push/checkout/reset/stash/merge (чтение `git status`, `git log`, `git diff`, `git show`, `git branch` разрешено). Атом уже создан и закреплён за тобой, он указан в тексте задания. Пиши только перечисленные в задании файлы. Текстовый отказ без правок считается провалом атома.'
-prompt+=$'\n\nНавыки и плагины не подключай: работай только по тексту этого задания. Если навык или правило ссылается на отсутствующий файл, это не повод останавливаться — выполни задание и упомяни отсутствие одной строкой в конце.'
-# В read-only контуре внутренний инструмент чтения Codex может быть недоступен —
-# тогда роль обязана читать файлы через shell, иначе артефакт будет пустым отказом.
-if [[ "$sandbox" == "read-only" ]]; then
-    prompt+=$'\n\nФайлы читай через shell: sed -n "1,200p" <path> или cat <path>. Если инструмент чтения файлов отказывает, это не повод отказываться: читай shell-командой.'
-fi
-prompt+=$'\n\nPut PASS on its own line in the final report only if all acceptance checks passed. Report FAIL otherwise.'
+printf -v prompt '%s\n\nProject root: %q\n\nTask:\n%s' "$prompt" "$project_real" "$card"
 
 release_codex_role_scope() {
     flock -x 9 || return 2
@@ -506,7 +560,7 @@ if [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
     reservation=$("$attempts" reserve "${attempt_args[@]}")
     reserve_rc=$?
     if [[ $reserve_rc -eq 3 ]]; then
-        printf 'codex-role: launch refused (%s); delegate to the OpenCode worker\n' \
+        printf 'codex-role: launch refused (%s); record the refusal reason and stop the operation\n' \
             "${reservation#RESERVE: refused }" >&2
     fi
     (( reserve_rc == 0 )) || exit "$reserve_rc"
@@ -555,7 +609,8 @@ run_attempt() {
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \
         -s "$launch_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
-        </dev/null >"$artifact" 2>"$artifact.err" &
+        -c 'mcp_servers.codebase-memory-mcp={command="/root/.local/bin/codebase-memory-mcp",args=[],env_vars=["CBM_CACHE_DIR","CBM_RUNTIME_DIR"],enabled_tools=["index_status","check_index_coverage","search_graph","query_graph","trace_path","get_code_snippet","get_file_outline","get_architecture","search_code","detect_changes","compare_graphs"]}' \
+        8>&- </dev/null >"$artifact" 2>"$artifact.err" &
     codex_pid=$!
     hb_start=$SECONDS
     next_heartbeat=$((hb_start + 15))
