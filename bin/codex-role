@@ -618,12 +618,12 @@ release_codex_role_budget() {
 
 acquire_codex_role_budget() {
     local limit max_parallel count_file count slot slot_file slot_pid active deadline
-    limit=${CODEX_ROLE_DAILY_LIMIT:-80}
+    limit=${CODEX_ROLE_DAILY_LIMIT:-1000}
     if [[ ! "$limit" =~ ^[0-9]+$ ]]; then
         echo 'codex-role: CODEX_ROLE_DAILY_LIMIT must be a non-negative integer' >&2
         return 2
     fi
-    max_parallel=${CODEX_ROLE_MAX_PARALLEL:-2}
+    max_parallel=${CODEX_ROLE_MAX_PARALLEL:-8}
     if [[ ! "$max_parallel" =~ ^[1-9][0-9]*$ ]]; then
         echo 'codex-role: CODEX_ROLE_MAX_PARALLEL must be a positive integer' >&2
         return 2
@@ -723,18 +723,19 @@ run_attempt() {
         -c 'mcp_servers.codebase-memory-mcp={command="/root/.local/bin/codebase-memory-mcp",args=[],env_vars=["CBM_CACHE_DIR","CBM_RUNTIME_DIR"],enabled_tools=["index_status","check_index_coverage","search_graph","query_graph","trace_path","get_code_snippet","get_file_outline","get_architecture","search_code","detect_changes","compare_graphs"]}' \
         8>&- </dev/null >"$artifact" 2>"$artifact.err" &
     codex_pid=$!
-    hb_start=$SECONDS
-    next_heartbeat=$((hb_start + 15))
-    session_id=${OPENCODE_SESSION_ID:-}
-    todo_file=/tmp/opencode/todo/${session_id//[^A-Za-z0-9_-]/_}.json
-    while kill -0 "$codex_pid" 2>/dev/null; do
-        sleep 0.2
-        (( SECONDS >= next_heartbeat )) || continue
-        kill -0 "$codex_pid" 2>/dev/null || break
-        next_heartbeat=$((SECONDS + 15))
-        active_todo=
-        if [[ -n "$session_id" && -f "$todo_file" ]]; then
-            active_todo=$(python3 - "$todo_file" 2>/dev/null <<'PY'
+    if [[ ${CODEX_ROLE_PROGRESS:-0} == 1 ]]; then
+        hb_start=$SECONDS
+        next_heartbeat=$((hb_start + 15))
+        session_id=${OPENCODE_SESSION_ID:-}
+        todo_file=/tmp/opencode/todo/${session_id//[^A-Za-z0-9_-]/_}.json
+        while kill -0 "$codex_pid" 2>/dev/null; do
+            sleep 0.2
+            (( SECONDS >= next_heartbeat )) || continue
+            kill -0 "$codex_pid" 2>/dev/null || break
+            next_heartbeat=$((SECONDS + 15))
+            active_todo=
+            if [[ -n "$session_id" && -f "$todo_file" ]]; then
+                active_todo=$(python3 - "$todo_file" 2>/dev/null <<'PY'
 import json
 import re
 import sys
@@ -749,11 +750,12 @@ if isinstance(todos, list):
                 print(re.sub(r"[\x00\r\n\u2028\u2029]+", " ", content)[:40])
             break
 PY
-            )
-        fi
-        printf 'RUNNING role=%s model=%s todo=%s elapsed=%ss out=%s\n' \
-            "$role" "$model" "${active_todo:-не определён}" "$((SECONDS - hb_start))" "$artifact" >&2
-    done
+                )
+            fi
+            printf 'RUNNING role=%s model=%s todo=%s elapsed=%ss out=%s\n' \
+                "$role" "$model" "${active_todo:-не определён}" "$((SECONDS - hb_start))" "$artifact" >&2
+        done
+    fi
     wait "$codex_pid"; rc=$?
     release_codex_role_budget
     transcript=none
