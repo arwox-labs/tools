@@ -121,6 +121,9 @@ check_tree(){
   find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
   while IFS= read -r -d '' e; do
     [[ $e/ != */*.db/* ]] || refuse "запрещённый путь: $e"
+    case "/$e/" in
+      */.codex/*|*/.beads/*) refuse "запрещённый сегмент: $e";;
+    esac
     check_protected_components "$e"
   done <"$tf"
 }
@@ -771,7 +774,16 @@ case "$cmd" in
 $f"; done
     resolve_all "${files[@]}"; files=("${rs[@]}")
     git_batch "${files[@]}" || exit 1
-    copies=(); for f in "${files[@]}"; do [[ -n ${gblob[$f]:-} ]] && continue; check_resolved "$f"; [[ -f $f ]] || refuse "не обычный файл: $f"; copies+=("$f"); done
+    copies=()
+    for f in "${files[@]}"; do
+      if [[ -z ${gblob[$f]:-} || ( $f == */.agent-work/* && ${f##*/} == *token* ) ]]; then
+        check_resolved "$f"
+      fi
+      if [[ -z ${gblob[$f]:-} ]]; then
+        [[ -f $f ]] || refuse "не обычный файл: $f"
+        copies+=("$f")
+      fi
+    done
     squash=; ref=-
     if [[ -n $sha ]] && git -C "$wt" ls-tree -r --name-only HEAD | grep -qE '(^|/)clients/' && [[ -z $(git -C "$wt" branch -r --contains HEAD 2>/dev/null) ]]; then
       [[ -z $worktree_from_dir ]] || refuse "worktree требует публикации: $wt"
