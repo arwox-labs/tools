@@ -111,7 +111,7 @@ client_tracked_ok(){
 check_protected_components(){
   local p=$1
   case "/$p/" in
-    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/.codex/*|*/.beads/*) refuse "запрещённый путь: $p";;
+    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*|*/.codex/*|*/.beads/*) refuse "запрещённый путь: $p";;
   esac
 }
 check_tree(){
