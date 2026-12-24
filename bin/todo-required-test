@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -67,11 +67,34 @@ assert.equal(gateSource.split(claimsPath).length, 2)
 // These hook cases validate individual writes, including retries without a published revision.
 writeFileSync(gateCLI, gateSource.replace(claimsPath, 'Path(":memory:")'))
 const gateEnv = { PATH: process.env.PATH, TODO_GATE_DB: database, TODO_GATE_EVIDENCE_ROOT: temp }
-fixture.execFile = (file, args, { timeout, killSignal }, callback) => {
+const gateModeRoot = join(temp, "gate-mode")
+const gateModePath = join(gateModeRoot, "bin", "gates-mode")
+mkdirSync(join(gateModeRoot, "bin"), { recursive: true })
+mkdirSync(join(gateModeRoot, "state"), { recursive: true })
+writeFileSync(gateModePath, readFileSync("/root/workspaces/tools/bin/gates-mode", "utf8"))
+function runGateMode(file, args, options, callback) {
+  assert.equal(file, "/bin/bash")
+  assert.deepEqual(args, [
+    "-p", "-c",
+    'source "$1" || exit 2; gate_decision B todo-required 1',
+    "todo-required",
+    "/root/workspaces/tools/bin/gates-mode",
+  ])
+  assert.equal(options.timeout, 2000)
+  assert.equal(options.killSignal, "SIGKILL")
+  return execFile("/bin/bash", ["-p", "-c", args[2], args[3], gateModePath], {
+    env: options.env, timeout: options.timeout, killSignal: options.killSignal,
+  }, callback)
+}
+let gateExec = (file, args, { timeout, killSignal }, callback) => {
   assert.equal(file, "/root/workspaces/tools/bin/todo-gate")
   assert.deepEqual(args.slice(0, 2), ["--check-writes", "--session"])
   assert.equal(args.length, 3)
   return execFile("python3", [gateCLI, ...args], { timeout, killSignal, env: gateEnv }, callback)
+}
+fixture.execFile = (file, args, options, callback) => {
+  if (file === "/bin/bash") return runGateMode(file, args, options, callback)
+  return gateExec(file, args, options, callback)
 }
 
 delete process.env.TODO_REQUIRED_OFF
@@ -83,11 +106,15 @@ await plugin.setup({ tool: { hook: (name, callback) => callbacks.set(name, callb
 const before = (tool, sessionID, todos, id) =>
   callbacks.get("execute.before")({ tool, sessionID, id }, { args: { todos } })
 const active = [{ content: "Current item", status: "in_progress" }]
-const workTools = ["shell", "bash", "execute", "write", "edit", "subagent", "task"]
+const workTools = ["shell", "bash", "execute", "write", "edit"]
 const readOnlyDB = ["/root/.local/share/opencode/opencode.db", { readOnly: true }]
 const noRoadmap = {
   code: "no_roadmap",
   message: "TODO-REQUIRED[DENY]: no_roadmap: сначала создай карту задач",
+}
+const noActive = {
+  code: "no_active",
+  message: "TODO-REQUIRED[DENY]: no_active: mark the current item in_progress",
 }
 const droppedItem = {
   code: "dropped_item",
@@ -131,18 +158,22 @@ for (const tool of workTools) {
   await check(`${tool} requires a roadmap`, async () => {
     const openCount = opens.length
     await assert.rejects(before(tool, "missing"), noRoadmap)
-    assert.deepEqual(opens.slice(openCount), [readOnlyDB, readOnlyDB])
+    assert.deepEqual(opens.slice(openCount), [readOnlyDB])
   })
 }
 
-await check("a child session can use every work tool without a list", async () => {
+await check("a child session requires a roadmap for work tools", async () => {
   const sessionID = "child"
   db.prepare("INSERT INTO session_v2 (id, parent_id) VALUES (?, ?)").run(sessionID, "parent")
   const openCount = opens.length
-  await Promise.all([...workTools, "read"].map((tool) => before(tool, sessionID)))
+  for (const tool of workTools) await assert.rejects(before(tool, sessionID), noRoadmap)
+  assert.deepEqual(opens.slice(openCount), Array(workTools.length).fill(readOnlyDB))
+  await before("read", sessionID)
+  assert.equal(opens.length, openCount + workTools.length)
   seed(sessionID, 1, "completed", [])
+  await assert.rejects(before("shell", sessionID), noRoadmap)
+  seed(sessionID, 2, "completed", active)
   await before("shell", sessionID)
-  assert.deepEqual(opens.slice(openCount), Array(workTools.length + 2).fill(readOnlyDB))
 })
 
 await check("a root session with an empty list can work", async () => {
@@ -152,63 +183,77 @@ await check("a root session with an empty list can work", async () => {
   for (const sessionID of ["root-null", "root-empty"]) {
     await assert.rejects(before("shell", sessionID), noRoadmap)
     seed(sessionID, 1, "completed", [])
-    for (const tool of workTools) await before(tool, sessionID)
+    await assert.rejects(before("shell", sessionID), noRoadmap)
   }
 })
 
-await check("read and webfetch require a roadmap, and todowrite can create it", async () => {
+await check("read, question and plan initialization need no roadmap", async () => {
   assert.deepEqual([...callbacks.keys()], ["execute.before"])
-  await before("todowrite", "unseen", [])
-  for (const tool of ["read", "webfetch"]) {
-    await assert.rejects(before(tool, "unseen"), noRoadmap)
+  const openCount = opens.length
+  await before("todowrite", "init-unseen", active)
+  for (const tool of ["read", "webfetch", "question", "subagent", "task"]) {
+    await before(tool, "init-unseen")
   }
-  seed("unseen", 1, "completed", [])
-  for (const tool of ["read", "webfetch"]) await before(tool, "unseen")
+  assert.equal(opens.length, openCount)
+  await assert.rejects(before("shell", "init-unseen"), noRoadmap)
+  seed("init-unseen", 1, "completed", active)
+  await before("shell", "init-unseen")
 })
 
-await check("a list without an active item allows work", async () => {
+await check("a list without an active item is denied in strict and warned in warn", async () => {
   seed("inactive", 1, "completed", [{ status: "pending" }])
-  await before("write", "inactive")
+  await assert.rejects(before("write", "inactive"), noActive)
+  process.env.GATES_MODE = "warn"
+  try {
+    await expectWarning(() => before("write", "inactive"), "no_active")
+  } finally {
+    process.env.GATES_MODE = "strict"
+  }
 })
 
-await check("an active item allows work even after it is completed", async () => {
+await check("an active item allows work until it is completed", async () => {
   const item = { content: "Verify the roadmap", status: "in_progress" }
   const finished = [{ ...item, status: "completed" }]
   seed("active", 1, "completed", [item])
   await before("shell", "active")
   await before("todowrite", "active", finished)
   seed("active", 2, "completed", finished)
-  await before("todowrite", "active", [])
-  await before("shell", "active")
+  await assert.rejects(before("shell", "active"), noActive)
   await assert.rejects(before("shell", "missing"), noRoadmap)
 })
 
-await check("the environment kill switch cannot bypass the roadmap requirement", async () => {
+await check("the environment kill switch skips the roadmap check for work tools", async () => {
   process.env.TODO_REQUIRED_OFF = "1"
   try {
-    await assert.rejects(before("shell", "missing"), noRoadmap)
+    const openCount = opens.length
+    await before("shell", "missing")
+    assert.equal(opens.length, openCount)
     await before("shell", "active")
   } finally {
     delete process.env.TODO_REQUIRED_OFF
   }
+  await assert.rejects(before("shell", "missing"), noRoadmap)
 })
 
-await check("shell requires a roadmap in the default and warn modes", async () => {
+await check("shell warns in the default and warn modes and denies in strict", async () => {
+  seed("warn-active", 1, "completed", active)
   try {
     for (const mode of [undefined, "", "warn"]) {
       if (mode === undefined) delete process.env.GATES_MODE
       else process.env.GATES_MODE = mode
-      await assert.rejects(before("shell", "missing"), noRoadmap)
-      await before("shell", "inactive")
+      await expectWarning(() => before("shell", "missing"), "no_roadmap")
+      await before("shell", "warn-active")
     }
+    process.env.GATES_MODE = "strict"
+    await assert.rejects(before("shell", "missing"), noRoadmap)
   } finally {
     process.env.GATES_MODE = "strict"
   }
 })
 
-await check("a list with all items completed allows shell", async () => {
+await check("a list with all items completed is denied as inactive", async () => {
   seed("completed", 1, "completed", [{ status: "completed" }])
-  await before("shell", "completed")
+  await assert.rejects(before("shell", "completed"), noActive)
 })
 
 await check("a list with an item in progress allows shell", async () => {
@@ -226,7 +271,7 @@ await check("a pending or failed todowrite part satisfies the roadmap requiremen
     const sessionID = `persisted-${status}`
     await assert.rejects(before("shell", sessionID), noRoadmap)
     seed(sessionID, 1, status, active)
-    await before("shell", sessionID)
+    await assert.rejects(before("shell", sessionID), noRoadmap)
   }
 })
 
@@ -239,11 +284,12 @@ await check("parts from another session, tool or type do not satisfy the roadmap
 
 const deniedShellSession = "acceptance-denied-shell"
 const allowedShellSession = "acceptance-allowed-shell"
-await check("shell without a roadmap is denied in both gate modes", async () => {
+await check("shell without a roadmap is warned in warn and denied in strict", async () => {
   try {
     for (const mode of ["warn", "strict"]) {
       process.env.GATES_MODE = mode
-      await assert.rejects(before("shell", deniedShellSession), noRoadmap)
+      if (mode === "warn") await expectWarning(() => before("shell", deniedShellSession), "no_roadmap")
+      else await assert.rejects(before("shell", deniedShellSession), noRoadmap)
     }
   } finally {
     process.env.GATES_MODE = "strict"
@@ -256,9 +302,10 @@ await check("the same shell call is allowed after the first todowrite part in bo
       process.env.GATES_MODE = mode
       const sessionID = `${allowedShellSession}-${mode}`
       const runShell = () => before("shell", sessionID)
-      await assert.rejects(runShell, noRoadmap)
+      if (mode === "warn") await expectWarning(runShell, "no_roadmap")
+      else await assert.rejects(runShell, noRoadmap)
       await before("todowrite", sessionID, [])
-      seed(sessionID, 1, "completed", [])
+      seed(sessionID, 1, "completed", active)
       await runShell()
     }
   } finally {
@@ -416,7 +463,7 @@ for (const rejectHook of [false, true]) {
   })
 }
 
-await check("both switches still require a roadmap with both plugins active", async () => {
+await check("both switches bypass the roadmap check with both plugins active", async () => {
   const hooks = []
   const warnings = []
   const oldGateOff = process.env.TODO_GATE_OFF
