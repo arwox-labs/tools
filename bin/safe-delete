@@ -115,7 +115,7 @@ check_protected_components(){
   esac
 }
 check_tree(){
-  local t=$1 e tf
+  local t=$1 e p tf
   [[ -d $t && ! -L $t ]] || return 0
   mkt || exit 1
   find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
@@ -125,6 +125,9 @@ check_tree(){
       */.codex/*|*/.beads/*) refuse "запрещённый сегмент: $e";;
     esac
     check_protected_components "$e"
+    if [[ -f $e && ! -L $e && ${e##*/} == *token* && $e == */.agent-work/* ]]; then
+      check_resolved "$e"
+    fi
   done <"$tf"
 }
 check_resolved(){
@@ -135,7 +138,8 @@ check_resolved(){
   [[ $p == /etc/claude-code/* || $p == "$HOME"/.ssh/* || $p == "$HOME"/.claude/settings*.json ]] && refuse "запрещённый путь: $p"
   local gdirs=/root/workspaces/git-dirs
   [[ $p == "$gdirs"/* && ${p#"$gdirs"/}/ == *.git/* ]] && refuse "запрещённый сегмент: $p"
-  if [[ ${2:-} != link ]]; then
+  # The tmp route already requires its entire tree to be under /tmp.
+  if [[ ${2:-} != link && ! ( $cmd == tmp && $p == /tmp/* ) ]]; then
     roots=/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills
     [[ $file_policy ]] && roots=/root/workspaces:$roots
     roots=${SAFE_DELETE_ROOTS:-$roots}
