@@ -835,6 +835,7 @@ case "$cmd" in
     while IFS= read -r -d '' f; do
       check_resolved "$f"
     done <"$tf"
+    token_recheck_tree "$wt"
     resolve_all "${files[@]}"; files=("${rs[@]}")
     git_batch "${files[@]}" || exit 1
     copies=()
