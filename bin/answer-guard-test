@@ -110,7 +110,7 @@ sys.exit(int(os.environ.get("TEST_TAILS_RC", "0")))
     record = scratch / "record"
     gate_calls, tail_calls = scratch / "gate-calls", scratch / "tail-calls"
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("TODO_", "TEST_", "TAIL_"))}
+           if not key.startswith(("TODO_", "TEST_", "TAIL_")) and key != "CLOSING_DIAGNOSTICS"}
     env.update(TODO_PROVIDER="P", TODO_SESSION_ID="S", TODO_TASK_ID="A",
                PASSPORT=str(passport), LIVE_PROCESSES="0", OPENCODE_SESSION_ID="S",
                TODO_GATE_DB=str(scratch / "absent-db"),
@@ -167,6 +167,13 @@ sys.exit(int(os.environ.get("TEST_TAILS_RC", "0")))
     check("F1 missing fd and unavailable database", rc=2, diagnostic=ERROR, bound=False)
     check("F1 missing fd for task-scoped legacy input", rc=2, diagnostic=ERROR, bound=False,
           extra={"TODO_GATE_TODOS_JSON": "[]"})
+    check("closing diagnostics for unavailable roadmap", rc=4, bound=False,
+          diagnostic="TAIL-GUARD: DEFERRED reason=roadmap source unavailable\n",
+          extra={"CLOSING_DIAGNOSTICS": "1", "TEST_CLAIM_RC": "2", "TEST_CLAIM_ERR": ERROR})
+    db_unreadable = {"TEST_CLAIM_RC": "1", "TEST_CLAIM_ERR": "TODO-GATE: DENY reason=db_unreadable\n"}
+    check("default diagnostics for unreadable database", rc=2, diagnostic=ERROR, extra=db_unreadable)
+    check("closing diagnostics for unreadable database", rc=1, diagnostic=db_unreadable["TEST_CLAIM_ERR"],
+          extra={**db_unreadable, "CLOSING_DIAGNOSTICS": "1"})
     for key in ("provider", "session", "task"):
         check(f"F2 foreign {key}", snapshot={**closed, key: "foreign"}, rc=2,
               diagnostic="TODO-GATE: ERROR reason=scope_mismatch\n")
