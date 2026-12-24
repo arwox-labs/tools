@@ -174,6 +174,9 @@ The cascade runs only over the gaps recorded in the previous run's `gaps.md`.
 Scan only the project root and contents; do not follow external directories or links. Exclude `.git/` and your confirmed artifacts (which are outside the project in any case). For FULL classification, also exclude an `AGENTS.md` that consists only of the validated local rules block. The root is empty if no objects remain after these exclusions. A `README`, any user file, unknown object, user content in `.agent-work/`, or any other content means this is an existing project. Preserve the list of checked inputs and their fingerprints.
 
 Before recording a stack, read `references/stacks-and-practices.md` for stack guidance and how to obtain a ready solution with a citation. The stack templates are `agents-php.md`, `agents-python.md`, `agents-go.md`, and `agents-js.md`. When writing the project `AGENTS.md`, add only project facts and never restate a global rule.
+Record verified project-specific check commands, writable fixture paths, report locations, retention terms and exceptions where applicable.
+Keep typed records within the existing schema. Put other project facts, including the PR route, CI requirements and live-access limits, in the relevant project section.
+Change a stack template only when its preview demonstrably loses a required project fact. Preserve user sections during contract re-sync.
 Методология контура — `projects/docs/methodology/20261211-method-catalog.md`; перед планированием проекта выбери метод из неё и назови его в паспорте.
 
 If the project root contains `wp-config.php` or `wp-content/themes/`, read `references/stack-wordpress.md` before recording the stack and run its checks.
