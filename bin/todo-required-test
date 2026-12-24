@@ -491,17 +491,22 @@ await check("both switches bypass the roadmap check with both plugins active", a
     for (const sessionID of ["build-missing", "build-empty"]) {
       if (sessionID === "build-empty") seed(sessionID, 1, "completed", [])
       const work = () => buildWork(sessionID)
-      const verifyWork = () => sessionID === "build-empty" ? work() : assert.rejects(work, noRoadmap)
-      await verifyWork()
+      await assert.rejects(work, noRoadmap)
       process.env.TODO_REQUIRED_OFF = "1"
-      await verifyWork()
-      delete process.env.TODO_REQUIRED_OFF
-      await verifyWork()
+      try {
+        await work()
+      } finally {
+        delete process.env.TODO_REQUIRED_OFF
+      }
+      await assert.rejects(work, noRoadmap)
 
       writeFileSync(switchFile, "")
-      await verifyWork()
-      unlinkSync(switchFile)
-      await verifyWork()
+      try {
+        await work()
+      } finally {
+        unlinkSync(switchFile)
+      }
+      await assert.rejects(work, noRoadmap)
     }
     assert.deepEqual(warnings, Array(10).fill("TODO-GATE: WARN reason=empty_list"))
   } finally {
@@ -519,17 +524,17 @@ await check("the roadmap denial gives a recovery step without shell", async () =
   await before("shell", sessionID)
 })
 
-await check("a SQLite error reading the parent follows the configured mode", async () => {
-  db.exec("ALTER TABLE session_v2 RENAME TO unavailable_session_v2")
+await check("a SQLite error reading the roadmap follows the configured mode", async () => {
+  db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
   const openCount = opens.length
   try {
-    await assert.rejects(before("shell", "parent-db-error"), { code: "gate_unavailable" })
+    await assert.rejects(before("shell", "roadmap-db-error"), { code: "gate_unavailable" })
     process.env.GATES_MODE = "warn"
-    await expectWarning(() => before("edit", "parent-db-error"), "gate_unavailable")
+    await expectWarning(() => before("edit", "roadmap-db-error"), "gate_unavailable")
     assert.deepEqual(opens.slice(openCount), [readOnlyDB, readOnlyDB])
   } finally {
     process.env.GATES_MODE = "strict"
-    db.exec("ALTER TABLE unavailable_session_v2 RENAME TO session_v2")
+    db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part")
   }
 })
 
@@ -544,16 +549,16 @@ await check("a SQLite error reading parts warns and the roadmap check recovers",
     process.env.GATES_MODE = "strict"
     db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part")
   }
-  assert.equal(opens.length, openCount + 2)
+  assert.equal(opens.length, openCount + 1)
   await before("todowrite", "db-error", [])
-  assert.equal(opens.length, openCount + 2)
+  assert.equal(opens.length, openCount + 1)
   await assert.rejects(before("shell", "db-error"), noRoadmap)
-  seed("db-error", 1, "completed", [])
+  seed("db-error", 1, "completed", active)
   await before("shell", "db-error")
 })
 
 await check("todowrite warnings and gate failures follow the configured mode", async () => {
-  const execGate = fixture.execFile
+  const execGate = gateExec
   const appendLog = fixture.append
   const denial = "TODO-GATE: DENY reason=dropped_item"
   try {
@@ -567,7 +572,7 @@ await check("todowrite warnings and gate failures follow the configured mode", a
       [{ code: 1 }, "TODO-GATE: DENY reason=evidence_required", "evidence_required"],
       [{ code: 1 }, 'TODO-GATE: DENY id=item-1 status=completed reason=invalid_transition item="Update"', "invalid_transition"],
     ]) {
-      fixture.execFile = (_file, _args, _options, callback) => ({
+      gateExec = (_file, _args, _options, callback) => ({
         stdin: { on() {}, end() { callback(error, "", output) } },
       })
       const write = () => before("todowrite", "unseen", [])
@@ -577,13 +582,13 @@ await check("todowrite warnings and gate failures follow the configured mode", a
       await expectWarning(write, reason)
     }
 
-    fixture.execFile = () => { throw Object.assign(new Error("Cannot spawn"), { code: "EACCES" }) }
+    gateExec = () => { throw Object.assign(new Error("Cannot spawn"), { code: "EACCES" }) }
     await expectWarning(() => before("todowrite", "unseen", []), "gate_unavailable")
     fixture.append = () => { throw new Error("Cannot append") }
     await before("todowrite", "unseen", [])
   } finally {
     process.env.GATES_MODE = "strict"
-    fixture.execFile = execGate
+    gateExec = execGate
     fixture.append = appendLog
   }
 })
@@ -591,4 +596,4 @@ await check("todowrite warnings and gate failures follow the configured mode", a
 db.close()
 loader.deregister()
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
-process.exitCode = failed === 0 && passed === 38 ? 0 : 1
+process.exitCode = failed === 0 && passed === 36 ? 0 : 1
