@@ -12,7 +12,7 @@ sandbox=${SAFE_DELETE_SANDBOX:-/root/workspaces/sandbox}
 force_copy=
 ok_repowise=
 declare -A nolink=() gblob=() grepo=() gmode=()
-declare -A client_override_blob=()
+declare -A client_override_blob=() token_snapshot=()
 allow_client_wt=
 allow_client_tracked=
 allow_client_tracked_top=
@@ -92,7 +92,7 @@ git_batch(){
 }
 check_path(){
   if [[ ${2:-} == link ]]; then p=$1; else p=$(realpath -e -- "$1") || refuse "нет пути: $1"; fi
-  check_resolved "$p" "${2:-}"
+  check_resolved "$p" "${2:-}" "$1"
 }
 client_tracked_ok(){
   local p=$1 top rel gd gc
@@ -110,7 +110,7 @@ client_tracked_ok(){
 }
 check_resolved(){
   p=$1
-  local file_policy= roots r okr seg
+  local file_policy= roots r okr seg raw=${3:-$1}
   local -a rts
   [[ $cmd == file || $cmd == check ]] && file_policy=1
   [[ $p == /etc/claude-code/* || $p == "$HOME"/.ssh/* || $p == "$HOME"/.claude/settings*.json ]] && refuse "запрещённый путь: $p"
@@ -157,35 +157,101 @@ $p
   if [[ $file_policy ]]; then
     [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse "файл под $default_bk: $p"
     case "$p/" in
-      */.env*/*|*/*.pem/*|*/*.key/*|*/*.db/*) refuse "запрещённый путь: $p";;
+      */.env*/*|*/*.pem/*|*/*.key/*) refuse "запрещённый путь: $p";;
     esac
   fi
   [[ $p == "$self" ]] && refuse "запрещённый файл: $p"
+  [[ $p/ != */*.db/* ]] || refuse "запрещённый путь: $p"
   [[ ${p##*/} == .env* || ${p##*/} == *.pem || ${p##*/} == *.key ]] && refuse "запрещённый файл: $p"
+  case $p in "$HOME"/.config/gh|"$HOME"/.config/gh/*|"$HOME"/.config/yandex-cloud|"$HOME"/.config/yandex-cloud/*|"$HOME"/.config/gcloud|"$HOME"/.config/gcloud/*) refuse "запрещённый сегмент: $p";; esac
+  if [[ $raw != "$p" && ( ${raw##*/} == *token* || ${p##*/} == *token* || $raw == */ ) ]]; then
+    local lexical
+    lexical=$(realpath -ms -- "$raw") || refuse "нет пути: $raw"
+    if [[ $lexical != "$p" ]] &&
+      [[ $lexical == */.agent-work/* && ${lexical##*/} == *token* ||
+         $p == */.agent-work/* && ${p##*/} == *token* ]]; then
+      refuse "запрещённый симлинк: $raw"
+    fi
+  fi
   case ${p##*/} in
     auth.json|hosts.yml|credentials*) refuse "запрещённый файл: $p";;
     *token*)
+      if [[ $p == */.agent-work/* ]]; then
+        case "$p/" in
+          */.env*/*|*/*.pem/*|*/*.key/*) refuse "запрещённый путь: $p";;
+        esac
+        [[ -d $p && ! -L $p ]] && return 0
+        if [[ -z ${token_snapshot[$p]:-} ]]; then
+          mkt || exit 1
+          inventory token "$p" "$tf" || refuse "запрещённый файл: $p"
+          token_snapshot[$p]=$tf
+        fi
+        return 0
+      fi
       local sg=${self%/*}/secret-gate
       if [[ -f $p && ! -L $p && ${p##*.} =~ ^(js|mjs|cjs|ts|tsx|jsx|py|sh|md|map)$ && -x $sg ]] && "$sg" text - <"$p" >/dev/null 2>&1; then :; else refuse "запрещённый файл: $p"; fi;;
   esac
-  case $p in "$HOME"/.config/gh|"$HOME"/.config/gh/*|"$HOME"/.config/yandex-cloud|"$HOME"/.config/yandex-cloud/*|"$HOME"/.config/gcloud|"$HOME"/.config/gcloud/*) refuse "запрещённый сегмент: $p";; esac
 }
 client_pinned(){ local p; for p in "${client_pins[@]}"; do [[ -d $p || -n ${gblob[$p]:-} ]] || refuse "запрещённый сегмент: $p"; done; }
 inventory(){
   python3 - "$BK" "$self" "$HOME" "$@" <<'PY'
-import fnmatch, glob, hashlib, json, os, stat, sys, tempfile, time
+import fnmatch, glob, hashlib, json, os, stat, subprocess, sys, tempfile, time
 bk, command, home, mode, *args = sys.argv[1:]
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+def scan_token(path, snapshot=None):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                return False
+            data = stream.read()
+            text = data.decode('utf-8')
+            if any(not char.isprintable() and char not in '\t\r\n' for char in text):
+                return False
+            gate = os.path.join(os.path.dirname(command), 'secret-gate')
+            if subprocess.run([gate, 'text', '-'], input=data, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode:
+                return False
+            after = os.stat(path, follow_symlinks=False)
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                return False
+        if snapshot is not None:
+            with open(snapshot, 'wb') as stream:
+                stream.write(data)
+                os.fchmod(stream.fileno(), stat.S_IMODE(before.st_mode))
+            os.utime(snapshot, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return True
+    except (OSError, UnicodeError):
+        return False
+
+if mode == 'token':
+    sys.exit(0 if scan_token(*args) else 2)
+
 def blocked(path):
     parts = path.split('/')
     name = parts[-1]
-    return (any(p in {'secrets', 'hh-scoring', '.codex', '.git', '.beads', 'clients'} or p.startswith('.repowise') for p in parts)
-            or any(fnmatch.fnmatchcase(name, pattern) for pattern in ('.env*', '*.pem', '*.key', '*.db', 'auth.json', 'hosts.yml', 'credentials*', '*token*'))
+    under_artifacts = '.agent-work' in parts[:-1]
+    if (any(p in {'secrets', 'hh-scoring', '.codex', '.git', '.beads'} or p.startswith('.repowise') for p in parts)
+            or ('clients' in parts and not under_artifacts)
+            or any(fnmatch.fnmatchcase(name, pattern) for pattern in ('.env*', '*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*'))
+            or any(p.endswith('.db') for p in parts)
             or path == command or path == bk or path.startswith(bk + '/')
             or any(path == p or path.startswith(p + '/') for p in
                    ('/etc/claude-code', home + '/.ssh', home + '/.config/gh', home + '/.config/yandex-cloud', home + '/.config/gcloud'))
             or (path.startswith(home + '/.claude/') and fnmatch.fnmatchcase(name, 'settings*.json'))
-            or (path.startswith('/root/workspaces/git-dirs/') and any(p.endswith('.git') for p in parts)))
+            or (path.startswith('/root/workspaces/git-dirs/') and any(p.endswith('.git') for p in parts))):
+        return True
+    if 'token' not in name:
+        return False
+    if not under_artifacts:
+        return True
+    if any(fnmatch.fnmatchcase(part, pattern)
+           for part in parts for pattern in ('.env*', '*.pem', '*.key')):
+        return True
+    return not (stat.S_ISDIR(os.lstat(path).st_mode) or scan_token(path))
+
 def load(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, encoding='utf-8-sig') as stream:
@@ -301,6 +367,11 @@ resolve_all(){
   while IFS= read -r -d '' r; do rs+=("$r"); done <"$tf"
   (( ${#rs[@]} == $# )) || refuse "нет пути"
 }
+token_unchanged(){
+  local path=$1
+  [[ -f $path && ! -L $path ]] && cmp -s -- "$path" "${token_snapshot[$path]}" ||
+    refuse "файл изменился между проверкой и удалением: $path"
+}
 batch_delete(){
   local p c d k i=0 gi=0 ci=0 gstart=0 dstart=0 a b same ref repo rec stamp lts cdir
   local -a pins=() cps=() fresh=() devs=() ss=() ds=() bs=() hs=() hd=() bl=()
@@ -308,7 +379,7 @@ batch_delete(){
   (($#)) || return 0
   stamp=$(date +%Y%m%d%H%M%S%N); lts=$(date +%Y-%m-%dT%H:%M:%S)
   for p in "$@"; do
-    if [[ -z $force_copy && -n ${gblob[$p]:-} ]]; then
+    if [[ -z $force_copy && -z ${token_snapshot[$p]:-} && -n ${gblob[$p]:-} ]]; then
       ref="refs/safe-delete/$stamp-$i-${gblob[$p]:0:12}"; repo=${grepo[$p]}
       upd[$repo]+="create $ref ${gblob[$p]}"$'\n'; gref[$p]=$ref; pins+=("$p")
     else cps+=("$p"); fi
@@ -323,7 +394,13 @@ batch_delete(){
     cdir="$BK/files/$(date +%Y%m%d)"; mkdir -p "$cdir" || return 1
     for p in "${cps[@]}"; do
       c="$cdir/${p#/}"
-      if [[ -e $c || -L $c ]]; then
+      if [[ -n ${token_snapshot[$p]:-} ]]; then
+        # Only the private, scanned snapshot may enter the backup.
+        token_unchanged "$p"
+        mkdir -p -- "${c%/*}" || return 1
+        c=$(mktemp -- "$c.XXXXXXXX") || return 1
+        cp -p -- "${token_snapshot[$p]}" "$c" || return 1
+      elif [[ -e $c || -L $c ]]; then
         [[ $c -ef $p ]] || { c="$c.$(date +%H%M%S%N)"; mkdir -p "$(dirname -- "$c")" && cp -p -- "$p" "$c" || return 1; }
       else fresh+=("$p"); fi
       copy[$p]=$c; ss+=("$p"); ds+=("$c")
@@ -347,6 +424,7 @@ batch_delete(){
     log_batch "${bl[@]}" || return 1; bl=()
   fi
   for p in "$@"; do
+    if [[ -n ${token_snapshot[$p]:-} ]]; then token_unchanged "$p"; fi
     if [[ -n ${client_override_blob[$p]:-} ]]; then
       repo=$allow_client_tracked_top; rel=${p#"$repo"/}
       git -C "$repo" diff --quiet HEAD -- "$rel" || refuse "файл изменился между проверкой и удалением: $p"
@@ -486,6 +564,39 @@ fi
 case "$cmd" in file|dir|worktree|cache|tmp|link|dup)
   if compgen -G "$BK/inventory-*.json" >/dev/null; then inventory advise "$@" || echo 'safe-delete: inventory advisory unavailable; manual refresh: safe-delete init <root>' >&2; fi
 esac
+worktree_from_dir=
+if [[ $cmd == dir ]]; then
+  [[ $# -eq 1 ]] || refuse 'usage'
+  allow_client_wt=1
+  check_path "$1"
+  dir=$p
+  [[ -d $dir ]] || refuse "не каталог: $dir"
+  deps_guard "$dir"
+  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || git_dir=
+  git_common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || git_common=
+  if [[ -n $git_dir && -n $git_common && $git_dir != "$git_common" ]]; then
+    [[ -f $dir/.git && ! -L $dir/.git && $(git -C "$dir" rev-parse --show-toplevel) == "$dir" ]] ||
+      refuse "не корень linked worktree: $dir"
+    mkt || exit 1
+    git -C "$dir" worktree list --porcelain -z >"$tf" || refuse "не получен список worktree: $dir"
+    grep -zFxq -- "worktree $dir" "$tf" || refuse "worktree не зарегистрирован: $dir"
+    worktree_from_dir=1
+    cmd=worktree
+    set -- "$dir"
+  elif [[ -L $dir/.git || -f $dir/.git || $(git -C "$dir" rev-parse --is-bare-repository 2>/dev/null) == true ]]; then
+    refuse "запрещённый сегмент: $dir"
+  fi
+fi
+require_clean_worktree(){
+  local status
+  status=$(git -C "$wt" status --porcelain --untracked-files=all --ignored --ignore-submodules=none) ||
+    refuse "не получен статус worktree: $wt"
+  [[ -z $status ]] || refuse "worktree содержит изменения: $wt"
+  # Git status can hide changes to entries marked assume-unchanged or skip-worktree.
+  mkt || exit 1
+  git -C "$wt" ls-files -v -z >"$tf" || refuse "не получен индекс worktree: $wt"
+  if grep -zEq '^[Sa-z] ' "$tf"; then refuse "индекс worktree скрывает изменения: $wt"; fi
+}
 case "$cmd" in
   check)
     [[ $# -ge 1 ]] || refuse 'usage: safe-delete check <path>…'
@@ -537,7 +648,7 @@ case "$cmd" in
     declare -A seen=(); paths=(); i=0
     for raw in "$@"; do
       p=${rs[i]}; i=$((i+1))
-      check_resolved "$p"
+      check_resolved "$p" "" "$raw"
       if [[ $p == */clients/* && -n $(git -C "${p%/*}" ls-files -- "$p" 2>/dev/null) ]]; then
         top=$(git -C "$(dirname -- "$p")" rev-parse --show-toplevel 2>/dev/null) || top=
         rel=${p#"$top"/}
@@ -588,9 +699,7 @@ case "$cmd" in
     exit 0
     ;;
   dir)
-    [[ $# -eq 1 ]] || refuse 'usage'; allow_client_wt=1; check_path "$1"; dir=$p; [[ -d $dir ]] || refuse "не каталог: $dir"
-    deps_guard "$dir"
-    if ((${#client_pins[@]} == 0)) && is_cache "$dir" && ! tracked_in "$dir"; then cache_del "$dir" || exit 1; exit 0; fi
+    if ((${#client_pins[@]} == 0)) && [[ $dir/ != */.agent-work/* ]] && is_cache "$dir" && ! tracked_in "$dir"; then cache_del "$dir" || exit 1; exit 0; fi
     if [[ $dir == "$sandbox"/test-* && ${dir#"$sandbox"/} != */* ]]; then allow_git_under=$dir; force_copy=1
       for s in .beads .codex; do
         if [[ -e $dir/.git && -e $dir/$s && -n $(git -C "$dir" ls-files -- "$s") && -z $(git -C "$dir" status --porcelain --ignored -- "$s") ]]; then allow_tracked_segs+=" $s"; allow_tracked_under=$dir; fi
@@ -598,13 +707,22 @@ case "$cmd" in
       done
     elif [[ $dir == "$sandbox"/* && ${dir#"$sandbox"/} != */* && -d $dir/.git ]] && self_contained "$dir"; then allow_git_under=$dir; force_copy=1
     elif [[ ! -d $dir/.git ]] && self_contained "$dir"; then allow_git_under=$dir; else allow_git_under=; fi
-    mkt || exit 1; find "$dir" -depth -print0 >"$tf"; mapfile -d '' entries <"$tf"; nl=(); for entry in "${entries[@]}"; do [[ -L $entry ]] || nl+=("$entry"); done
-    resolve_all "${nl[@]}"; files=()
-    for f in "${rs[@]}"; do check_resolved "$f"; [[ -f $f ]] && files+=("$f"); done
+    mkt || exit 1
+    find "$dir" -depth -print0 >"$tf" || refuse "неполный обход: $dir"
+    mapfile -d '' entries <"$tf"; files=(); links=()
+    for entry in "${entries[@]}"; do
+      if [[ -L $entry ]]; then
+        if [[ $entry == */.agent-work/* ]]; then check_resolved "$entry" link; fi
+        links+=("$entry")
+      else
+        [[ -e $entry ]] || refuse "неполный обход: $dir"
+        check_resolved "$entry"
+        if [[ -f $entry ]]; then files+=("$entry"); fi
+      fi
+    done
     git_batch "${files[@]}" || exit 1
     client_pinned
     batch_delete "${files[@]}" || exit 1
-    mkt || exit 1; find "$dir" -type l -print0 >"$tf"; mapfile -d '' links <"$tf"
     for link in "${links[@]}"; do
       [[ $link == "$dir" || $link == "$dir"/* ]] || refuse "ссылка вне dir: $link"
       t=$(readlink -- "$link") || exit 1
@@ -621,8 +739,20 @@ case "$cmd" in
     common=$(realpath -e "$common") || exit 1
     for cwd in /proc/[0-9]*/cwd; do pid=${cwd#/proc/}; pid=${pid%/cwd}; if ! used=$(readlink -- "$cwd"); then [[ ! -d /proc/$pid || $(proc_state "/proc/$pid/stat" 2>/dev/null) == Z ]] && continue; refuse "нечитаемый cwd процесса: $pid"; fi; [[ $used == "$wt" || $used == "$wt"/* ]] && refuse "процесс использует worktree: $pid"; done
     sha=$(git -C "$wt" rev-parse --verify --quiet HEAD 2>/dev/null) || sha=
-    mkt || exit 1; { git -C "$wt" ls-files -z --others; git -C "$wt" ls-files -z --modified; [[ -z $sha ]] || git -C "$wt" diff -z --name-only --cached HEAD; } >"$tf"
-    mapfile -d '' rels <"$tf"; mkt || exit 1; ff=$tf
+    if [[ $worktree_from_dir ]]; then
+      [[ -n $sha ]] || refuse "нет HEAD worktree: $wt"
+      require_clean_worktree
+    fi
+    mkt || exit 1
+    { git -C "$wt" ls-files -z --others &&
+      git -C "$wt" ls-files -z --modified &&
+      { [[ -z $sha ]] || git -C "$wt" diff -z --name-only --cached HEAD; }; } >"$tf" || exit 1
+    mapfile -d '' rels <"$tf"
+    if [[ $worktree_from_dir && ${#rels[@]} -ne 0 ]]; then refuse "worktree содержит изменения: $wt"; fi
+    for rel in "${rels[@]}"; do
+      [[ /$rel/ != */*.db/* ]] || refuse "запрещённый путь: $wt/$rel"
+    done
+    mkt || exit 1; ff=$tf
     for rel in "${rels[@]}"; do f=$wt/$rel; [[ -f $f && ! -L $f ]] && printf '%s\0' "$f"; done | sort -zu >"$ff"
     mapfile -d '' files <"$ff"
     ok_repowise=; for f in "${files[@]}"; do [[ $f == "$wt"/.repowise/* ]] && git -C "$wt" check-ignore -q -- "${f#"$wt"/}" 2>/dev/null && ok_repowise+="
@@ -632,6 +762,7 @@ $f"; done
     copies=(); for f in "${files[@]}"; do [[ -n ${gblob[$f]:-} ]] && continue; check_resolved "$f"; [[ -f $f ]] || refuse "не обычный файл: $f"; copies+=("$f"); done
     squash=; ref=-
     if [[ -n $sha ]] && git -C "$wt" ls-tree -r --name-only HEAD | grep -qE '(^|/)clients/' && [[ -z $(git -C "$wt" branch -r --contains HEAD 2>/dev/null) ]]; then
+      [[ -z $worktree_from_dir ]] || refuse "worktree требует публикации: $wt"
       [[ -z $(git -C "$wt" status --porcelain 2>/dev/null) ]] || refuse "worktree не на remote с незакоммиченными изменениями: $wt — route: git -C $wt status --short"
       git -C "$wt" fetch -q origin main 2>/dev/null || refuse "не получен origin/main: $wt — route: git -C $wt fetch origin main"
       mb=$(git -C "$wt" merge-base HEAD origin/main 2>/dev/null) || refuse "нет общей истории с origin/main: $wt — route: git -C $wt log --oneline --all"
@@ -658,7 +789,13 @@ $f"; done
       git -C "$wt" bundle verify "$f" >/dev/null 2>&1 || exit 1
     fi
     batch_delete "${copies[@]}" || exit 1
-    git --git-dir="$common" worktree remove --force "$wt" || exit 1
+    if [[ $worktree_from_dir ]]; then
+      require_clean_worktree
+      [[ $(git -C "$wt" rev-parse --verify HEAD) == "$sha" ]] || refuse "HEAD worktree изменился: $wt"
+      git --git-dir="$common" worktree remove "$wt" || exit 1
+    else
+      git --git-dir="$common" worktree remove --force "$wt" || exit 1
+    fi
     log worktree "$wt" "$sha" "$common" "$ref" - deleted || exit 1
     exit 0
     ;;

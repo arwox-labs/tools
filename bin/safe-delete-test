@@ -819,18 +819,19 @@ out95=$("$bin/safe-delete" --help); r95=$?
 err95=$(<"$d/err95")
 if [[ $r95 == 0 && $out95 == *'branch <repo> <branch>'* && $r95b == 2 && $err95 == *'safe-delete: usage: safe-delete branch <repo> <branch>'* ]]; then echo 'PASS T95 branch_usage_form'; ok=$((ok+1)); else echo "FAIL T95: rc=$r95 rc2=$r95b err=$err95"; fi
 
-# T96-T99: git-clean client files in a linked worktree are deletable; main checkout, dirty and untracked stay protected
+# T96-T99: dir refuses a linked-worktree subdirectory; main checkout, dirty and untracked paths stay protected.
 git init -q "$d/cl-r"
 git -C "$d/cl-r" config user.email t@t
 git -C "$d/cl-r" config user.name t
-mkdir -p "$d/cl-r/clients/x"; printf 'client\n' > "$d/cl-r/clients/x/f"; cp "$d/cl-r/clients/x/f" "$d/cl.original"
+mkdir -p "$d/cl-r/clients/x"
+printf 'client\n' > "$d/cl-r/clients/x/f"
 git -C "$d/cl-r" add clients/x/f && git -C "$d/cl-r" commit -q -m cl
 git -C "$d/cl-r" worktree add -q -b wt-cl "$d/cl-w"
-"$bin/safe-delete" --bk "$bk" dir "$d/cl-w/clients/x" >/dev/null; r96=$?
-gone96=0; [[ ! -e $d/cl-w/clients/x ]] && gone96=1
-l96=$(awk -F '\t' -v p="$d/cl-w/clients/x/f" '$2 == "git" && $3 == p { n=NR } END { print n }' "$bk/ledger.tsv")
-"$bin/safe-delete" --bk "$bk" restore "$l96" >/dev/null 2>&1; rr96=$?
-if [[ $r96 == 0 && $gone96 == 1 && -f $d/cl-r/clients/x/f && $rr96 == 0 ]] && cmp -s "$d/cl.original" "$d/cl-w/clients/x/f"; then echo 'PASS T96 client_linked_worktree_clean'; ok=$((ok+1)); else echo "FAIL T96: rc=$r96 gone=$gone96 restore=$rr96"; fi
+err96=$("$bin/safe-delete" --bk "$bk" dir "$d/cl-w/clients/x" 2>&1); r96=$?
+if [[ $r96 == 2 && $err96 == *'не корень linked worktree'* ]] &&
+    cmp -s "$d/cl-r/clients/x/f" "$d/cl-w/clients/x/f"; then
+  echo 'PASS T96 client_linked_subdir_refused'; ok=$((ok+1))
+else echo "FAIL T96: rc=$r96 err=$err96"; fi
 
 err97=$("$bin/safe-delete" --bk "$bk" file "$d/cl-r/clients/x/f" 2>&1); r97=$?
 if [[ $r97 == 2 && $err97 == *'запрещённый сегмент'* && -f $d/cl-r/clients/x/f ]]; then echo 'PASS T97 client_main_checkout_refused'; ok=$((ok+1)); else echo "FAIL T97: rc=$r97 err=$err97"; fi
@@ -1166,5 +1167,123 @@ ladder_case T142 control codex/merged-x codex ''
 ladder_case T143 control codex/merged-x unset ''
 ladder_case T144 worktree worktree-x unset ''
 
-[[ $ok == 142 ]] || exit 1
+# T145-T150: scan token text artifacts and traverse token directories.
+artifact_root="$d/t145-$$/.agent-work/run"
+token_dir="$artifact_root/token-audit"
+mkdir -p "$token_dir"
+printf 'audit notes\n' > "$d/t145-expected.md"
+printf '{"event":"audit"}\n' > "$d/t145-expected.jsonl"
+cp "$d/t145-expected.md" "$artifact_root/task-token.md"
+cp "$d/t145-expected.jsonl" "$token_dir/task-token.jsonl"
+printf 'diagnostic output\n' > "$artifact_root/task-token.err"
+printf 'diagnostic output\n' > "$d/t145-expected"
+artifact_sd=(env SECRET_GATE_CONF="$sgc125" SECRET_GATE_DIR="$sgd125" "$bin/safe-delete" --bk "$bk")
+init145=$("${artifact_sd[@]}" init "${artifact_root%/run}" 2>&1); ri145=$?
+if [[ $ri145 == 0 && $init145 == *'directories=3 excluded=0'* ]]; then
+  echo 'PASS T145 token_directory_inventory'; ok=$((ok+1))
+else echo "FAIL T145: rc=$ri145 $init145"; fi
+"${artifact_sd[@]}" dir "$artifact_root" >/dev/null; r146=$?
+line146=$(awk -F '\t' -v p="$artifact_root/task-token.err" '$2 == "file" && $3 == p && $8 == "deleted" { n=NR } END { print n }' "$bk/ledger.tsv")
+if [[ $r146 == 0 && ! -e $artifact_root && -n $line146 ]] &&
+    "${artifact_sd[@]}" restore "$line146" >/dev/null &&
+    cmp -s "$d/t145-expected" "$artifact_root/task-token.err"; then
+  echo 'PASS T146 token_err_backup_restore'; ok=$((ok+1))
+else echo "FAIL T146: rc=$r146 ledger=$line146"; fi
+
+for ext in md jsonl; do
+  case $ext in
+    md) artifact="$artifact_root/task-token.md"; scenario=T146a;;
+    jsonl) artifact="$token_dir/task-token.jsonl"; scenario=T146b;;
+  esac
+  line=$(awk -F '\t' -v p="$artifact" '$2 == "file" && $3 == p && $8 == "deleted" { n=NR } END { print n }' "$bk/ledger.tsv")
+  if [[ $r146 == 0 && ! -e $artifact && -n $line ]] &&
+      "${artifact_sd[@]}" restore "$line" >/dev/null &&
+      cmp -s "$d/t145-expected.$ext" "$artifact"; then
+    echo "PASS $scenario token_${ext}_backup_restore"; ok=$((ok+1))
+  else echo "FAIL $scenario: rc=$r146 ledger=$line"; fi
+done
+
+printf 'key = "%s"\n' "$s125" > "$artifact_root/secret-token.err"
+printf 'key = "%s"\n' "$s125" > "$token_dir/secret-token.md"
+ledger147=$(wc -l < "$bk/ledger.tsv")
+"${artifact_sd[@]}" file "$token_dir/secret-token.md" >/dev/null 2>&1; rf147=$?
+"${artifact_sd[@]}" dir "$token_dir" >/dev/null 2>&1; rd147=$?
+if [[ $rf147 == 2 && $rd147 == 2 && -f $token_dir/secret-token.md && -f $token_dir/task-token.jsonl ]] &&
+    [[ $(wc -l < "$bk/ledger.tsv") == "$ledger147" ]] &&
+    ! find "$bk/files" -name 'secret-token.md*' | grep -q .; then
+  echo 'PASS T147a secret_token_md_refused'; ok=$((ok+1))
+else echo "FAIL T147a: file=$rf147 dir=$rd147"; fi
+printf 'binary\0output\n' > "$artifact_root/binary-token.err"
+"${artifact_sd[@]}" file "$artifact_root/secret-token.err" >/dev/null 2>&1; r147=$?
+"${artifact_sd[@]}" file "$artifact_root/binary-token.err" >/dev/null 2>&1; r148=$?
+if [[ $r147 == 2 && -f $artifact_root/secret-token.err ]] &&
+    ! find "$bk/files" -name 'secret-token.err*' | grep -q .; then
+  echo 'PASS T147 secret_token_err_refused'; ok=$((ok+1))
+else echo "FAIL T147: rc=$r147"; fi
+if [[ $r148 == 2 && -f $artifact_root/binary-token.err ]]; then
+  echo 'PASS T148 binary_token_err_refused'; ok=$((ok+1))
+else echo "FAIL T148: rc=$r148"; fi
+
+db_dir="$d/db-policy-$$/.agent-work/token-audit"
+mkdir -p "$db_dir" "$d/git-policy-$$/.git"
+printf 'db fixture\n' > "$db_dir/state-token.db"
+printf 'clean sibling\n' > "$db_dir/clean.txt"
+ledger149=$(wc -l < "$bk/ledger.tsv")
+"${artifact_sd[@]}" dir "$d/db-policy-$$" >/dev/null 2>&1; r149=$?
+"$bin/safe-delete" --bk "$bk" dir "$d/git-policy-$$/.git" >/dev/null 2>&1; r150=$?
+if [[ $r149 == 2 && -f $db_dir/state-token.db && -f $db_dir/clean.txt ]] &&
+    [[ $(wc -l < "$bk/ledger.tsv") == "$ledger149" ]] &&
+    ! find "$bk/files" -name 'state-token.db*' | grep -q .; then
+  echo 'PASS T149 db_dir_refused'; ok=$((ok+1))
+else echo "FAIL T149: rc=$r149"; fi
+if [[ $r150 == 2 && -d $d/git-policy-$$/.git ]]; then
+  echo 'PASS T150 git_dir_refused'; ok=$((ok+1))
+else echo "FAIL T150: rc=$r150"; fi
+
+# Use T127's client repo to exercise the exact publication guard.
+routed="$d/route-dir-$$"
+git -C "$d/w127" worktree add -q --detach "$routed" main
+head151=$(git -C "$routed" rev-parse HEAD)
+dirty151=1
+printf 'untracked\n' > "$routed/extra"
+"$bin/safe-delete" --bk "$bk" dir "$routed" >/dev/null 2>&1; ru151=$?
+if [[ $ru151 == 2 && -f $routed/extra ]]; then
+  mv -- "$routed/extra" "$d/route-extra"
+  printf 'modified\n' >> "$routed/clients/x/f"
+  "$bin/safe-delete" --bk "$bk" dir "$routed" >/dev/null 2>&1; rm151=$?
+  git -C "$routed" add clients/x/f
+  "$bin/safe-delete" --bk "$bk" dir "$routed" >/dev/null 2>&1; rs151=$?
+  if [[ $rm151 == 2 && $rs151 == 2 && -f $routed/clients/x/f ]]; then dirty151=0; fi
+fi
+if [[ $dirty151 == 0 ]]; then
+  echo 'PASS T151 dirty_worktree_dir_refused'; ok=$((ok+1))
+else echo 'FAIL T151: dirty worktree refusal'; fi
+
+git -C "$routed" reset -q --hard "$head151"
+refs152=$(git -C "$d/o127.git" for-each-ref)
+"$bin/safe-delete" --bk "$bk" dir "$routed" >/dev/null; r152=$?
+line152=$(awk -F '\t' -v p="$routed" '$2 == "worktree" && $3 == p && $8 == "deleted" { n=NR } END { print n }' "$bk/ledger.tsv")
+if [[ $r152 == 0 && ! -e $routed && -n $line152 ]] &&
+    "$bin/safe-delete" --bk "$bk" restore "$line152" >/dev/null &&
+    [[ $(git -C "$routed" rev-parse HEAD) == "$head151" && $(git -C "$d/o127.git" for-each-ref) == "$refs152" ]] &&
+    cmp -s "$d/w127/clients/x/f" "$routed/clients/x/f"; then
+  echo 'PASS T152 linked_worktree_dir_restore'; ok=$((ok+1))
+else echo "FAIL T152: rc=$r152 ledger=$line152"; fi
+
+unpublished="$d/route-unpublished-$$"
+git -C "$d/w127" worktree add -q --detach "$unpublished" sq/t127
+err153=$("$bin/safe-delete" --bk "$bk" dir "$unpublished" 2>&1); r153=$?
+if [[ $r153 == 2 && $err153 == *'требует публикации'* && -d $unpublished &&
+      $(git -C "$d/o127.git" for-each-ref) == "$refs152" ]]; then
+  echo 'PASS T153 worktree_publication_refused'; ok=$((ok+1))
+else echo "FAIL T153: rc=$r153 $err153"; fi
+
+protected_token_dir="$d/token-ancestor-$$/.agent-work/x/.env-secret/token-y"
+mkdir -p "$protected_token_dir"
+err154=$("${artifact_sd[@]}" dir "$protected_token_dir" 2>&1); r154=$?
+if [[ $r154 == 2 && $err154 == *'запрещённый путь'* && -d $protected_token_dir ]]; then
+  echo 'PASS T154 token_directory_protected_ancestor_refused'; ok=$((ok+1))
+else echo "FAIL T154: rc=$r154 err=$err154"; fi
+
+[[ $ok == 155 ]] || exit 1
 echo "итог: PASS $ok, FAIL 0"
