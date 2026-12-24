@@ -910,6 +910,8 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                 source.seek(0)
             fd = source.fileno()
             script = 'fd=$1; shift; exec "$@" 3<&"$fd"' if record is not None else 'shift; exec "$@" 3<&-'
+            if fault == 'descriptor-directory':
+                script = 'shift; exec "$@" 3<.'
             if closed_stdin:
                 script += ' 0<&-'
             # Standalone probes check verdicts without publishing a revision.
@@ -1301,6 +1303,20 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
     claim('DB claim has no roadmap', None, 1, 'no_roadmap', args=['--session', 'missing'])
     seed_roadmap('db-claim', 19, [])
     claim('DB claim empty roadmap', None, 1, 'no_roadmap', args=read_only)
+    diagnostics = {'CLOSING_DIAGNOSTICS': '1'}
+    claim_args = ['--claim', *read_only]
+    no_table = Path(tmp) / 'no-session-part.db'
+    with closing(sqlite3.connect(no_table)) as db, db:
+        db.execute('CREATE TABLE todo (content TEXT)')
+    for label, path in (('missing database', Path(tmp) / 'absent.db'),
+                        ('unavailable table', no_table)):
+        check('diagnostic claim ' + label,
+              run(claim_args, extra=dict(diagnostics, TODO_GATE_DB=str(path))),
+              (1, '', 'TODO-GATE: DENY reason=db_unreadable\n'))
+    check('diagnostic claim unreadable fd 3',
+          run(claim_args, extra=diagnostics, fault='descriptor-directory'),
+          (2, '', 'TODO-GATE: ERROR reason=source_unavailable\n'))
+    claim('diagnostic claim empty roadmap', None, 1, 'no_roadmap', args=read_only, extra=diagnostics)
     for revision, field, reason in ((20, 'reason', 'missing_reason'),
                                     (21, 'replacement_id', 'invalid_replacement')):
         seed_roadmap('db-claim', revision, [dict(cancelled, **{field: ''})])

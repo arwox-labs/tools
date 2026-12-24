@@ -248,6 +248,45 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
     exit "$rc"
 fi
 project_real=$(realpath -e -- "$project") || exit 2
+card=$(cat -- "$atom") || exit 2
+if ! reason=$(python3 - "$project_real" "$sandbox" "${CODEX_SANDBOX:-$launch_sandbox}" "$write_passport" "${writable_dirs[@]}" 3<<<"$card" <<'PYTHON'
+import hashlib, re, sys
+from pathlib import Path
+project, sandbox, launch, passport, *roots = sys.argv[1:]
+def refuse(reason):
+    print(reason)
+    sys.exit(2)
+section, base, targets, reuse = "", Path(project), [], []
+for raw in open(3, errors="replace"):
+    line = re.sub(r"^[-*]\s+", "", raw.strip())
+    if line.startswith("## "): section = line[3:].strip()
+    if section == "Checks" and (match := re.match(r"(?:\[ \]\s+)?reuse:\s*(.*)", line)): reuse.append(match[1])
+    if section != "Files" or not line or line.startswith(("##", "Read-only:", "Output: final answer is the artifact")): continue
+    if match := re.match(r"Work only in\s*:?\s*`([^`]+)`", line):
+        base = Path(project) / match[1]
+    elif match := re.fullmatch(r"Edit only\s*:?\s*((?:`[^`]+`(?:\s*,\s*(?:and\s+)?|\s+and\s+)?)+)\.?", line):
+        targets.extend(re.findall(r"`([^`]+)`", match[1]))
+    elif match := re.fullmatch(r"(?:`([^`]+)`|([^`]+?))\s+\((edit|create|new)\)", line):
+        targets.append(match[1] or match[2])
+    else: refuse("ambiguous_edit_paths")
+targets = {(base / target).resolve() for target in targets}
+if targets and (launch == "read-only" or (passport and targets != {Path(passport).resolve()}) or sandbox == "read-only"):
+    refuse("readonly_role_edit")
+roots = roots or [project, "/root/workspaces/projects/.beads", *("/root/workspaces/tools/" + name for name in ".beads bin config docs state .agents templates tests".split()), "/root/.local/share/opencode/log", "/root/.config/opencode", "/root/.agents", "/root/.local/state/opencode", "/root/.codex"]
+if not passport and any(not any(target.is_relative_to(Path(root).resolve()) for root in roots) for target in targets):
+    refuse("edit_path_outside_writable")
+if reuse:
+    match = re.fullmatch(r"([^#]+)#([^@\s]+)@([0-9a-fA-F]{64})", reuse[0])
+    if len(reuse) != 1 or not match: refuse("reuse_record_mismatch")
+    record = (Path(project) / match[1]).resolve()
+    if Path(match[1]).is_absolute() or not record.is_relative_to(project): refuse("reuse_record_mismatch")
+    try:
+        data = record.read_bytes() if record.is_file() else b""
+    except OSError: refuse("reuse_record_missing")
+    if not re.search(rb"(?<![\w.-])" + re.escape(match[2].encode()) + rb"(?![\w.-])", data): refuse("reuse_record_missing")
+    if hashlib.sha256(data).hexdigest() != match[3].lower(): refuse("reuse_record_mismatch")
+PYTHON
+); then printf 'RUNNER role=%s rc=2 reason=%s\n' "$role" "${reason:-ambiguous_edit_paths}"; exit 2; fi
 active_key=$(printf '%s\0%s\0%s' "$project_real" "$role" "$atom_sha" | sha256sum | cut -d' ' -f1) || exit 2
 active_lock_dir=$project_real/.agent-work/codex-role-active
 refuse_duplicate_lock_path() {
@@ -311,7 +350,6 @@ if (( ! live_checks )); then
     codex_sandbox_config+=(-c "sandbox_workspace_write.writable_roots=$roots_config")
 fi
 
-card=$(cat "$atom")
 if [[ "$role" == verifier ]]; then
     phpstan_config=$(awk '
         /^## / { in_checks = $0 ~ /^## (Checks|Проверки)([[:space:]]*\([^)]*\))?[[:space:]]*$/; next }

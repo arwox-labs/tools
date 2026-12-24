@@ -347,7 +347,12 @@ def claim():
             raise ClaimSourceError("provider requires a descriptor")
         if nonblank(scope["task"]) and "TODO_GATE_TODOS_JSON" in os.environ:
             raise ClaimSourceError("task claims require a descriptor for supplied records")
-        revision, items = database_roadmap(scope["session"])
+        try:
+            revision, items = database_roadmap(scope["session"])
+        except (OSError, sqlite3.Error):
+            if os.environ.get("CLOSING_DIAGNOSTICS") == "1":
+                return deny("db_unreadable")
+            raise
         if has_unproven_items(scope["session"]):
             return deny("unproven_items")
         if uses_accepted_plan(items):
