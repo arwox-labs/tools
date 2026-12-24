@@ -705,6 +705,10 @@ case "$cmd" in
       [[ $p == /tmp/* && $p != /tmp ]] || refuse "вне /tmp: $p"
       [[ $p/ != */*.db/* ]] || refuse "запрещённый путь: $p"
       check_protected_components "$p"
+      if [[ -f $p && ! -L $p && ${p##*/} == *token* && $p == */.agent-work/* ]]; then
+        mkt || exit 1
+        inventory token "$p" "$tf" || refuse "запрещённый файл: $p"
+      fi
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p")
     done
