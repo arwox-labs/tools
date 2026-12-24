@@ -730,9 +730,11 @@ case "$cmd" in
     [[ $# -ge 1 ]] || refuse 'usage'
     declare -A seen=(); paths=()
     for raw in "$@"; do
-      if [[ -L $raw ]]; then
-        lexical=$(realpath -ms -- "$raw") || refuse "нет пути: $raw"
-        resolved=$(realpath -m -- "$raw") || refuse "нет пути: $raw"
+      link_path=$raw
+      while [[ $link_path == */ ]]; do link_path=${link_path%/}; done
+      if [[ -L $link_path ]]; then
+        lexical=$(realpath -ms -- "$link_path") || refuse "нет пути: $raw"
+        resolved=$(realpath -m -- "$link_path") || refuse "нет пути: $raw"
         if [[ $lexical != "$resolved" && ( ${lexical##*/} == *token* || ${resolved##*/} == *token* ) ]]; then
           refuse "запрещённый симлинк: $raw"
         fi
@@ -775,6 +777,9 @@ case "$cmd" in
         links+=("$entry")
       else
         [[ -e $entry ]] || refuse "неполный обход: $dir"
+        if [[ -f $entry && ! -L $entry && ${entry##*/} == *token* && $entry != */.agent-work/* ]]; then
+          refuse "запрещённый файл: $entry"
+        fi
         check_resolved "$entry"
         if [[ -f $entry ]]; then files+=("$entry"); fi
       fi
