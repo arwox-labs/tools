@@ -157,7 +157,7 @@ $p
   if [[ $file_policy ]]; then
     [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse "файл под $default_bk: $p"
     case "$p/" in
-      */.env*/*|*/*.pem/*|*/*.key/*) refuse "запрещённый путь: $p";;
+      */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*) refuse "запрещённый путь: $p";;
     esac
   fi
   [[ $p == "$self" ]] && refuse "запрещённый файл: $p"
@@ -178,7 +178,7 @@ $p
     *token*)
       if [[ $p == */.agent-work/* ]]; then
         case "$p/" in
-          */.env*/*|*/*.pem/*|*/*.key/*) refuse "запрещённый путь: $p";;
+          */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*) refuse "запрещённый путь: $p";;
         esac
         [[ -d $p && ! -L $p ]] && return 0
         if [[ -z ${token_snapshot[$p]:-} ]]; then
@@ -248,7 +248,7 @@ def blocked(path):
     if not under_artifacts:
         return True
     if any(fnmatch.fnmatchcase(part, pattern)
-           for part in parts for pattern in ('.env*', '*.pem', '*.key')):
+           for part in parts for pattern in ('.env*', '*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*')):
         return True
     return not (stat.S_ISDIR(os.lstat(path).st_mode) or scan_token(path))
 
