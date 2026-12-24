@@ -266,6 +266,11 @@ for raw in open(3, errors="replace"):
         base = Path(project) / match[1]
     elif match := re.fullmatch(r"Edit only\s*:?\s*((?:`[^`]+`(?:\s*,\s*(?:and\s+)?|\s+and\s+)?)+)\.?", line):
         targets.extend(re.findall(r"`([^`]+)`", match[1]))
+    elif line.startswith("Write only:"):
+        write_targets = re.findall(r"`([^`]+)`", line)
+        if not write_targets: refuse("ambiguous_edit_paths")
+        if not passport: refuse("readonly_role_edit")
+        targets.extend(write_targets)
     elif match := re.fullmatch(r"(?:`([^`]+)`|([^`]+?))\s+\((edit|create|new)\)", line):
         targets.append(match[1] or match[2])
     else: refuse("ambiguous_edit_paths")

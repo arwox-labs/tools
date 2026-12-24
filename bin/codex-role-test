@@ -462,6 +462,11 @@ refuses_admission ambiguous_edit_paths builder $'## Files\n- Edit only: allowed/
 refuses_admission readonly_role_edit designer $'## Files\n- `allowed/new.md` (new)'
 refuses_admission readonly_role_edit verifier $'## Files\n- `other.md` (create)' \
     --write-passport "$admission/project/passport.md"
+refuses_admission readonly_role_edit verifier $'## Files\n- Write only: `passport.md` via --write-passport.' \
+    --write-passport "$admission/project/other.md"
+refuses_admission readonly_role_edit builder $'## Files\n- Write only: `passport.md` via --write-passport.'
+refuses_admission ambiguous_edit_paths verifier $'## Files\n- Write only: passport.md via --write-passport.' \
+    --write-passport "$admission/project/passport.md"
 CODEX_SANDBOX=read-only refuses_admission readonly_role_edit builder $'## Files\n- `allowed/new.md` (create)'
 refuses_admission edit_path_outside_writable builder \
     $'## Files\n- Edit only: `allowed/new.md`, `allowed-sibling/new.md`' --writable "$admission/project/allowed"
@@ -485,6 +490,13 @@ for case_role in plan verifier; do
         "$runner" "$case_role" "$tmp/$admission_card.md" --project "$admission/project" --out "$tmp/out" "${admission_args[@]}" 2>&1); rc=$?
     check "$( [[ $rc -eq 0 && -s "$admission/$case_role.args" ]] && echo 1 || echo 0 )" "$admission_card is admitted"
 done
+
+write_card passport-write-only $'## Files\n- Write only: `passport.md` via --write-passport.'
+output=$(CODEX_ARGS_LOG="$admission/passport-write-only.args" PATH="$tmp/bin:$PATH" \
+    "$runner" verifier "$tmp/passport-write-only.md" --project "$admission/project" --out "$tmp/out" \
+    --write-passport "$admission/project/passport.md" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && -s "$admission/passport-write-only.args" ]] && echo 1 || echo 0 )" \
+    'Write only passport is admitted for verifier with the matching --write-passport'
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]
