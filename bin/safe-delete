@@ -10,7 +10,7 @@ allow_tracked_under=
 allow_tracked_segs=
 sandbox=${SAFE_DELETE_SANDBOX:-/root/workspaces/sandbox}
 force_copy=
-ok_repowise=
+declare -A ok_repowise=()
 declare -A nolink=() gblob=() grepo=() gmode=()
 declare -A client_override_blob=() token_snapshot=()
 allow_client_wt=
@@ -124,6 +124,9 @@ check_tree(){
     case "/$e/" in
       */.codex/*|*/.beads/*) refuse "запрещённый сегмент: $e";;
     esac
+    if [[ /$e/ == */.repowise*/* && -z ${ok_repowise[$e]:-} ]]; then
+      refuse "запрещённый сегмент: $e"
+    fi
     check_protected_components "$e"
     if [[ -f $e && ! -L $e && ${e##*/} == *token* ]]; then
       [[ $e == */.agent-work/* ]] || refuse "запрещённый файл: $e"
@@ -171,12 +174,9 @@ check_resolved(){
     [[ -n $allow_client_wt && ${2:-} != link && $lw == 1 ]] || { [[ -n $allow_client_tracked && ${2:-} != link ]] && client_tracked_ok "$p"; } || refuse "запрещённый сегмент: $p"
     client_pins+=("$p")
   fi
-  if [[ /$p/ == */.repowise*/* ]]; then case "
-$ok_repowise
-" in *"
-$p
-"*) ;;
-    *) refuse "запрещённый сегмент: $p";; esac; fi
+  if [[ /$p/ == */.repowise*/* && -z ${ok_repowise[$p]:-} ]]; then
+    refuse "запрещённый сегмент: $p"
+  fi
   [[ $p == "$BK" || $p == "$BK"/* ]] && refuse "файл под $BK: $p"
   if [[ $file_policy ]]; then
     [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse "файл под $default_bk: $p"
@@ -807,12 +807,6 @@ case "$cmd" in
       [[ -n $sha ]] || refuse "нет HEAD worktree: $wt"
       require_clean_worktree
     fi
-    check_tree "$wt"
-    mkt || exit 1
-    find "$wt" -type f -path '*/.agent-work/*' -name '*token*' -print0 >"$tf" || refuse "неполный обход: $wt"
-    while IFS= read -r -d '' f; do
-      check_resolved "$f"
-    done <"$tf"
     mkt || exit 1
     { git -C "$wt" ls-files -z --others &&
       git -C "$wt" ls-files -z --modified &&
@@ -825,8 +819,22 @@ case "$cmd" in
     mkt || exit 1; ff=$tf
     for rel in "${rels[@]}"; do f=$wt/$rel; [[ -f $f && ! -L $f ]] && printf '%s\0' "$f"; done | sort -zu >"$ff"
     mapfile -d '' files <"$ff"
-    ok_repowise=; for f in "${files[@]}"; do [[ $f == "$wt"/.repowise/* ]] && git -C "$wt" check-ignore -q -- "${f#"$wt"/}" 2>/dev/null && ok_repowise+="
-$f"; done
+    for f in "${files[@]}"; do
+      [[ $f == "$wt"/.repowise/* ]] || continue
+      git -C "$wt" check-ignore -q -- "${f#"$wt"/}" 2>/dev/null || continue
+      # The tree walk checks the cache directories as well as the files.
+      entry=$f
+      while [[ $entry != "$wt" && -z ${ok_repowise[$entry]:-} ]]; do
+        ok_repowise[$entry]=1
+        entry=${entry%/*}
+      done
+    done
+    check_tree "$wt"
+    mkt || exit 1
+    find "$wt" -type f -path '*/.agent-work/*' -name '*token*' -print0 >"$tf" || refuse "неполный обход: $wt"
+    while IFS= read -r -d '' f; do
+      check_resolved "$f"
+    done <"$tf"
     resolve_all "${files[@]}"; files=("${rs[@]}")
     git_batch "${files[@]}" || exit 1
     copies=()
