@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 
 async function main() {
   const { setup } = await import("../opencode-plugins/delegation-enforce/index.js");
-  const sessionID = "ses_delegation_enforce_test";
+  const sessionID = "ses_delegationenforce123";
   const overBudget = "session=test shell_budgeted=60 codex=0 verdict=FAIL\nGATE: block delegation audit failed\n";
   const budget25 = overBudget.replace("shell_budgeted=60", "shell_budgeted=25");
   const denial = {
@@ -13,7 +13,7 @@ async function main() {
 
   async function fixture({
     rc = 1, stdout = overBudget, killed = false, offFile = false, env = {},
-    register = async () => {}, getParentID = () => null,
+    register = async () => {}, getParentID = () => null, sessionID: sid = sessionID,
   } = {}) {
     let before;
     const calls = [];
@@ -37,7 +37,12 @@ async function main() {
     assert.equal(typeof before, "function");
     return {
       calls,
-      run: (tool = "shell", command) => before({ tool, sessionID }, { args: { command } }),
+      invoke: async (tool = "shell", command) => {
+        const out = { args: { command } };
+        const result = await before({ tool, sessionID: sid }, out);
+        return { result, out };
+      },
+      run: async (tool = "shell", command) => (await before({ tool, sessionID: sid }, { args: { command } })),
     };
   }
 
@@ -53,8 +58,14 @@ async function main() {
         killSignal: "SIGKILL",
       }]);
       const launch = "/root/workspaces/tools/bin/codex-role builder docs/atom.md";
-      await run("shell", launch);
+      const { out: roleOut } = await fixture().then((f) => f.invoke("shell", launch));
+      assert.equal(roleOut.args.command, `${launch} --opencode-session-id ${sessionID}`);
+      const swarm = "/root/workspaces/tools/bin/codex-swarm --parallel 4 docs/a1.md docs/a2.md";
+      const { out: swarmOut } = await fixture().then((f) => f.invoke("shell", swarm));
+      assert.equal(swarmOut.args.command, swarm);
       await assert.rejects(() => run("shell", launch + " && git status"), denial);
+      const badSession = await fixture({ sessionID: "bad-session" });
+      await assert.rejects(() => badSession.run("shell", launch), { message: "DELEGATION[DENY]: missing or invalid OpenCode session ID" });
       const json = await fixture({ rc: 2, stdout: '{"verdict":"FAIL","codex":0,"shell_budgeted":60}\nGATE: block delegation audit failed\n' });
       await assert.rejects(() => json.run(), denial);
     }],
@@ -63,10 +74,10 @@ async function main() {
       await run();
       assert.equal(calls.length, 1);
     }],
-    ["allows work within budget", async () => {
-      for (const budget of [10, 20]) {
+    ["blocks any remaining shell budget without Codex launches", async () => {
+      for (const budget of [10, 20, 25]) {
         const { run, calls } = await fixture({ stdout: overBudget.replace("=60", `=${budget}`) });
-        await run();
+        await assert.rejects(() => run(), { ...denial, message: denial.message.replace("own_work=60", `own_work=${budget}`) });
         assert.equal(calls.length, 1);
       }
     }],
@@ -129,16 +140,16 @@ async function main() {
       const { run } = await fixture({ stdout: budget25 });
       await assert.rejects(() => run(), { ...denial, message: denial.message.replace("own_work=60", "own_work=25") });
     }],
-    ["allows budget 25 on a child session without Codex launches", async () => {
+    ["allows a child session without Codex launches", async () => {
       const { run, calls } = await fixture({ stdout: budget25, getParentID: () => "ses_parent" });
       for (const tool of ["shell", "bash", "write", "edit", "execute", "subagent", "task"]) {
         assert.equal(await run(tool), null);
       }
       assert.equal(calls.length, 0);
     }],
-    ["allows budget 25 with a shell limit of 30", async () => {
+    ["ignores the legacy shell limit", async () => {
       const { run, calls } = await fixture({ stdout: budget25, env: { DELEGATION_SHELL_LIMIT: "30" } });
-      await run();
+      await assert.rejects(() => run(), { ...denial, message: denial.message.replace("own_work=60", "own_work=25") });
       assert.equal(calls.length, 1);
     }],
   ];
