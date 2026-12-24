@@ -126,6 +126,7 @@ check_tree(){
     esac
     check_protected_components "$e"
     if [[ -f $e && ! -L $e && ${e##*/} == *token* ]]; then
+      [[ $e == */.agent-work/* ]] || refuse "запрещённый файл: $e"
       check_resolved "$e"
     fi
   done <"$tf"
@@ -715,6 +716,9 @@ case "$cmd" in
     declare -A seen=(); cps=()
     for p in "${rs[@]}"; do
       [[ ${seen[$p]:-} ]] && continue
+      if [[ -f $p && ! -L $p && ${p##*/} == *token* && $p != */.agent-work/* ]]; then
+        refuse "запрещённый файл: $p"
+      fi
       seen[$p]=1; check_resolved "$p"; is_cache "$p" || refuse "не кэш: $p"
       tracked_in "$p" && refuse "кэш под git: $p"
       cps+=("$p")
@@ -726,11 +730,19 @@ case "$cmd" in
     [[ $# -ge 1 ]] || refuse 'usage'
     declare -A seen=(); paths=()
     for raw in "$@"; do
-      p=$(realpath -e "$raw") || refuse "нет пути: $raw"
+      if [[ -L $raw ]]; then
+        lexical=$(realpath -ms -- "$raw") || refuse "нет пути: $raw"
+        resolved=$(realpath -m -- "$raw") || refuse "нет пути: $raw"
+        if [[ $lexical != "$resolved" && ( ${lexical##*/} == *token* || ${resolved##*/} == *token* ) ]]; then
+          refuse "запрещённый симлинк: $raw"
+        fi
+      fi
+      p=$(realpath -e -- "$raw") || refuse "нет пути: $raw"
       [[ $p == /tmp/* && $p != /tmp ]] || refuse "вне /tmp: $p"
       [[ $p/ != */*.db/* ]] || refuse "запрещённый путь: $p"
       check_protected_components "$p"
       if [[ -f $p && ! -L $p && ${p##*/} == *token* ]]; then
+        [[ $p == */.agent-work/* ]] || refuse "запрещённый файл: $p"
         check_resolved "$p"
       fi
       [[ ${seen[$p]:-} ]] && continue
