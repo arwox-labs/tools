@@ -205,6 +205,15 @@ $p
         return 0
       fi
       local sg=${self%/*}/secret-gate
+      if [[ $cmd == tmp || $cmd == cache || ${recheck_tokens:-} == 1 ]]; then
+        [[ ! -L $p && -f $p && ${p##*.} =~ ^(js|mjs|cjs|ts|tsx|jsx|py|sh|md|map)$ ]] || refuse "запрещённый файл: $p"
+        if [[ -z ${token_snapshot[$p]:-} ]]; then
+          mkt || exit 1
+          inventory token "$p" "$tf" code || refuse "запрещённый файл: $p"
+          token_snapshot[$p]=$tf
+        fi
+        return 0
+      fi
       if [[ -f $p && ! -L $p && ${p##*.} =~ ^(js|mjs|cjs|ts|tsx|jsx|py|sh|md|map)$ && -x $sg ]] && "$sg" text - <"$p" >/dev/null 2>&1; then :; else refuse "запрещённый файл: $p"; fi;;
   esac
 }
@@ -214,7 +223,7 @@ inventory(){
 import fnmatch, glob, hashlib, json, os, stat, subprocess, sys, tempfile, time
 bk, command, home, mode, *args = sys.argv[1:]
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-def scan_token(path, snapshot=None):
+def scan_token(path, snapshot=None, code=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, 'rb') as stream:
@@ -222,9 +231,10 @@ def scan_token(path, snapshot=None):
             if not stat.S_ISREG(before.st_mode):
                 return False
             data = stream.read()
-            text = data.decode('utf-8')
-            if any(not char.isprintable() and char not in '\t\r\n' for char in text):
-                return False
+            if code is None:
+                text = data.decode('utf-8')
+                if any(not char.isprintable() and char not in '\t\r\n' for char in text):
+                    return False
             gate = os.path.join(os.path.dirname(command), 'secret-gate')
             if subprocess.run([gate, 'text', '-'], input=data, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL).returncode:
@@ -383,8 +393,22 @@ resolve_all(){
 }
 token_unchanged(){
   local path=$1
-  [[ -f $path && ! -L $path ]] && cmp -s -- "$path" "${token_snapshot[$path]}" ||
+  [[ -f $path && ! -L $path && -n ${token_snapshot[$path]:-} ]] && cmp -s -- "$path" "${token_snapshot[$path]}" ||
     refuse "файл изменился между проверкой и удалением: $path"
+}
+token_recheck_tree(){
+  local t=$1 e tf
+  if [[ -n ${token_snapshot[$t]:-} || ( -f $t && ! -L $t && ${t##*/} == *token* ) ]]; then
+    token_unchanged "$t"
+  fi
+  [[ -d $t && ! -L $t ]] || return 0
+  mkt || exit 1
+  find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
+  while IFS= read -r -d '' e; do
+    if [[ -n ${token_snapshot[$e]:-} || ( -f $e && ! -L $e && ${e##*/} == *token* ) ]]; then
+      token_unchanged "$e"
+    fi
+  done <"$tf"
 }
 batch_delete(){
   local p c d k i=0 gi=0 ci=0 gstart=0 dstart=0 a b same ref repo rec stamp lts cdir
@@ -543,10 +567,11 @@ tracked_in(){
   [[ -n $(git -C "$root" ls-files -z -- "$rel") ]]
 }
 cache_del(){
-  local p lts rec
+  local p lts rec recheck_tokens=1
   local -a bl=()
   (($#)) || return 0
   for p in "$@"; do check_tree "$p"; done
+  for p in "$@"; do token_recheck_tree "$p"; done
   rm -r -- "$@" || return 1
   lts=$(date +%Y-%m-%dT%H:%M:%S)
   for p in "$@"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" cache "$p" - - - - deleted; bl+=("$rec"); done
@@ -712,6 +737,7 @@ case "$cmd" in
       seen[$p]=1; paths+=("$p")
     done
     for tp in "${paths[@]}"; do check_tree "$tp"; done
+    for tp in "${paths[@]}"; do token_recheck_tree "$tp"; done
     rm -r -- "${paths[@]}" || exit 1
     lts=$(date +%Y-%m-%dT%H:%M:%S); bl=()
     for tp in "${paths[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" tmp "$tp" - - - - deleted; bl+=("$rec"); done
