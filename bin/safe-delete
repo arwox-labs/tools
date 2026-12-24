@@ -114,6 +114,16 @@ check_protected_components(){
     */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*) refuse "запрещённый путь: $p";;
   esac
 }
+check_tree(){
+  local t=$1 e tf
+  [[ -d $t && ! -L $t ]] || return 0
+  mkt || exit 1
+  find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
+  while IFS= read -r -d '' e; do
+    [[ $e/ != */*.db/* ]] || refuse "запрещённый путь: $e"
+    check_protected_components "$e"
+  done <"$tf"
+}
 check_resolved(){
   p=$1
   local file_policy= roots r okr seg raw=${3:-$1}
@@ -529,6 +539,7 @@ cache_del(){
   local p lts rec
   local -a bl=()
   (($#)) || return 0
+  for p in "$@"; do check_tree "$p"; done
   rm -r -- "$@" || return 1
   lts=$(date +%Y-%m-%dT%H:%M:%S)
   for p in "$@"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" cache "$p" - - - - deleted; bl+=("$rec"); done
@@ -690,15 +701,7 @@ case "$cmd" in
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p")
     done
-    for tp in "${paths[@]}"; do
-      [[ -d $tp && ! -L $tp ]] || continue
-      mkt || exit 1
-      find "$tp" -depth -print0 >"$tf" || refuse "неполный обход: $tp"
-      while IFS= read -r -d '' e; do
-        [[ $e/ != */*.db/* ]] || refuse "запрещённый путь: $e"
-        check_protected_components "$e"
-      done <"$tf"
-    done
+    for tp in "${paths[@]}"; do check_tree "$tp"; done
     rm -r -- "${paths[@]}" || exit 1
     lts=$(date +%Y-%m-%dT%H:%M:%S); bl=()
     for tp in "${paths[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" tmp "$tp" - - - - deleted; bl+=("$rec"); done
@@ -751,6 +754,7 @@ case "$cmd" in
       [[ -n $sha ]] || refuse "нет HEAD worktree: $wt"
       require_clean_worktree
     fi
+    check_tree "$wt"
     mkt || exit 1
     { git -C "$wt" ls-files -z --others &&
       git -C "$wt" ls-files -z --modified &&
