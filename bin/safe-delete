@@ -108,6 +108,12 @@ client_tracked_ok(){
   [[ -n $(git -C "$top" ls-tree -r --name-only HEAD -- "$rel") ]] || return 1
   [[ -n $(git -C "$top" branch -r --contains HEAD 2>/dev/null) ]] || return 1
 }
+check_protected_components(){
+  local p=$1
+  case "/$p/" in
+    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*) refuse "запрещённый путь: $p";;
+  esac
+}
 check_resolved(){
   p=$1
   local file_policy= roots r okr seg raw=${3:-$1}
@@ -156,13 +162,10 @@ $p
   [[ $p == "$BK" || $p == "$BK"/* ]] && refuse "файл под $BK: $p"
   if [[ $file_policy ]]; then
     [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse "файл под $default_bk: $p"
-    case "$p/" in
-      */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*) refuse "запрещённый путь: $p";;
-    esac
   fi
   [[ $p == "$self" ]] && refuse "запрещённый файл: $p"
   [[ $p/ != */*.db/* ]] || refuse "запрещённый путь: $p"
-  [[ ${p##*/} == .env* || ${p##*/} == *.pem || ${p##*/} == *.key ]] && refuse "запрещённый файл: $p"
+  check_protected_components "$p"
   case $p in "$HOME"/.config/gh|"$HOME"/.config/gh/*|"$HOME"/.config/yandex-cloud|"$HOME"/.config/yandex-cloud/*|"$HOME"/.config/gcloud|"$HOME"/.config/gcloud/*) refuse "запрещённый сегмент: $p";; esac
   if [[ $raw != "$p" && ( ${raw##*/} == *token* || ${p##*/} == *token* || $raw == */ ) ]]; then
     local lexical
@@ -174,12 +177,8 @@ $p
     fi
   fi
   case ${p##*/} in
-    auth.json|hosts.yml|credentials*) refuse "запрещённый файл: $p";;
     *token*)
       if [[ $p == */.agent-work/* ]]; then
-        case "$p/" in
-          */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*) refuse "запрещённый путь: $p";;
-        esac
         [[ -d $p && ! -L $p ]] && return 0
         if [[ -z ${token_snapshot[$p]:-} ]]; then
           mkt || exit 1
@@ -235,7 +234,8 @@ def blocked(path):
     under_artifacts = '.agent-work' in parts[:-1]
     if (any(p in {'secrets', 'hh-scoring', '.codex', '.git', '.beads'} or p.startswith('.repowise') for p in parts)
             or ('clients' in parts and not under_artifacts)
-            or any(fnmatch.fnmatchcase(name, pattern) for pattern in ('.env*', '*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*'))
+            or any(fnmatch.fnmatchcase(part, pattern) for part in parts
+                   for pattern in ('.env*', '*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*'))
             or any(p.endswith('.db') for p in parts)
             or path == command or path == bk or path.startswith(bk + '/')
             or any(path == p or path.startswith(p + '/') for p in
@@ -246,9 +246,6 @@ def blocked(path):
     if 'token' not in name:
         return False
     if not under_artifacts:
-        return True
-    if any(fnmatch.fnmatchcase(part, pattern)
-           for part in parts for pattern in ('.env*', '*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*')):
         return True
     return not (stat.S_ISDIR(os.lstat(path).st_mode) or scan_token(path))
 
@@ -688,6 +685,7 @@ case "$cmd" in
     for raw in "$@"; do
       p=$(realpath -e "$raw") || refuse "нет пути: $raw"
       [[ $p == /tmp/* && $p != /tmp ]] || refuse "вне /tmp: $p"
+      check_protected_components "$p"
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p")
     done
