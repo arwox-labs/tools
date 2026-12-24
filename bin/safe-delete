@@ -690,6 +690,15 @@ case "$cmd" in
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p")
     done
+    for tp in "${paths[@]}"; do
+      [[ -d $tp && ! -L $tp ]] || continue
+      mkt || exit 1
+      find "$tp" -depth -print0 >"$tf" || refuse "неполный обход: $tp"
+      while IFS= read -r -d '' e; do
+        [[ $e/ != */*.db/* ]] || refuse "запрещённый путь: $e"
+        check_protected_components "$e"
+      done <"$tf"
+    done
     rm -r -- "${paths[@]}" || exit 1
     lts=$(date +%Y-%m-%dT%H:%M:%S); bl=()
     for tp in "${paths[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" tmp "$tp" - - - - deleted; bl+=("$rec"); done
