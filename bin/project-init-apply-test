@@ -1,0 +1,554 @@
+#!/usr/bin/env bash
+set -u
+
+bin=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+python3 - "$bin" "$tmp" <<'PY'
+import copy
+from dataclasses import dataclass
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+
+BIN, TEMP = map(Path, sys.argv[1:])
+GITLEAKS = Path("/root/.local/bin/gitleaks")
+PASSPORT = "docs/passport/init.md"
+CONTRACT = "/root/workspaces/projects/docs/plans/2026-12-06-init-contract.md"
+FILES = {"README.md": b"# Test starter\n", "src/app.py": b"VALUE = 1\n"}
+# A deliberately synthetic value for the scanner's GitHub-token rule.
+SYNTHETIC = b"ghp_" + b"f82jZAy0XNc6v9MY3AEmm67j5SEsZJwHQxV1"
+ENV = dict(os.environ, PATH=f"{GITLEAKS.parent}:/usr/bin:/bin",
+           PYTHONDONTWRITEBYTECODE="1", PROJECT_INIT_ALLOW_OVERRIDE="1",
+           LOCAL_RULES_ALLOW="", TMPDIR=str(TEMP))
+
+# Inject a failing final checker after observing the manifest files and new
+# passport on disk. A separate process can then make a foreign edit before
+# rollback. All earlier checker calls and the apply transaction are real.
+FINAL_CHECK_FAULT = r"""
+import json, os, subprocess, sys
+from pathlib import Path
+import runpy
+
+mode, root, apply = sys.argv[1:4]
+root = Path(root)
+sys.argv = [apply, *sys.argv[4:]]
+run = subprocess.run
+program = runpy.run_path(apply)
+
+def checked(command, *args, **kwargs):
+    if Path(command[0]).name == "project-init-check" and (root / "src/app.py").is_file():
+        assert (root / "README.md").is_file()
+        assert "sha256" in (root / "docs/passport/init.md").read_text()
+        if mode == "foreign":
+            run([sys.executable, "-c",
+                 "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('foreign edit\\n')",
+                 str(root / "src/app.py")], check=True)
+        Path(os.environ["FINAL_CHECK_SEEN"]).touch()
+        return subprocess.CompletedProcess(command, 1, json.dumps({"verdict": "NEEDS"}).encode())
+    return run(command, *args, **kwargs)
+
+subprocess.run = checked
+sys.exit(program["main"]())
+"""
+
+# Feed a redirect to the real urllib redirect handler without opening a socket.
+OFFLINE_REDIRECT = r"""
+from email.message import Message
+from io import BytesIO
+import os
+from pathlib import Path
+import runpy
+import sys
+from urllib import request
+from urllib.response import addinfourl
+
+def respond(handler, req):
+    marker = Path(os.environ["REDIRECT_REQUESTS"])
+    with marker.open("a") as log:
+        log.write(req.full_url + "\n")
+    headers = Message()
+    headers["Location"] = "https://outside.invalid/archive.tar.gz"
+    response = addinfourl(BytesIO(), headers, req.full_url, 302)
+    response.msg = "Found"
+    return response
+
+request.HTTPHandler.http_open = respond
+request.HTTPSHandler.https_open = respond
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def digest(value):
+    return sha(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+def snapshot(root):
+    """Record all fixture paths, directory and file modes, and file bytes."""
+    records = {}
+    for path in sorted(root.rglob("*")):
+        mode = path.lstat().st_mode
+        records[path.relative_to(root).as_posix()] = (
+            mode, path.read_bytes() if stat.S_ISREG(mode) else None)
+    return records
+
+
+def write_times(root):
+    times = {}
+    for path in (root, *root.rglob("*")):
+        info = path.lstat()
+        times[path] = (info.st_mtime_ns, info.st_ctime_ns)
+    return times
+
+
+def plan_id(root, entry):
+    rows = []
+    for path, (mode, data) in snapshot(root).items():
+        if stat.S_ISREG(mode):
+            rows.append([path, "file", len(data), sha(data)])
+        elif stat.S_ISDIR(mode):
+            rows.append([path, "dir", 0, None])
+        else:
+            raise ValueError(f"Unexpected binding fixture path: {path}")
+    return digest({
+        "root": str(root), "root_id": hashlib.sha1(str(root).encode()).hexdigest(),
+        "starter": entry["key"], "version": entry["version"],
+        "archive_sha256": entry["archive_sha256"], "manifest_sha256": digest(entry["manifest"]),
+        "checked": entry["checked"], "snapshot_sha256": digest(sorted(rows)),
+    })
+
+
+def consent(root, plan):
+    return f"Применить показанный стартер в проекте `{root}` по плану `{plan}`"
+
+
+def archive_file(path, files, extra=None):
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in files.items():
+            if isinstance(data, tarfile.TarInfo):
+                archive.addfile(data)
+                continue
+            entry = tarfile.TarInfo(f"fixture/{name}")
+            entry.mode = 0o644
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+        if extra is not None:
+            archive.addfile(extra[0], io.BytesIO(extra[1]))
+
+
+@dataclass
+class Fixture:
+    work: Path
+    root: Path
+    archive: Path
+    entry: dict
+    plan: str
+
+    def command(self, *, entry=None, starter="fixture", plan=None, approval=None,
+                omit_consent=False, without_archive=False):
+        catalog = self.work / "starters.json"
+        catalog.write_text(json.dumps({
+            "schema_version": 1, "starters": {"fixture": self.entry if entry is None else entry},
+        }))
+        plan = self.plan if plan is None else plan
+        args = [BIN / "project-init-apply", "--root", self.root, "--starter", starter,
+                "--plan", plan, "--state-root", self.work / "state", "--starters", catalog]
+        if not without_archive:
+            args.extend(["--archive", self.archive])
+        if not omit_consent:
+            args.extend(["--consent", consent(self.root, plan) if approval is None else approval])
+        return args
+
+
+def run(args, env=ENV):
+    return subprocess.run(args, env=env, capture_output=True, timeout=30, check=False)
+
+
+class ApplyTests(unittest.TestCase):
+    def assert_status(self, root, verdict="READY", code=0):
+        result = run([BIN / "project-init-check", "--status-json", root])
+        self.assertEqual(result.returncode, code)
+        self.assertEqual(json.loads(result.stdout)["verdict"], verdict)
+
+    def root(self, work, stack="python"):
+        root = work / "project"
+        (root / "docs/passport").mkdir(parents=True)
+        (root / PASSPORT).write_bytes((BIN.parent / "templates/project-init-passport.md").read_bytes())
+        (root / PASSPORT).chmod(0o640)
+        (root / "AGENTS.md").write_text(
+            f"## Local rules (contract v1)\n- global: {CONTRACT}@1\n"
+            "- check: test -s AGENTS.md\n- never-copy: ./protected\n")
+        result = run([BIN / "init-flag", "write", root, "--contract", "1", "--stack", stack])
+        self.assertEqual(result.returncode, 0)
+        self.assert_status(root)
+        return root
+
+    def fixture(self, files=None, extra=None, *, stack="python", archive_files=None):
+        files = FILES if files is None else files
+        work = Path(tempfile.mkdtemp(dir=TEMP))
+        root = self.root(work, stack)
+        archive = work / "fixture.tar.gz"
+        archive_file(archive, files if archive_files is None else archive_files, extra)
+        data = archive.read_bytes()
+        entry = {
+            "key": "fixture", "name": "Synthetic starter", "version": "1.2.3",
+            "release_url": "https://starter.invalid/releases/1.2.3",
+            "archive_url": "https://starter.invalid/archive/1.2.3.tar.gz",
+            "archive_sha256": sha(data), "archive_bytes": len(data), "checked": "2026-12-23",
+            "manifest": [{"path": name, "bytes": len(content), "sha256": sha(content), "mode": 0o640}
+                         for name, content in sorted(files.items())],
+        }
+        return Fixture(work, root, archive, entry, plan_id(root, entry))
+
+    def result(self, proc, code, result, reason, created=0, rollback="none"):
+        self.assertEqual(len(proc.stdout.splitlines()), 1)
+        payload = json.loads(proc.stdout)
+        self.assertEqual((proc.returncode, payload["result"], payload["reason"],
+                          payload["created"], payload["rollback"]),
+                         (code, result, reason, created, rollback))
+        return payload
+
+    def refuse(self, fixture, code, reason, env=ENV, launcher=(), **options):
+        before = snapshot(fixture.root)
+        times = write_times(fixture.root)
+        proc = run([*launcher, *fixture.command(**options)], env=env)
+        self.assertTrue(SYNTHETIC not in proc.stdout and SYNTHETIC not in proc.stderr,
+                        "Synthetic scanner value leaked into process output")
+        self.result(proc, code, "REFUSED", reason)
+        self.assertEqual(proc.stderr, b"")
+        self.assertEqual(snapshot(fixture.root), before)
+        self.assertEqual(write_times(fixture.root), times)
+        return proc
+
+    def assert_applied(self, fixture, before):
+        after = snapshot(fixture.root)
+        new_dirs = {parent.as_posix() for name in FILES for parent in Path(name).parents
+                    if parent != Path(".") and parent.as_posix() not in before}
+        self.assertEqual(set(after) - set(before), set(FILES) | new_dirs)
+        for name, record in before.items():
+            if name != PASSPORT:
+                self.assertEqual(after[name], record, name)
+        for row in fixture.entry["manifest"]:
+            name = row["path"]
+            self.assertEqual(after[name], (stat.S_IFREG | row["mode"], FILES[name]))
+        self.assertEqual(after[PASSPORT][0], before[PASSPORT][0])
+        entry = fixture.entry
+        row = (f"| {entry['name']} | {entry['name']} {entry['version']} | {entry['version']} | "
+               f"{entry['release_url']} | {entry['archive_url']}; sha256 {entry['archive_sha256']}; "
+               f"checked {entry['checked']}; plan {fixture.plan} |")
+        passport = after[PASSPORT][1]
+        self.assertEqual(passport.splitlines().count(row.encode()), 1)
+        self.assertEqual(passport.replace(row.encode() + b"\n", b"", 1), before[PASSPORT][1])
+        self.assertEqual(sum(line.startswith(b"## ") for line in passport.splitlines()), 11)
+        self.assert_status(fixture.root)
+
+    def test_1_preview_full_and_consent(self):
+        fixture = self.fixture()
+        root = fixture.root
+        before = snapshot(root)
+        times = write_times(root)
+        preview = run([BIN / "project-init-run", "--upgrade", "--root", root,
+                       "--state-root", fixture.work / "preview-state"])
+        self.assertEqual(preview.returncode, 0)
+        report = json.loads(preview.stdout)
+        self.assertEqual((report["mode"], report["verdict"]), ("UPGRADE", "READY"))
+        self.assertEqual(snapshot(root), before)
+        self.assertEqual(write_times(root), times)
+        self.assertFalse((root / ".agent/scratch").exists())
+        self.assertFalse((fixture.work / "preview-state").exists())
+        self.refuse(fixture, 2, "invalid_arguments", omit_consent=True)
+        self.refuse(fixture, 2, "consent_mismatch", approval="FULL")
+        self.refuse(fixture, 2, "allowlist_invalid", starter="unpinned")
+        self.assertFalse((fixture.work / "state").exists())
+
+        full_root = fixture.work / "empty"
+        full_root.mkdir()
+        (full_root / "AGENTS.md").write_bytes((root / "AGENTS.md").read_bytes())
+        full = run([BIN / "project-init-run", "--root", full_root, "--state-root",
+                    fixture.work / "full-state"], env=dict(ENV, LOCAL_RULES_ALLOW=str(full_root)))
+        self.assertEqual(full.returncode, 0)
+        header = next(line for line in full.stdout.decode().splitlines() if line.startswith("PROJECT-INIT "))
+        self.assertIn("mode=FULL verdict=NEEDS class=EMPTY", header)
+        artifacts = Path(header.split(" artifacts=", 1)[1])
+        self.assertTrue((artifacts / "scaffold-plan.md").is_file())
+        self.assertFalse(any((full_root / path).exists() for path in FILES))
+
+    def preview_apply_fixture(self):
+        fixture = self.fixture(stack="fastapi")
+        preview_bin = fixture.work / "preview-bin"
+        preview_bin.mkdir()
+        # Preview resolves its catalog beside the runner. Copy the CLI unchanged.
+        for name in ("project-init-run", "_project_init_upgrade.py", "project-init-apply"):
+            shutil.copy2(BIN / name, preview_bin)
+        fixture.entry["key"] = "fastapi"
+        catalog = preview_bin / "project-init-starters.json"
+        catalog.write_text(json.dumps({
+            "schema_version": 1, "starters": {"fastapi": fixture.entry},
+        }))
+
+        # CLI: project-init-run --upgrade --root DIR (bin/project-init-run:10,40,43).
+        preview = run([preview_bin / "project-init-run", "--upgrade", "--root", fixture.root])
+        self.assertEqual(preview.returncode, 0, (preview.stdout, preview.stderr))
+        report = json.loads(preview.stdout)
+        self.assertEqual((report["mode"], report["verdict"]), ("UPGRADE", "READY"))
+        proposal, = [item for item in report["items"] if item.get("starter", {}).get("key") == "fastapi"]
+        fixture.plan = proposal["plan_id"]
+        self.assertIsInstance(fixture.plan, str)
+        self.assertRegex(fixture.plan, r"\A[0-9a-f]{64}\Z")
+        self.assertEqual(proposal["starter"]["created_paths"], sorted(FILES))
+
+        # bin/project-init-apply:690-696 defines the CLI used below.
+        # bin/project-init-apply:589 requires the exact consent literal:
+        # Применить показанный стартер в проекте `<root>` по плану `<plan>`
+        args = [BIN / "project-init-apply", "--root", fixture.root,
+                "--starter", proposal["starter"]["key"], "--plan", fixture.plan,
+                "--archive", fixture.archive, "--state-root", fixture.work / "state",
+                "--starters", catalog, "--consent", consent(fixture.root, fixture.plan)]
+        return fixture, args
+
+    def assert_preview_apply_refused(self, fixture, args, reason):
+        before = snapshot(fixture.root)
+        times = write_times(fixture.root)
+        trace = TEMP / f"{fixture.work.name}.trace"
+        proc = run(["strace", "-f", "-qq", "-s", "4096", "-e", "trace=%file,%network",
+                    "-e", "inject=socket:error=EPERM", "-o", trace, *args])
+        self.result(proc, 2, "REFUSED", reason)
+        self.assertEqual(proc.stderr, b"")
+        calls = [line.split(maxsplit=1)[-1] for line in trace.read_text().splitlines()]
+        archive_access = [call for call in calls if f'"{fixture.archive}"' in call
+                          and not call.startswith(("execve(", "execveat("))]
+        self.assertEqual(archive_access, [], "Refused apply accessed the local archive")
+        network = [call for call in calls if call.startswith(("socket(AF_INET", "connect("))]
+        self.assertEqual(network, [], "Refused apply attempted network access")
+        self.assertEqual(snapshot(fixture.root), before)
+        self.assertEqual(write_times(fixture.root), times)
+        self.assertFalse((fixture.work / "state").exists(), "Refused apply wrote to --state-root")
+
+    def test_preview_plan_applies_with_exact_consent(self):
+        fixture, args = self.preview_apply_fixture()
+        before = snapshot(fixture.root)
+        payload = self.result(run(args), 0, "APPLIED", "applied", created=len(FILES))
+        self.assertEqual((payload["plan_id"], payload["starter"]), (fixture.plan, "fastapi"))
+        self.assert_applied(fixture, before)
+
+    def test_preview_plan_refused_after_project_change(self):
+        fixture, args = self.preview_apply_fixture()
+        rules = fixture.root / "AGENTS.md"
+        rules.write_bytes(rules.read_bytes() + b"\n# Changed after preview\n")
+        self.assert_status(fixture.root)
+        self.assert_preview_apply_refused(fixture, args, "plan_mismatch")
+
+    def test_preview_plan_refused_with_altered_consent(self):
+        fixture, args = self.preview_apply_fixture()
+        args[-1] += "."
+        self.assert_preview_apply_refused(fixture, args, "consent_mismatch")
+
+    def test_2_apply_and_repeat(self):
+        # An extra ordinary archive member must never reach the project.
+        extra = tarfile.TarInfo("fixture/unlisted.txt")
+        extra.size = 1
+        fixture = self.fixture(extra=(extra, b"x"))
+        before = snapshot(fixture.root)
+        args = fixture.command()
+        first = self.result(run(args), 0, "APPLIED", "applied", created=len(FILES))
+        self.assertEqual((first["plan_id"], first["starter"], first["version"]),
+                         (fixture.plan, "fixture", fixture.entry["version"]))
+        self.assert_applied(fixture, before)
+        applied = snapshot(fixture.root)
+        times = write_times(fixture.root)
+        self.result(run(args), 0, "REPEATED", "repeated")
+        self.assertEqual(snapshot(fixture.root), applied)
+        self.assertEqual(write_times(fixture.root), times)
+
+    def test_3_state_refusals(self):
+        for state in ("nonempty", "late destination", "OFF", "INVALID", "CONFLICT"):
+            with self.subTest(state=state):
+                fixture = self.fixture()
+                root = fixture.root
+                if state in ("nonempty", "late destination"):
+                    (root / ("other.txt" if state == "nonempty" else "README.md")).write_text("foreign")
+                elif state == "OFF":
+                    (root / ".agent/init.off").touch()
+                    self.assert_status(root, state, 4)
+                elif state == "INVALID":
+                    (root / ".agent/project-init.json").write_text('{"unknown": true}')
+                    self.assert_status(root, state, 2)
+                else:
+                    (root / ".agent/init.json").write_text("{")
+                    self.assert_status(root, state, 3)
+                reason = "not_ready" if state in ("INVALID", "CONFLICT") else "not_empty"
+                self.refuse(fixture, 3, reason)
+        fixture = self.fixture()
+        other_root = self.root(fixture.work / "other")
+        other_plan = plan_id(other_root, fixture.entry)
+        self.refuse(fixture, 2, "consent_mismatch", approval=consent(other_root, other_plan))
+        self.refuse(fixture, 2, "consent_mismatch", approval=consent(fixture.root, other_plan))
+        self.refuse(fixture, 2, "plan_mismatch", plan=other_plan)
+
+    def test_3_concurrent_applies(self):
+        fixture = self.fixture()
+        before = snapshot(fixture.root)
+        args = fixture.command()
+        fake_bin = fixture.work / "bin"
+        fake_bin.mkdir()
+        scanner = fake_bin / "gitleaks"
+        scanner.write_text(
+            '#!/bin/sh\nmarkers=$(dirname "$0")/..\n: > "$markers/entered"\n'
+            'for n in $(seq 1 200); do\n'
+            '  if [ -f "$markers/release" ]; then exec /root/.local/bin/gitleaks "$@"; fi\n'
+            '  sleep 0.05\ndone\nexit 2\n')
+        scanner.chmod(0o700)
+        entered, release = (fixture.work / name for name in ("entered", "release"))
+        env = dict(ENV, PATH=f"{fake_bin}:{ENV['PATH']}")
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+            try:
+                deadline = time.monotonic() + 8
+                while not entered.exists() and first.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(entered.exists(), "First apply did not reach the scanner")
+                second = run(args, env=env)
+                self.assertIn(second.returncode, (3, 4, 5))
+                self.assertEqual(json.loads(second.stdout)["result"], "REFUSED")
+                self.assertEqual(json.loads(second.stdout)["created"], 0)
+                self.assertEqual(snapshot(fixture.root), before)
+            finally:
+                release.touch()
+                stdout, stderr = first.communicate(timeout=15)
+        self.result(subprocess.CompletedProcess(args, first.returncode, stdout, stderr),
+                    0, "APPLIED", "applied", created=len(FILES))
+        self.assert_applied(fixture, before)
+
+    def test_4_archive_and_scanner_refusals(self):
+        fixture = self.fixture()
+        for field in ("version", "archive_sha256"):
+            with self.subTest(missing=field):
+                entry = dict(fixture.entry)
+                del entry[field]
+                self.refuse(fixture, 2, "allowlist_invalid", entry=entry)
+        for path in ("scripts/setup.sh", "hooks/post-checkout", ".env"):
+            with self.subTest(forbidden=path):
+                entry = copy.deepcopy(fixture.entry)
+                entry["manifest"][0]["path"] = path
+                self.refuse(fixture, 2, "allowlist_invalid", entry=entry)
+        requests = fixture.work / "requests"
+        launcher = (sys.executable, "-c", OFFLINE_REDIRECT)
+        redirect_env = dict(ENV, REDIRECT_REQUESTS=str(requests))
+        self.refuse(fixture, 2, "allowlist_invalid", launcher=launcher, env=redirect_env,
+                    entry=dict(fixture.entry, archive_url="http://starter.invalid/archive.tar.gz"),
+                    without_archive=True)
+        self.assertFalse(requests.exists())
+        self.refuse(fixture, 4, "archive_download_failed", launcher=launcher, env=redirect_env,
+                    without_archive=True)
+        self.assertEqual(requests.read_text().splitlines(), [fixture.entry["archive_url"]])
+        for field, value in (("archive_sha256", "0" * 64),
+                             ("archive_bytes", fixture.entry["archive_bytes"] + 1)):
+            with self.subTest(mismatch=field):
+                entry = dict(fixture.entry, **{field: value})
+                self.refuse(fixture, 4, "archive_mismatch", entry=entry,
+                            plan=plan_id(fixture.root, entry))
+        for name in ("fixture/../escaped.txt", str(TEMP / "absolute.txt")):
+            for kind in (tarfile.REGTYPE, tarfile.SYMTYPE):
+                with self.subTest(member=name, kind=kind):
+                    member = tarfile.TarInfo(name)
+                    member.type = kind
+                    if kind == tarfile.SYMTYPE:
+                        member.linkname = "README.md"
+                    unsafe = self.fixture(extra=(member, b""))
+                    self.refuse(unsafe, 4, "unsafe_archive")
+        secret = self.fixture(files={"token.txt": SYNTHETIC + b"\n"})
+        self.refuse(secret, 4, "secret_detected")
+        fake_bin = fixture.work / "scanner-error"
+        fake_bin.mkdir()
+        scanner = fake_bin / "gitleaks"
+        scanner.write_text("#!/bin/sh\nexit 2\n")
+        scanner.chmod(0o700)
+        self.refuse(fixture, 4, "scanner_error", env=dict(ENV, PATH=f"{fake_bin}:{ENV['PATH']}"))
+
+    def test_4_archive_skips_unlisted_symlink_and_directory(self):
+        link = tarfile.TarInfo("fixture/link.txt")
+        link.type = tarfile.SYMTYPE
+        link.linkname = str(TEMP / "missing-target")
+        directory = tarfile.TarInfo("fixture/unlisted")
+        directory.type = tarfile.DIRTYPE
+        fixture = self.fixture(archive_files={**FILES, "unlisted": directory}, extra=(link, b""))
+        before = snapshot(fixture.root)
+        self.result(run(fixture.command()), 0, "APPLIED", "applied", created=len(FILES))
+        self.assert_applied(fixture, before)
+        with self.assertRaises(FileNotFoundError):
+            (fixture.root / "link.txt").lstat()
+
+    def test_4_archive_rejects_nonregular_manifest_members(self):
+        directory = tarfile.TarInfo("fixture/src")
+        directory.type = tarfile.DIRTYPE
+        for path, kind in (("README.md", tarfile.SYMTYPE), ("README.md", tarfile.FIFOTYPE),
+                           ("README.md", tarfile.DIRTYPE), ("src", tarfile.SYMTYPE)):
+            with self.subTest(path=path, kind=kind):
+                replacement = tarfile.TarInfo(f"fixture/{path}")
+                replacement.type = kind
+                if kind == tarfile.SYMTYPE:
+                    replacement.linkname = "other"
+                fixture = self.fixture(archive_files={"src": directory, **FILES, path: replacement})
+                self.refuse(fixture, 4, "unsafe_archive")
+
+    def test_5_passport_error(self):
+        fixture = self.fixture()
+        passport = fixture.root / PASSPORT
+        passport.write_bytes(passport.read_bytes() + b"\n## Invalid additional section\n")
+        fixture.plan = plan_id(fixture.root, fixture.entry)
+        self.assert_status(fixture.root)
+        self.refuse(fixture, 5, "passport_invalid")
+
+    def test_5_rollback_and_retry(self):
+        for mode, code, reason, rollback in (
+                ("clean", 5, "final_not_ready", "complete"),
+                ("foreign", 6, "rollback_incomplete", "incomplete")):
+            with self.subTest(mode=mode):
+                fixture = self.fixture()
+                before = snapshot(fixture.root)
+                marker = fixture.work / "final-check"
+                args = fixture.command()
+                proc = run([sys.executable, "-c", FINAL_CHECK_FAULT, mode, fixture.root, *args],
+                           env=dict(ENV, FINAL_CHECK_SEEN=str(marker)))
+                self.assertTrue(marker.exists(), "Final checker did not observe the staged writes")
+                self.result(proc, code, "REFUSED", reason, rollback=rollback)
+                if mode == "clean":
+                    self.assertEqual(snapshot(fixture.root), before)
+                    self.result(run(args), 0, "APPLIED", "applied", created=len(FILES))
+                    self.assert_applied(fixture, before)
+                    applied = snapshot(fixture.root)
+                    self.result(run(args), 0, "REPEATED", "repeated")
+                    self.assertEqual(snapshot(fixture.root), applied)
+                else:
+                    self.assertEqual(snapshot(fixture.root), {
+                        **before, "src": (stat.S_IFDIR | 0o700, None),
+                        "src/app.py": (stat.S_IFREG | 0o640, b"foreign edit\n"),
+                    })
+                    incomplete = snapshot(fixture.root)
+                    self.result(run(args), 6, "REFUSED", "rollback_incomplete", rollback="incomplete")
+                    self.assertEqual(snapshot(fixture.root), incomplete)
+
+
+if not os.access(GITLEAKS, os.X_OK):
+    sys.exit(f"project-init-apply-test: required scanner is unavailable at {GITLEAKS}")
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(ApplyTests)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+failed = len(result.failures) + len(result.errors)
+print(f"project-init-apply-test: {result.testsRun - failed} passed, {failed} failed")
+sys.exit(0 if result.wasSuccessful() else 1)
+PY

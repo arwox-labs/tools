@@ -1,6 +1,6 @@
 ---
 name: project-init
-description: Use when a project lacks `.agent/init.json` on entry or its contract version has changed; command forms: no arguments (FULL), `--dry-run` (read-only analysis), and `--logs [card.json]` (submit a proposal).
+description: Use when a project lacks `.agent/init.json` on entry or its contract version has changed. Use `project-init-run --upgrade` for read-only proposals for an initialized project.
 metadata:
   version: "5.0"
 ---
@@ -15,7 +15,7 @@ The `project-init` command has exactly 3 forms:
 - The sole argument `--dry-run`: read-only project analysis.
 - `--logs [card.json]`: submit 1 proposal card.
 
-The `project-init-run` runner has exactly 2 modes: `FULL` (no arguments) and `--dry-run`. The `--logs [card.json]` form belongs to the command, not the runner.
+The `project-init-run` runner has 3 modes: `FULL` (no arguments), `--dry-run`, and `--upgrade`. Use the separate `--logs [card.json]` command form to submit a card.
 
 Any other argument, repeated `--dry-run`, combination of `--logs` and `--dry-run`, or second path is an error. Validate the entire argument list before questions, analysis with side effects, or writes; on error, immediately state the allowed interface.
 
@@ -24,7 +24,31 @@ Do not change project contents except for permitted metadata writes. The 1 excep
 ## Artifact boundary and identifier
 
 The authoritative list of checks is `references/checks.tsv`; `/root/workspaces/tools/bin/project-init-checks` prints the count.
-The project is only the current directory (`.`). From the project root, run `/root/workspaces/tools/bin/project-init-run` with no arguments or with the sole argument `--dry-run`. The runner accepts only `--dry-run`; `--root` and `--state-root` exist exclusively for tests and are available only with `PROJECT_INIT_ALLOW_OVERRIDE=1`. Never set this variable for a user run. Read `PROJECT-INIT mode=.. verdict=.. class=.. artifacts=..`, `REUSED from=..` (if present), and the final `PASSPORT:` line; use the printed `artifacts` path. The runner creates and reuses artifacts. Never manually write `report.md` or `proposal.json`.
+The project is only the current directory (`.`). Run `/root/workspaces/tools/bin/project-init-run` from that directory. The `--root` and `--state-root` overrides are available only with `PROJECT_INIT_ALLOW_OVERRIDE=1`. Never set this variable for a user run. For FULL and dry-run, read `PROJECT-INIT mode=.. verdict=.. class=.. artifacts=..`, `REUSED from=..` (if present), and the final `PASSPORT:` line. Use the printed `artifacts` path when available. Never manually write `report.md` or `proposal.json`.
+
+## Read-only upgrade proposals
+
+Run `/root/workspaces/tools/bin/project-init-run --upgrade` from the directory to review. Upgrade uses the canonical root and requires no `LOCAL_RULES_ALLOW` entry. FULL still requires authorization. Repeating `--upgrade` or combining it with `--dry-run` or `--logs` prints usage to stderr and exits `2`.
+
+Upgrade checks the installed checker’s `--status-json` verdict, reasons, and exit code against the state and exit code from `init-flag check`. It returns 1 JSON object on stdout.
+
+| Result | Exit | JSON outcome |
+|---|---:|---|
+| Checker `OFF` | `4` | `error: off` |
+| Checker `INVALID` | `2` | `error: invalid` |
+| Checker `CONFLICT` | `3` | `error: conflict` |
+| Checker error, unknown state, inconsistent output, or unsafe input | `5` | `error: error` |
+| `STATE=missing`, flag exit `10` | `10` | `error: missing_init`. Initial initialization requires FULL. |
+| `STATE=ready` or `STATE=needs`, flag exit `0` | `0` | Proposal, including checker reasons for needs. |
+| `STATE=resync`, flag exit `11` | `0` | Proposal with the contract version difference first. |
+
+Checker refusal verdicts take precedence over a valid flag state such as `resync`.
+The envelope contains `schema_version` (`1`), `rules_version` (`project-init-v2`), `mode` (`UPGRADE`), `root_id` (SHA-1 of the root path), `root_path`, `input_fingerprint` (SHA-256 of the scoped evidence or null when validation failed), `verdict`, `state`, `reasons`, `coverage`, and `items`. Diagnostic responses add `error` and have no items.
+Each item has a deterministic `id`, `category`, `priority`, `required`, relative `path`, observed `fact`, `source`, `proposed_change`, `risk`, and `acceptance`.
+
+The review covers checker reasons, contract version, document and stack evidence, and structural duplicates or conflicts in typed rules. `coverage.complete` is `false`. `coverage.unknown` lists unverified areas, including the project tree, nested rules, stack manifests, and semantics outside typed rules. Passport and architecture evidence records file presence and metadata. Confirm an item and recheck its evidence and write permissions before a separate change. Use `--logs` for an explicitly selected card.
+
+Upgrade builds the proposal in memory. It creates no project or external files, scratch space, artifacts, or cache. It executes only the installed read-only status commands and runs no project commands or `git status`. Reads are limited to initialization metadata, root project instructions, document metadata, and the installed shared contract. Symlinked project inputs and out-of-scope checker references cause an error.
 
 ## Global versus local
 
@@ -70,6 +94,19 @@ If directory creation fails (`mkdir -p "$id_dir"` or `mkdir "$candidate"`), the 
 - Look first in the project `AGENTS.md`, `/root/workspaces/REGISTRY.md`, installed skills under `/root/.agents/skills`, the official marketplace of the stack, and the vendor documentation.
 - The passport must record a `## Взято готовое` block with name, source URL, version, and popularity metric, or a written refusal naming what was searched.
 - See contour rule 22.
+
+## Selection cascade and ready starters
+
+Use the [ready starter catalog](references/ready-solutions.md) before proposing a stack starter.
+
+1. Define the product result the starter must support.
+2. Read existing manifests and lockfiles to establish current stacks and versions. In a mixed project, evaluate each manifest and check compatibility across them.
+3. Identify the constraints that affect the choice, including the target runtime, delivery environment, license, security, and offline availability.
+4. Verify the concrete starter's official source, exact release, release date, and security evidence. Offline, require a verified local release artifact and its source and integrity evidence.
+5. Apply the ready-solutions ladder in order. Prefer 1 confirmed starter as supplied, then a confirmed compatible combination. Consider custom work only after both options are shown insufficient and the reason is recorded. With 0 confirmed starters, state `No confirmed starter` and give the reason. The architect or implementation team resolves technical tradeoffs. Ask the owner only for product requirements or priorities.
+6. Report `Fits the product` and `Allowed in init` separately. A verified starter can fit the product while its use remains preview only in init. Show the source URL, pinned version, release and verification dates, proposed commands, destinations, file effects, downloads, and installs. If evidence is missing or the proposed action exceeds the preview boundary, state the refusal and reason before taking any starter action.
+
+Starter selection is read-only in every init mode, including FULL. Show commands as text only. Do not write starter files or application code, download starter artifacts, install dependencies, or run starter commands or scripts. The permitted FULL scaffold and metadata rules apply separately.
 
 ## Result contents and reuse
 
@@ -127,7 +164,7 @@ Parse the JSON and exit code. Apply these rules:
 
 For `AGENTS.md`, the checker uses `.agent/init.json` key `agents_max_lines`; if missing or invalid, the default limit is 120 lines. If required contract rules are missing from the indexed `AGENTS.md`, the checker reports readiness reason `index_missing_rules`; treat it as a conflict requiring diagnosis and do not fix it automatically.
 
-Also check `.agent/init.off` and preserve existing `init-flag` semantics without correcting the flag on your own. If `init.off` exists, end the run without questions or changes. Run `/root/workspaces/tools/bin/init-flag check .` and consider both its code and `STATE`/`REASON`: `ready` means the contract is current; `needs` requires checking the passport and needs; `missing` (code `10`) in `FULL` leads to creating the first flag after stack confirmation; `resync` (code `11`) permits synchronization only in `FULL`; `invalid` preserves the flag and reason; a contract-version change allows proposing missing blocks while preserving the ready configuration; conflict code `12` preserves files and requires diagnosis. No code `0` alone proves readiness.
+Also check `.agent/init.off` and preserve existing `init-flag` semantics without correcting the flag on your own. If `init.off` exists, end the run without questions or changes. Run `/root/workspaces/tools/bin/init-flag check .` and consider both its code and `STATE`/`REASON`: `ready` means the contract is current; `needs` requires checking the passport and needs; `missing` (code `10`) in `FULL` leads to creating the first flag after stack confirmation; `resync` (code `11`) permits synchronization only in `FULL`; `invalid` preserves the flag and reason. A reported `STATE=conflict` returns code `0` and requires diagnosis. The conflict exit code `3` belongs to the checker and upgrade mode. Use the exit code together with the reported state.
 
 When the verdict is `READY` and the recorded stack contains `pending-decision`, run `/root/workspaces/tools/bin/init-flag write . --contract <n> --stack <confirmed>` once, then repeat `/root/workspaces/tools/bin/init-flag check .`. Never change the state to `needs` by hand.
 
@@ -183,6 +220,15 @@ After classification and status checks, conduct the interview using the built-in
 
 Only structural directories, documentation, project configuration, and declarative skill/plugin declarations included in the agreed plan are allowed. Application/executable code, dependencies, application lock files, scripts, executable hooks, and automatic action launch are forbidden. Create nothing beyond the agreed categories.
 
+**Stage 2 FULL starter amendment.** `project-init-run` never downloads or applies a starter. Preview uses the verified local catalog and is read-only. A separate explicit apply step requires the director's exact consent specified below.
+
+> 1. `project-init-run` не скачивает и не применяет стартер. Предпросмотр использует локальный проверенный каталог, не пишет файлы и не исполняет команды стартера. Для 1 рекомендованного варианта он показывает директору назначение, целевой проект, официальный источник, фиксированную версию, дату проверки, идентификатор плана, список создаваемых путей, сетевое обращение и границы отката.
+> 2. Отдельный явный шаг применения выполняет агент только после ответа директора «Применить показанный стартер в проекте `<проект>` по плану `<ID>`». Согласие на интервью, `FULL` или подготовку структуры этого права не даёт. Идентификатор связывает корень проекта, исходное состояние, версию, контрольную сумму архива и манифест файлов. Изменение любого из них требует нового предпросмотра и согласия.
+> 3. После согласия разрешена только загрузка указанного архива по HTTPS с точного разрешённого адреса официального издателя. Запись каталога должна содержать неизменяемую версию, заранее проверенную контрольную сумму и манифест. `UNVERIFIED`, плавающие версии, перенаправление за разрешённый адрес, несовпадение суммы или манифеста останавливают операцию до записи в проект.
+> 4. Архив проверяется вне проекта. Разрешено перенести только перечисленные обычные файлы исходного кода и декларативные манифесты, включая показанный lock-файл. Запрещены установка зависимостей, запуск генераторов, сборки и кода стартера, исполняемые скрипты, хуки, автоматические действия, секреты, `.env*`, ссылки, специальные файлы, выход за корень и запись в `.git`. Находка секрета или ошибка сканирования блокирует перенос.
+> 5. Непосредственно перед переносом повторно проверить флаг, статус, класс `EMPTY` и исходный снимок по действующим правилам FULL. `NEEDS` сам по себе пустоту не доказывает. Перед каждой записью сверять ожидаемое состояние с учётом уже созданных этой операцией файлов. Создавать пути исключительно без замены. Коллизия, параллельное изменение или смена корня останавливает применение.
+> 6. В существующих 11 разделах `docs/passport/init.md` зафиксировать источник, версию, дату проверки, контрольную сумму и ID согласованного плана. Успех требует совпадения результата с манифестом и финального `project-init-check --status-json <корень>` с `READY` и кодом `0`. При любой ошибке, включая ошибку паспорта или проверки, откатить по журналу только собственные неизменённые добавления. Сохранить чужие изменения. Неполный откат блокирует повтор. После полного отката повтор требует новой проверки состояния и согласия. Повтор завершённой операции с тем же манифестом даёт 0 записей.
+
 Preserve the passport requirement: create `docs/passport/init.md` with exactly 11 sections using `/root/workspaces/tools/templates/project-init-passport.md`; fill it with facts from checked sources and do not invent commands. If a fact is missing, mark it unknown/an open question. In the “Logging” section, use the applicable standard `docs/agent-rules/global/logging-and-observability.md` and preserve the 5 required checks: file creation, path in stdout, level filtering, no secrets, and operation preserved when logging write fails. “Delivery architecture” specifies server-side agent work, Windows 10 with a terminal for the owner, and delivery through the repository and the short links `share` and `agent-download`. Do not overwrite the passport if its contract already matches (although a classified empty root does not contain such a file).
 
 Хвосты проекта ведутся там же, где паспорт: `docs/passport/`; проект не копирует глобальное правило 43, а только указывает этот путь. Закрытие хвоста требует доказательства и записи `tools/bin/tails`.
@@ -196,6 +242,8 @@ Preserve skill-add gating: for selected skills, find candidates with `/root/work
 ## Reports and restrictions
 
 Do not access projects outside the current directory. Do not create Beads tasks for project-init itself and do not perform Git operations. Work items you take from the owner still require their own Beads task under the global rule. Search for a ready-made package/template/generator before proposing a custom solution. Limit project writes to the listed safe scaffold for an empty project and the baseline and metadata writes permitted for an existing project.
+
+The [Stage 2 FULL starter amendment](#full-empty-project) is the only exception to these write limits. No extra writes beyond those it expressly permits are allowed.
 
 ## Extensions
 

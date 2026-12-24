@@ -4,6 +4,7 @@ set -u
 runner=/root/workspaces/tools/bin/project-init-run
 runner_source=$(dirname "$runner")/project-init-run
 contract_module=$(dirname "$runner")/_project_init.py
+upgrade_module=$(dirname "$runner")/_project_init_upgrade.py
 export PROJECT_INIT_ALLOW_OVERRIDE=1
 export PYTHONDONTWRITEBYTECODE=1
 tmp=$(mktemp -d /root/workspaces/tools/.agent-work/project-init-run-test.XXXXXX) || exit 1
@@ -554,6 +555,543 @@ first=$(find "$orphan_state/$oid" -mindepth 1 -maxdepth 1 -type d | head -n1)
 rm -f "$first/report.md"
 out=$(run_authorised --root "$orphan" --state-root "$orphan_state" 2>&1); rc=$?
 if ((rc==0)) && [[ $out == *'REUSED from=none'* ]]; then pass proposal_requires_report; else fail proposal_requires_report 'proposal without report was reused'; fi
+
+upgrade_tests(){
+  local sandbox="$tmp/upgrade" project="$tmp/upgrade/project" external="$tmp/upgrade/external"
+  local trace="$tmp/upgrade.trace" flag_bin init usage before out rc version stub first repeated changed option_pair
+  local catalog_urls='{}'
+  local -a pair
+  flag_bin="$(dirname "$runner")/init-flag"
+  init="$project/.agent/init.json"
+  mkdir -p "$project/.git" "$project/docs/passport" "$external"
+  printf 'isolated fixture content\n' > "$external/unscoped.txt"
+  printf 'synthetic input\n' > "$project/.env"
+  write_rules "$project" '- check: touch upgrade-command-ran'
+  printf 'Passport fixture\n' > "$project/docs/passport/init.md"
+  printf 'Architecture fixture\n' > "$project/docs/architecture.md"
+  version=$(python3 - "$flag_bin" <<'PY'
+import pathlib, runpy, sys
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent))
+print(runpy.run_path(sys.argv[1])["contract_version"]())
+PY
+)
+  if [[ ! $version =~ ^[0-9]+$ ]]; then
+    fail upgrade_fixture "shared contract version unavailable: $version"
+    return
+  fi
+
+  upgrade_run(){
+    local executable=$1
+    shift
+    before=$(snapshot "$sandbox")
+    out=$(cd "$project" && LOCAL_RULES_ALLOW= PROJECT_INIT_STATE_ROOT="$external/state" \
+      TMPDIR="$external" "$executable" "$@" 2>&1); rc=$?
+    if [[ $before != "$(snapshot "$sandbox")" || -e $project/.agent/scratch || -L $project/.agent/scratch ]]; then
+      fail upgrade_read_only "project or external fixture changed: rc=$rc $out"
+      return 1
+    fi
+  }
+
+  upgrade_expect(){
+    local name=$1 expected_rc=$2 verdict=$3 state=$4 error=$5 details=$6
+    shift 6
+    if ((rc != expected_rc)) || ! python3 - "$project" "$out" "$verdict" "$state" "$error" "$details" "$catalog_urls" "$(dirname "$runner")/project-init-starters.json" "$@" <<'PY'
+import hashlib, json, pathlib, re, stat, sys
+
+root, output, verdict, state, error, details, catalog_urls, allowlist, *starters = sys.argv[1:]
+report = json.loads(output)
+assert report["mode"] == "UPGRADE" and report["schema_version"] == 1
+assert report["rules_version"] == "project-init-v2"
+assert report["root_path"] == root
+assert report["root_id"] == hashlib.sha1(root.encode()).hexdigest()
+assert (report["verdict"], report["state"]) == (verdict, state)
+items = report["items"]
+if error:
+    assert report["error"] == error
+    if details != "starter_symlink":
+        assert not items
+else:
+    assert "error" not in report and items
+if not error or details == "starter_symlink":
+    for item in items:
+        path = pathlib.PurePath(item["path"])
+        assert not path.is_absolute() and ".." not in path.parts
+        assert re.fullmatch(r"[a-f0-9]{64}", item["id"])
+        assert isinstance(item["required"], bool)
+        assert all(item[key] for key in ("category", "priority", "fact", "source",
+                                        "proposed_change", "risk", "acceptance"))
+    assert len({item["id"] for item in items}) == len(items)
+if details in ("ready", "starter", "starter_symlink", "service_starter"):
+    assert not report["reasons"]
+    assert any(item["path"] == "docs/architecture.md" and item["required"] is False
+               for item in items)
+    assert report["coverage"]["complete"] is False
+    stack_coverage = ("Stack manifests and command behavior" if details == "starter_symlink"
+                      else "Stack compatibility and command behavior")
+    assert {"Project tree and nested rules", stack_coverage} <= set(
+        report["coverage"]["unknown"])
+    if details != "ready":
+        previews = [item for item in items if item["category"] == "starter"]
+        expected = [entry.split(":", 1) for entry in starters]
+        official_sources = json.loads(catalog_urls)
+        pinned = json.loads(pathlib.Path(allowlist).read_text())["starters"]
+
+        def digest(value):
+            encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            return hashlib.sha256(encoded.encode()).hexdigest()
+
+        def snapshot_hash(project):
+            rows = []
+            def visit(folder):
+                for path in folder.iterdir():
+                    relative = path.relative_to(project).as_posix()
+                    if relative in (".git", ".agent/scratch"):
+                        continue
+                    mode = path.lstat().st_mode
+                    if stat.S_ISREG(mode):
+                        data = path.read_bytes()
+                        record = ["file", len(data), hashlib.sha256(data).hexdigest()]
+                    elif stat.S_ISDIR(mode):
+                        record = ["dir", 0, None]
+                        visit(path)
+                    else:
+                        record = ["symlink" if stat.S_ISLNK(mode) else "other", 0, None]
+                    rows.append([relative, *record])
+            visit(project)
+            return digest(sorted(rows))
+
+        assert [(item["source"], item["path"]) for item in previews] == [
+            (f"references/ready-solutions.md#{key}", path) for key, path in expected
+        ], previews
+        for item, (key, _) in zip(previews, expected):
+            assert item["required"] is False
+            assert "Allowed in init: no" in item["fact"]
+            if details == "service_starter":
+                assert item["fact"].startswith("Declared ")
+            else:
+                assert "Fits product: yes" in item["fact"]
+            starter = item["starter"]
+            assert isinstance(starter, dict), (key, "starter")
+            assert starter["key"] == key, (key, "key")
+            for field in ("candidate", "purpose", "version"):
+                assert isinstance(starter[field], str) and starter[field].strip(), (key, field)
+            assert starter["target"] == root, (key, "target")
+            assert starter["official_source_url"] == official_sources[key], (key, "official_source_url")
+            if key in {"fastapi", "laravel", "html5-boilerplate"}:
+                entry = pinned[key]
+                for field in ("version", "release_url", "archive_url", "archive_sha256", "checked"):
+                    assert starter[field] == entry[field], (key, field)
+                manifest_hash = digest(entry["manifest"])
+                assert starter["manifest_sha256"] == manifest_hash, (key, "manifest_sha256")
+                assert starter["created_paths"] == [row["path"] for row in entry["manifest"]]
+                assert starter["apply_status"].startswith("PINNED"), (key, "apply_status")
+                real_root = pathlib.Path(root).resolve()
+                assert re.fullmatch(r"[a-f0-9]{64}", item["plan_id"]), (key, "plan_id")
+                assert item["plan_id"] == digest({
+                    "root": str(real_root),
+                    "root_id": hashlib.sha1(str(real_root).encode()).hexdigest(),
+                    "starter": key,
+                    "version": entry["version"],
+                    "archive_sha256": entry["archive_sha256"],
+                    "manifest_sha256": manifest_hash,
+                    "checked": entry["checked"],
+                    "snapshot_sha256": snapshot_hash(real_root),
+                }), (key, "plan_id binding")
+            else:
+                assert key not in pinned, (key, "unclassified pinned starter")
+                assert item["plan_id"] is None, (key, "plan_id")
+                assert starter["apply_status"].startswith("UNVERIFIED"), (key, "apply_status")
+                assert starter["checked"] == "2026-12-23", (key, "checked")
+                assert "verified archive manifest before separate apply" in starter["created_paths"], (key, "created_paths")
+            assert "preview performs no network" in starter["network"], (key, "network")
+            assert all(re.search(rf"\b{action}\b", starter["rollback"])
+                       for action in ("restore", "preserve", "retry")), (key, "rollback")
+            if key == "existing-symfony":
+                assert "Preserve the existing Symfony project and do not re-scaffold it." in item["proposed_change"]
+            if key == "html5-boilerplate" and details != "service_starter":
+                assert "Preserve index.html." in item["proposed_change"]
+        if details == "starter_symlink":
+            assert report["input_fingerprint"] is None
+        else:
+            assert re.fullmatch(r"[a-f0-9]{64}", report["input_fingerprint"])
+elif details == "needs":
+    assert report["reasons"] == ["missing_or_empty_passport"]
+    assert any(item["source"] == "project-init-check:missing_or_empty_passport"
+               and item["required"] for item in items)
+elif details.startswith("version:"):
+    assert items[0]["category"] == "contract" and items[0]["required"]
+    assert items[0]["path"] == ".agent/init.json" and details[8:] in items[0]["fact"]
+elif details:
+    assert details in report["reasons"]
+PY
+    then
+      fail "$name" "unexpected rc/output: rc=$rc $out"
+    else
+      pass "$name"
+    fi
+  }
+
+  upgrade_flag_expect(){
+    local state=$1 expected=$2 result code
+    result=$("$flag_bin" check "$project" 2>&1); code=$?
+    if ((code != expected)) || [[ $result != "STATE=$state" ]]; then
+      fail "upgrade_flag_$state" "expected rc=$expected STATE=$state, got rc=$code $result"
+    else
+      pass "upgrade_flag_$state"
+    fi
+  }
+
+  usage='usage: project-init-run [--dry-run | --upgrade] [--root DIR] [--state-root DIR]'
+  for option_pair in '--upgrade --upgrade' '--upgrade --dry-run' '--dry-run --upgrade' \
+      '--upgrade --logs' '--logs --upgrade'; do
+    read -r -a pair <<< "$option_pair"
+    upgrade_run "$runner" "${pair[@]}" || return
+    if ((rc == 2)) && [[ $out == "$usage" ]]; then
+      pass "upgrade_usage $option_pair"
+    else
+      fail "upgrade_usage $option_pair" "unexpected rc/output: rc=$rc $out"
+    fi
+  done
+
+  upgrade_flag_expect missing 10
+  upgrade_run "$runner" --upgrade || return
+  upgrade_expect upgrade_missing_no_full 10 NEEDS missing missing_init missing_init_json
+
+  "$flag_bin" write "$project" --contract "$version" --stack python || {
+    fail upgrade_fixture 'could not write fixture flag'
+    return
+  }
+  upgrade_flag_expect ready 0
+  upgrade_run "$runner" --upgrade || return
+  first=$out
+  upgrade_expect upgrade_single_flag_ready_partial_coverage 0 READY ready '' ready
+
+  upgrade_run "$runner" --upgrade || return
+  repeated=$out
+  printf '\nAdditional project context.\n' >> "$project/AGENTS.md"
+  upgrade_run "$runner" --upgrade || return
+  changed=$out
+  if python3 - "$first" "$repeated" "$changed" <<'PY'
+import json, re, sys
+first, repeated, changed = map(json.loads, sys.argv[1:])
+assert first == repeated
+assert first["verdict"] == changed["verdict"] == "READY"
+assert all(re.fullmatch(r"[a-f0-9]{64}", result["input_fingerprint"])
+           for result in (first, changed))
+assert first["input_fingerprint"] != changed["input_fingerprint"]
+assert [item["id"] for item in first["items"]] == [item["id"] for item in changed["items"]]
+PY
+  then pass upgrade_stable_ids_and_changed_fingerprint
+  else fail upgrade_stable_ids_and_changed_fingerprint 'report IDs or input fingerprint changed unexpectedly'
+  fi
+
+  upgrade_audit(){
+    python3 - "$trace" "$runner" "$project" "$external" "${1-}" "${2-}" <<'PY'
+import pathlib, re, sys
+
+trace, runner, project, external, rejected_manifest, allow_env_metadata = sys.argv[1:]
+lines = pathlib.Path(trace).read_text().splitlines()
+tools = pathlib.Path(runner).parent
+allowed = {runner, str(tools / "init-flag"), str(tools / "project-init-check")}
+allowed |= {f"{directory}/{name}" for directory in ("/bin", "/usr/bin")
+            for name in ("bash", "dirname", "realpath", "python3")}
+executed = set()
+for line in lines:
+    match = re.search(r'\bexecve\("([^"]+)"', line)
+    if match:
+        executable = match[1]
+        assert executable in allowed, line
+        if pathlib.Path(executable).name == "bash":
+            assert (f'["bash", "{runner}", "--upgrade"]' in line
+                    or f'["bash", "{tools / "project-init-check"}", "--status-json", "{project}"]' in line), line
+        executed.add(executable)
+    assert "execveat(" not in line, line
+    # Runtime helpers may probe local Unix sockets. Internet sockets are not needed.
+    assert not re.search(r'\bsocket\((?!AF_UNIX\b)|\bsa_family=AF_INET6?\b', line), line
+    assert not re.search(r'\b(?:creat|mkdir\w*|mknod\w*|unlink\w*|rename\w*|'
+                         r'link\w*|symlink\w*|truncate\w*|chmod\w*|chown\w*|utime\w*)\(', line), line
+    # Bash probes the terminal, and the runner discards realpath diagnostics.
+    device_open = ('openat(AT_FDCWD, "/dev/tty", O_RDWR|O_NONBLOCK)' in line
+                   or 'openat(AT_FDCWD, "/dev/null", O_WRONLY|O_CREAT|O_TRUNC, 0666)' in line)
+    if not device_open:
+        assert not re.search(r'\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND|TMPFILE)\b', line), line
+    assert not any(path in line for path in (f"{external}/state", ".agent/scratch", "unscoped.txt")), line
+    if not allow_env_metadata or re.search(r'\bopen(?:at2?)?\(', line):
+        assert not any(path in line for path in (f"{project}/.env", '".env"')), line
+    if rejected_manifest and re.search(r'\bopen(?:at2?)?\(', line):
+        assert not any(f'{path}"' in line for path in (rejected_manifest, "manifest-target.txt")), line
+assert {runner, str(tools / "init-flag"), str(tools / "project-init-check")} <= executed
+PY
+  }
+
+  if (cd "$project" && PATH=/usr/bin:/bin LOCAL_RULES_ALLOW= PROJECT_INIT_STATE_ROOT="$external/state" TMPDIR="$external" \
+      strace -f -s 4096 -e trace=%file,%network,execve,execveat -o "$trace" "$runner" --upgrade) >/dev/null &&
+      upgrade_audit
+  then pass upgrade_no_project_commands_git_secret_reads_or_writes
+  else fail upgrade_no_project_commands_git_secret_reads_or_writes 'syscall audit failed'
+  fi
+
+  : > "$project/docs/passport/init.md"
+  upgrade_flag_expect needs 0
+  upgrade_run "$runner" --upgrade || return
+  upgrade_expect upgrade_needs_reasons 0 NEEDS needs '' needs
+  printf 'Passport fixture\n' > "$project/docs/passport/init.md"
+  printf '{broken\n' > "$project/.agent/project-init.json"
+  upgrade_run "$runner" --upgrade || return
+  upgrade_expect upgrade_invalid_json 2 INVALID invalid invalid invalid_desired_state
+  printf '{"schema_version":1,"profiles":[]}\n' > "$project/.agent/project-init.json"
+  upgrade_run "$runner" --upgrade || return
+  upgrade_expect upgrade_invalid_desired_state 2 INVALID invalid invalid invalid_desired_state
+  unlink "$project/.agent/project-init.json"
+
+  printf '{broken\n' > "$init"
+  upgrade_flag_expect conflict 0
+  upgrade_run "$runner" --upgrade || return
+  upgrade_expect upgrade_conflict 3 CONFLICT conflict conflict corrupt_init_json
+
+  "$flag_bin" write "$project" --contract "$((version + 1))" --stack python || {
+    fail upgrade_fixture 'could not write stale fixture flag'
+    return
+  }
+  upgrade_flag_expect resync 11
+  upgrade_run "$runner" --upgrade || return
+  upgrade_expect upgrade_resync_version_item 0 READY resync '' "version:$((version + 1)); current: $version."
+  : > "$project/.agent/init.off"
+  upgrade_run "$runner" --upgrade || return
+  upgrade_expect upgrade_off_with_stale_flag 4 OFF resync off init_off
+  unlink "$project/.agent/init.off"
+
+  # Redirect helpers in the copied upgrade module to inject checker faults.
+  stub="$tmp/upgrade-helpers"
+  mkdir -p "$stub"
+  cp "$flag_bin" "$contract_module" "$runner_source" "$stub/"
+  sed "s|^tools = Path(\"/root/workspaces/tools/bin\")$|tools = Path(\"$stub\")|" \
+    "$upgrade_module" > "$stub/_project_init_upgrade.py"
+  chmod +x "$stub/project-init-run"
+  stub_checker(){
+    printf '#!/bin/sh\nprintf "%%s\\n" '\''{"verdict":"%s","reasons":[]}\''\nexit %s\n' \
+      "$1" "$2" > "$stub/project-init-check"
+    chmod +x "$stub/project-init-check"
+  }
+  stub_checker ERROR 5
+  upgrade_run "$stub/project-init-run" --upgrade || return
+  upgrade_expect upgrade_checker_error 5 ERROR unknown error ''
+  stub_checker READY 1
+  upgrade_run "$stub/project-init-run" --upgrade || return
+  upgrade_expect upgrade_checker_verdict_rc_mismatch 5 ERROR unknown error ''
+
+  unlink "$project/docs/passport/init.md"
+  ln -s "$external/unscoped.txt" "$project/docs/passport/init.md"
+  upgrade_run strace -f -s 4096 -e trace=open,openat,openat2 -o "$trace" "$runner" --upgrade || return
+  upgrade_expect upgrade_symlink_escape 5 ERROR unknown error ''
+  if [[ -s $trace ]] && ! rg -q 'docs/passport/init\.md|unscoped\.txt' "$trace"; then
+    pass upgrade_symlink_target_not_opened
+  else
+    fail upgrade_symlink_target_not_opened 'file-open trace missing or symlinked input opened'
+  fi
+
+  local scenario rejected_manifest dependency
+  local catalog="$(dirname "$runner")/../.agents/skills/project-init/references/ready-solutions.md"
+  local -a starters
+  if rg -q '^4\. Offline, require a verified local release artifact.*official source, exact version, release date, and verified integrity.*Without that evidence, report no confirmed starter' "$catalog"; then
+    pass upgrade_starter_offline_catalog
+  else
+    fail upgrade_starter_offline_catalog 'verified local release evidence rule missing'
+  fi
+
+  if catalog_urls=$(python3 - "$catalog" "$upgrade_module" <<'PY'
+import ast, json, pathlib, re, sys
+
+catalog, upgrade_code = (pathlib.Path(path).read_text() for path in sys.argv[1:])
+urls = {}
+for line in catalog.splitlines():
+    if not line.startswith("| <a id="):
+        continue
+    _, label, source, *_ = line.split("|")
+    keys = re.findall(r'<a id="([a-z0-9-]+)"></a>', label)
+    link = re.match(r"\s*\[[^\]]+\]\((https://[^)]+)\)", source)
+    assert keys and link, line
+    for key in keys:
+        assert key not in urls, key
+        urls[key] = link[1]
+# The Symfony row also has a general anchor. Preview uses existing-symfony.
+assert urls.pop("symfony") == urls["existing-symfony"]
+assert len(urls) == 17, urls
+
+# Vite and Go have source entries but no detection path in the current preview.
+# Compare the full mapping without executing the upgrade module.
+inspect_starters = next(node for node in ast.parse(upgrade_code).body
+                        if isinstance(node, ast.FunctionDef) and node.name == "inspect_starters")
+source_map = next(ast.literal_eval(node.value) for node in inspect_starters.body
+                  if isinstance(node, ast.Assign)
+                  and any(isinstance(target, ast.Name) and target.id == "official_sources"
+                          for target in node.targets))
+assert source_map == urls, {key: (source_map.get(key), urls.get(key))
+                            for key in source_map.keys() | urls.keys()
+                            if source_map.get(key) != urls.get(key)}
+print(json.dumps(urls))
+PY
+  ); then
+    pass upgrade_starter_catalog_urls
+  else
+    fail upgrade_starter_catalog_urls 'upgrade module source URLs differ from the 17 catalog entries'
+    catalog_urls='{}'
+  fi
+
+  for scenario in fastapi laravel existing-symfony html5-boilerplate ml-data mixed symlink \
+      slim django python-package node nestjs vue angular astro sveltekit; do
+    sandbox="$tmp/upgrade-starter-$scenario"
+    project="$sandbox/project"
+    external="$sandbox/external"
+    mkdir -p "$project/docs/passport" "$external"
+    write_rules "$project" '- check: touch upgrade-command-ran'
+    printf 'Passport fixture\n' > "$project/docs/passport/init.md"
+    printf 'Architecture fixture\n' > "$project/docs/architecture.md"
+    if ! "$flag_bin" write "$project" --contract "$version" --stack "$scenario"; then
+      fail "upgrade_starter_$scenario" 'could not write fixture flag'
+      continue
+    fi
+
+    rejected_manifest=
+    case "$scenario" in
+      fastapi|mixed)
+        printf 'fastapi==0.115.0\n' > "$project/requirements.txt"
+        starters=(fastapi:requirements.txt)
+        ;;
+      laravel) starters=(laravel:composer.json) ;;
+      existing-symfony)
+        printf '{"require":{"symfony/framework-bundle":"^7.0"}}\n' > "$project/composer.json"
+        starters=(existing-symfony:composer.json)
+        ;;
+      html5-boilerplate)
+        printf '<!doctype html><title>Existing page</title>\n' > "$project/index.html"
+        starters=(html5-boilerplate:index.html)
+        ;;
+      ml-data)
+        printf '[project]\nname = "analysis"\nversion = "1.0"\ndependencies = ["scikit-learn"]\n' > "$project/pyproject.toml"
+        starters=(ml-data:pyproject.toml)
+        ;;
+      slim)
+        printf '{"require":{"slim/slim":"^4.0"}}\n' > "$project/composer.json"
+        starters=(slim:composer.json)
+        ;;
+      django)
+        printf 'Django==5.2\n' > "$project/requirements.txt"
+        starters=(django:requirements.txt)
+        ;;
+      python-package)
+        printf '[project]\nname = "example"\nversion = "1.0"\n' > "$project/pyproject.toml"
+        starters=(python-package:pyproject.toml)
+        ;;
+      node)
+        printf '{"name":"example"}\n' > "$project/package.json"
+        starters=(node:package.json)
+        ;;
+      nestjs|vue|angular|astro|sveltekit)
+        case "$scenario" in
+          nestjs) dependency=@nestjs/core ;;
+          vue) dependency=vue ;;
+          angular) dependency=@angular/core ;;
+          astro) dependency=astro ;;
+          sveltekit) dependency=@sveltejs/kit ;;
+        esac
+        printf '{"dependencies":{"%s":"*"}}\n' "$dependency" > "$project/package.json"
+        starters=("$scenario:package.json")
+        ;;
+      symlink)
+        rejected_manifest=requirements.txt
+        printf 'fastapi==0.115.0\n' > "$external/manifest-target.txt"
+        ln -s "$external/manifest-target.txt" "$project/$rejected_manifest"
+        ;;
+    esac
+    if [[ $scenario == laravel || $scenario == mixed ]]; then
+      printf '{"require":{"laravel/framework":"^11.0"}}\n' > "$project/composer.json"
+    fi
+    if [[ $scenario == mixed ]]; then
+      printf '{"dependencies":{"next":"^15.0.0"}}\n' > "$project/package.json"
+      starters=(laravel:composer.json fastapi:requirements.txt nextjs:package.json)
+    fi
+
+    PATH=/usr/bin:/bin upgrade_run strace -f -s 4096 -e trace=%file,%network,execve,execveat \
+      -o "$trace" "$runner" --upgrade || continue
+    if [[ -e $project/upgrade-command-ran || -L $project/upgrade-command-ran ]]; then
+      fail "upgrade_starter_$scenario" 'project check command ran'
+      continue
+    fi
+    if ! upgrade_audit "$rejected_manifest"; then
+      fail "upgrade_starter_$scenario" 'syscall audit failed'
+      continue
+    fi
+    if [[ $scenario == symlink ]]; then
+      upgrade_expect upgrade_starter_symlink 5 ERROR ready error starter_symlink
+    else
+      upgrade_expect "upgrade_starter_$scenario" 0 READY ready '' starter "${starters[@]}"
+    fi
+  done
+
+  sandbox="$tmp/upgrade-service-starter"
+  project="$sandbox/project"
+  external="$sandbox/external"
+  mkdir -p "$project/docs/passport" "$project/.git" "$external"
+  write_rules "$project" '- check: touch upgrade-command-ran'
+  printf 'Passport fixture\n' > "$project/docs/passport/init.md"
+  printf 'Architecture fixture\n' > "$project/docs/architecture.md"
+
+  for scenario in fastapi laravel html5-boilerplate; do
+    "$flag_bin" write "$project" --contract "$version" --stack "$scenario" || {
+      fail "upgrade_service_$scenario" 'could not write fixture flag'
+      return
+    }
+    upgrade_run "$runner" --upgrade || return
+    first=$out
+    upgrade_expect "upgrade_service_$scenario" 0 READY ready '' service_starter "$scenario:.agent/init.json"
+    PATH=/usr/bin:/bin upgrade_run strace -f -s 4096 -e trace=%file,%network,execve,execveat \
+      -o "$trace" "$runner" --upgrade || return
+    if ((rc == 0)) && [[ $out == "$first" ]] && upgrade_audit; then
+      pass "upgrade_service_${scenario}_deterministic_and_read_only"
+    else
+      fail "upgrade_service_${scenario}_deterministic_and_read_only" 'report changed or syscall audit failed'
+    fi
+  done
+
+  local expected_status expected_key
+  for scenario in ambiguous unknown forbidden; do
+    expected_status=UNVERIFIED
+    expected_key=
+    case "$scenario" in
+      ambiguous) starters=(fastapi,laravel); expected_status=AMBIGUOUS ;;
+      unknown) starters=(FastAPI) ;;
+      forbidden)
+        starters=(fastapi)
+        expected_key=fastapi
+        printf 'synthetic input\n' > "$project/.env"
+        ;;
+    esac
+    "$flag_bin" write "$project" --contract "$version" --stack "${starters[0]}" || {
+      fail "upgrade_service_$scenario" 'could not write fixture flag'
+      return
+    }
+    PATH=/usr/bin:/bin upgrade_run strace -f -s 4096 -e trace=%file,%network,execve,execveat \
+      -o "$trace" "$runner" --upgrade || return
+    if ((rc == 0)) && upgrade_audit '' allow-env-metadata &&
+        python3 - "$out" "$expected_status" "$expected_key" <<'PY'
+import json, sys
+
+report = json.loads(sys.argv[1])
+assert (report["verdict"], report["state"]) == ("READY", "ready")
+preview, = [item for item in report["items"] if item["category"] == "starter"]
+assert preview["plan_id"] is None
+assert preview["starter"]["apply_status"].startswith(sys.argv[2] + ":")
+assert preview["starter"]["key"] == (sys.argv[3] or None)
+PY
+    then
+      pass "upgrade_service_${scenario}_no_plan_and_read_only"
+    else
+      fail "upgrade_service_${scenario}_no_plan_and_read_only" 'unexpected plan, status or syscall audit'
+    fi
+  done
+}
+upgrade_tests
 
 printf 'project-init-run-test: %s passed, %s failed\n' "$passed" "$failed"
 ((failed == 0))

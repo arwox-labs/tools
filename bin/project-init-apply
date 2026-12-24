@@ -1,0 +1,749 @@
+#!/usr/bin/env python3
+"""Apply a consented, manifest-bound starter without running its code."""
+
+import argparse
+import base64
+from contextlib import ExitStack, contextmanager
+import datetime
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import tarfile
+import tempfile
+from urllib import request
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+
+BIN = Path(__file__).resolve().parent
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+PASSPORT = "docs/passport/init.md"
+SERVICE_DIRS = {".agent", "docs", "docs/passport"}
+SERVICE_FILES = {".agent/init.json", ".agent/project-init.json", "AGENTS.md",
+                 "docs/architecture.md", PASSPORT}
+BLOCKED = {".git", ".github", "hooks", "scripts", "node_modules", "bin", "vendor"}
+# Schema 1 has no suffix field. These are the suffixes in its shipped manifests.
+SUFFIXES = set(".css .html .ico .js .json .lock .md .php .png .svg .toml .ts .tsx "
+               ".txt .py .webmanifest .xml .yaml .yml".split())
+HEX = re.compile(r"[0-9a-f]{64}")
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}")
+TABLE = "| Задача | Выбранный пакет/сервис | Версия | Источник | Что изменено |"
+
+
+class Refusal(Exception):
+    def __init__(self, code, reason, rollback="none"):
+        self.code, self.reason, self.rollback = code, reason, rollback
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Refusal(2, "invalid_arguments")
+
+
+def compact(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def digest(value):
+    return sha(compact(value).encode("utf-8"))
+
+
+def parts(path):
+    if not isinstance(path, str) or any(c in path for c in ("\\", "\x00")):
+        raise ValueError
+    names = path.split("/")
+    if any(n in {"", ".", ".."} for n in names):
+        raise ValueError
+    return names
+
+
+def https(url):
+    parsed = urlsplit(url)
+    if (not url.startswith("https://") or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.port not in (None, 443) or parsed.fragment
+            or any(c.isspace() or c in "\\|" for c in url)):
+        raise ValueError
+    return parsed.hostname
+
+
+def load_entry(path, key):
+    try:
+        catalog = json.loads(Path(path).read_bytes())
+        entry = catalog["starters"][key]
+        fields = ("key", "name", "version", "release_url", "archive_url", "archive_sha256", "checked")
+        if (type(catalog["schema_version"]) is not int or catalog["schema_version"] != 1
+                or any(not isinstance(entry[f], str) or not entry[f].strip() for f in fields)
+                or entry["key"] != key or not LABEL.fullmatch(key)
+                or not LABEL.fullmatch(entry["version"])
+                or entry["version"].lower() in {"latest", "unverified"}
+                or not HEX.fullmatch(entry["archive_sha256"])
+                or type(entry["archive_bytes"]) is not int or entry["archive_bytes"] <= 0
+                or any(c in entry["name"] for c in "\r\n|")):
+            raise ValueError
+        release_host = https(entry["release_url"])
+        if https(entry["archive_url"]) not in {"codeload.github.com", release_host}:
+            raise ValueError
+        if datetime.date.fromisoformat(entry["checked"]).isoformat() != entry["checked"]:
+            raise ValueError
+        manifest = entry["manifest"]
+        if not isinstance(manifest, list) or not manifest:
+            raise ValueError
+        paths = []
+        for item in manifest:
+            name = item["path"]
+            names = parts(name)
+            if (any(n in BLOCKED or n.startswith(".env") for n in names)
+                    or Path(name).suffix not in SUFFIXES
+                    or name in SERVICE_DIRS or name == PASSPORT
+                    or any(name.startswith(f"{service}/") for service in SERVICE_FILES)
+                    or not HEX.fullmatch(item["sha256"])
+                    or type(item["bytes"]) is not int or item["bytes"] < 0
+                    or type(item["mode"]) is not int or item["mode"] & ~0o666):
+                raise ValueError
+            paths.append(name)
+        if paths != sorted(set(paths)) or set(paths) & ancestors(paths):
+            raise ValueError
+        return entry
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise Refusal(2, "allowlist_invalid") from None
+
+
+def ancestors(paths):
+    return {str(parent) for path in paths for parent in Path(path).parents if str(parent) != "."}
+
+
+@contextmanager
+def directory(root_fd, path):
+    fd = os.dup(root_fd)
+    try:
+        for name in path.split("/") if path else ():
+            child = os.open(name, DIR, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def parent(root_fd, path):
+    folder, _, name = path.rpartition("/")
+    with directory(root_fd, folder) as fd:
+        yield fd, name
+
+
+@contextmanager
+def regular(fd, name):
+    with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("nonregular file")
+        yield stream, info
+
+
+def file_record(fd, name):
+    with regular(fd, name) as (stream, info):
+        if info.st_nlink != 1:
+            raise OSError("linked file")
+        checksum = hashlib.sha256()
+        size = 0
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+            size += len(chunk)
+        end = os.fstat(stream.fileno())
+        if (size != info.st_size or end.st_mtime_ns != info.st_mtime_ns
+                or end.st_ctime_ns != info.st_ctime_ns):
+            raise OSError("file changed")
+        return ["file", size, checksum.hexdigest()]
+
+
+def snapshot_layout(fd, allowed, prefix=""):
+    entries = {}
+    for name in os.listdir(fd):
+        path = prefix + name
+        if path == ".git":
+            continue
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+            raise Refusal(3, "unsafe_project")
+        if path not in allowed:
+            raise Refusal(3, "not_empty")
+        is_dir = stat.S_ISDIR(info.st_mode)
+        entries[path] = "dir" if is_dir else "file"
+        if is_dir:
+            with directory(fd, name) as child:
+                entries.update(snapshot_layout(child, allowed, path + "/"))
+        elif info.st_nlink != 1:
+            raise Refusal(3, "unsafe_project")
+    return entries
+
+
+def snapshot_records(fd, layout):
+    entries = {}
+    for path, kind in layout.items():
+        if kind == "dir":
+            entries[path] = ["dir", 0, None]
+        else:
+            with parent(fd, path) as (folder, name):
+                entries[path] = file_record(folder, name)
+    return entries
+
+
+def snapshot(fd, allowed):
+    return snapshot_records(fd, snapshot_layout(fd, allowed))
+
+
+def allowed_service_content(layout, files):
+    return all(path in (SERVICE_DIRS if kind == "dir" else files)
+               for path, kind in layout.items())
+
+
+def service_snapshot(fd, extra_files=()):
+    files = SERVICE_FILES.union(extra_files)
+    layout = snapshot_layout(fd, SERVICE_DIRS | files)
+    if not allowed_service_content(layout, files):
+        raise Refusal(3, "not_empty")
+    return snapshot_records(fd, layout)
+
+
+def snapshot_hash(entries):
+    return digest([[path, *entries[path]] for path in sorted(entries)
+                   if path != ".agent/scratch" and not path.startswith(".agent/scratch/")])
+
+
+def ready(root, reason):
+    try:
+        child = subprocess.run([BIN / "project-init-check", "--status-json", root],
+                               cwd=BIN, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=30, check=False)
+        if child.returncode == 0 and json.loads(child.stdout)["verdict"] == "READY":
+            return
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    raise Refusal(3, reason)
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise Refusal(4, "archive_download_failed")
+
+
+def acquire(entry, offline, storage):
+    expected = entry["archive_bytes"]
+    url = entry["archive_url"]
+    try:
+        if offline is not None:
+            with regular(None, offline) as (stream, _):
+                data = stream.read(expected + 1)
+        else:
+            opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+            with opener.open(url, timeout=30) as stream:
+                if stream.status != 200 or stream.geturl() != url:
+                    raise Refusal(4, "archive_download_failed")
+                data = stream.read(expected + 1)
+        if len(data) != expected or sha(data) != entry["archive_sha256"]:
+            raise Refusal(4, "archive_mismatch")
+        archive = storage / "archive.tar.gz"
+        with archive.open("xb") as stream:
+            stream.write(data)
+        return archive
+    except (OSError, ValueError, OverflowError, http.client.HTTPException):
+        raise Refusal(4, "archive_invalid" if offline is not None else "archive_download_failed") from None
+
+
+def stage_archive(archive, staging, manifest):
+    expected = {item["path"]: item for item in manifest}
+    directories = ancestors(expected)
+    seen, extracted = set(), set()
+    top = None
+    extras = 0
+    try:
+        with tarfile.open(archive, "r|gz") as stream:
+            for member in stream:
+                raw = member.name.rstrip("/") if member.isdir() else member.name
+                names = parts(raw)
+                if any(n == ".git" for n in names) or raw in seen or member.sparse is not None:
+                    raise Refusal(4, "unsafe_archive")
+                seen.add(raw)
+                if top is None:
+                    top = names[0]
+                if names[0] != top:
+                    raise Refusal(4, "unsafe_archive")
+                path = "/".join(names[1:])
+                if member.isdir():
+                    if path in expected:
+                        raise Refusal(4, "unsafe_archive")
+                    continue
+                if not path or path in directories:
+                    raise Refusal(4, "unsafe_archive")
+                if member.issym() and path not in expected:
+                    continue
+                if member.type not in {tarfile.REGTYPE, tarfile.AREGTYPE}:
+                    raise Refusal(4, "unsafe_archive")
+                if path not in expected:
+                    extras += 1
+                    continue
+                item = expected[path]
+                if member.mode & 0o111 or member.size != item["bytes"]:
+                    raise Refusal(4, "manifest_mismatch")
+                with stream.extractfile(member) as source:
+                    data = source.read()
+                if len(data) != item["bytes"] or sha(data) != item["sha256"]:
+                    raise Refusal(4, "manifest_mismatch")
+                target = staging / path
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with target.open("xb") as output:
+                    output.write(data)
+                extracted.add(path)
+        if extracted != expected.keys():
+            raise Refusal(4, "manifest_mismatch")
+    except (OSError, ValueError, tarfile.TarError, EOFError):
+        raise Refusal(4, "unsafe_archive") from None
+    except Refusal as exc:
+        if extras:
+            exc.reason += f"; extra_regular={extras}"
+        raise
+    return extras
+
+
+def scan(storage, staging):
+    try:
+        config = storage / "scan.toml"
+        config.write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+        result = subprocess.run(
+            ["gitleaks", "detect", "--no-git", "--source", staging, "--exit-code", "1",
+             "--report-format", "json", "--report-path", storage / "gitleaks.json",
+             "--config", config, "--gitleaks-ignore-path", storage, "--ignore-gitleaks-allow"],
+            cwd=storage, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": os.environ.get("PATH", os.defpath), "HOME": str(storage)},
+            timeout=120, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Refusal(4, "scanner_error") from None
+    if result.returncode:
+        raise Refusal(4, "secret_detected" if result.returncode == 1 else "scanner_error")
+
+
+def atomic_write(fd, name, data, mode, before_replace=None):
+    temporary = f".project-init-{uuid4().hex}.tmp"
+    raw = os.open(temporary, CREATE, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(raw, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fchmod(stream.fileno(), mode)
+            os.fsync(stream.fileno())
+        if before_replace is not None:
+            before_replace()
+        os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+
+
+def passport_update(old, entry, plan_id):
+    lines = old.decode("utf-8").splitlines(keepends=True)
+    headings = [i for i, line in enumerate(lines) if line.startswith("## ")]
+    sections = [i for i in headings if lines[i].strip() == "## Готовые решения"]
+    if len(headings) != 11 or len(sections) != 1:
+        raise Refusal(5, "passport_invalid")
+    start = sections[0]
+    end = next((i for i in headings if i > start), len(lines))
+    table = [i for i in range(start + 1, end) if lines[i].strip() == TABLE]
+    if len(table) != 1:
+        raise Refusal(5, "passport_invalid")
+    separator = table[0] + 1
+    if separator >= end or not re.fullmatch(r"\|(?:\s*:?-{3,}:?\s*\|){5}", lines[separator].strip()):
+        raise Refusal(5, "passport_invalid")
+    position = separator + 1
+    while position < end and lines[position].lstrip().startswith("|"):
+        position += 1
+    newline = "\r\n" if lines[separator].endswith("\r\n") else "\n"
+    if not lines[position - 1].endswith(("\n", "\r")):
+        lines[position - 1] += newline
+    lines.insert(position, (
+        "| {name} | {name} {version} | {version} | {release_url} | "
+        "{archive_url}; sha256 {archive_sha256}; checked {checked}; plan {plan_id} |"
+    ).format(**entry, plan_id=plan_id) + newline)
+    return "".join(lines).encode("utf-8")
+
+
+class Transaction:
+    def __init__(self, root_fd, state_fd, journal):
+        self.root_fd = root_fd
+        self.state_fd = state_fd
+        self.journal = journal
+        self.changed = False
+
+    def save(self):
+        atomic_write(self.state_fd, "journal.json", compact(self.journal).encode("utf-8"), 0o600)
+
+    def add_dir(self, path, guard):
+        record = {"path": path}
+        self.journal["dirs"].append(record)
+        self.save()
+        guard()
+        with parent(self.root_fd, path) as (fd, name):
+            os.mkdir(name, 0o755, dir_fd=fd)
+            self.changed = True
+            record["identity"] = identity(os.stat(name, dir_fd=fd, follow_symlinks=False))
+            os.fsync(fd)
+        self.save()
+
+    def add_file(self, item, data, guard):
+        record = {k: item[k] for k in ("path", "sha256")}
+        self.journal["files"].append(record)
+        self.save()
+        guard()
+        with parent(self.root_fd, item["path"]) as (fd, name):
+            raw = os.open(name, CREATE, 0o600, dir_fd=fd)
+            self.changed = True
+            with os.fdopen(raw, "wb") as stream:
+                record["identity"] = identity(os.fstat(stream.fileno()))
+                stream.write(data)
+                stream.flush()
+                os.fchmod(stream.fileno(), item["mode"])
+                os.fsync(stream.fileno())
+            os.fsync(fd)
+        self.save()
+
+    def update_passport(self, old, updated, info, guard):
+        record = {"original": base64.b64encode(old).decode("ascii"),
+                  "old_sha256": sha(old), "sha256": sha(updated),
+                  "mode": stat.S_IMODE(info.st_mode), "identity": identity(info)}
+        self.journal["passport"] = record
+        self.save()
+        guard()
+        with parent(self.root_fd, PASSPORT) as (fd, name):
+            def before_replace():
+                check_file(fd, name, record["old_sha256"], record["identity"])
+                self.changed = True
+
+            atomic_write(fd, name, updated, record["mode"], before_replace)
+        self.save()
+
+    def rollback(self):
+        complete = True
+        for record in reversed(self.journal["files"]):
+            if "identity" not in record:
+                continue
+            try:
+                with parent(self.root_fd, record["path"]) as (fd, name):
+                    check_file(fd, name, record["sha256"], record["identity"])
+                    os.unlink(name, dir_fd=fd)
+                    os.fsync(fd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                complete = False
+        for record in reversed(self.journal["dirs"]):
+            if "identity" not in record:
+                continue
+            try:
+                with parent(self.root_fd, record["path"]) as (fd, name):
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if identity(info) != record["identity"] or not stat.S_ISDIR(info.st_mode):
+                        raise OSError("directory changed")
+                    os.rmdir(name, dir_fd=fd)
+                    os.fsync(fd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                complete = False
+        record = self.journal.get("passport")
+        if record:
+            try:
+                with parent(self.root_fd, PASSPORT) as (fd, name):
+                    current = file_record(fd, name)[2]
+                    if current != record["old_sha256"]:
+                        atomic_write(fd, name, base64.b64decode(record["original"]), record["mode"],
+                                     lambda: check_file(fd, name, record["sha256"]))
+            except OSError:
+                complete = False
+        self.journal["status"] = "rolled_back" if complete else "incomplete"
+        try:
+            self.save()
+        except OSError:
+            return False
+        return complete
+
+
+def identity(info):
+    return [info.st_dev, info.st_ino]
+
+
+def check_file(fd, name, checksum, expected_identity=None):
+    if file_record(fd, name)[2] != checksum:
+        raise OSError("file changed")
+    if expected_identity is not None:
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if identity(info) != expected_identity:
+            raise OSError("file replaced")
+
+
+@contextmanager
+def state_directory(path, root, plan_id, *, create=False):
+    created = []
+    fd = None
+    try:
+        try:
+            if os.path.commonpath([path, root]) == root:
+                raise Refusal(2, "state_inside_project")
+            for folder in (path, path / "apply", path / "apply" / plan_id):
+                if create and not os.path.lexists(folder):
+                    missing = [folder]
+                    while not os.path.lexists(missing[-1].parent):
+                        missing.append(missing[-1].parent)
+                    for directory_path in reversed(missing):
+                        try:
+                            directory_path.mkdir(mode=0o700)
+                        except FileExistsError:
+                            continue
+                        created.append((directory_path, identity(directory_path.lstat())))
+                info = folder.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) != 0o700
+                        or folder.resolve(strict=True) != folder):
+                    raise Refusal(2, "unsafe_state_root")
+            fd = os.open(folder, DIR)
+        except FileNotFoundError:
+            if create:
+                raise Refusal(2, "unsafe_state_root")
+        except OSError:
+            raise Refusal(2, "unsafe_state_root") from None
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield folder, fd
+    except Refusal as exc:
+        if exc.code in (2, 3):
+            for directory_path, expected_identity in reversed(created):
+                try:
+                    if identity(directory_path.lstat()) == expected_identity:
+                        directory_path.rmdir()
+                except OSError:
+                    pass
+        raise
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def previous_journal(fd):
+    try:
+        with regular(fd, "journal.json") as (stream, _):
+            saved = json.load(stream)
+        if saved["status"] not in {"completed", "rolled_back"}:
+            raise Refusal(6, "rollback_incomplete", "incomplete")
+        return saved
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refusal(6, "rollback_incomplete", "incomplete") from None
+
+
+def transfer(tx, root, expected, staging, manifest, entry, guard):
+    if any(item["path"] in expected for item in manifest):
+        raise Refusal(5, "path_collision")
+    with parent(tx.root_fd, PASSPORT) as (fd, name):
+        with regular(fd, name) as (stream, info):
+            old = stream.read()
+    updated = passport_update(old, entry, tx.journal["plan_id"])
+    if sum(line.startswith(b"## ") for line in updated.splitlines()) != 11:
+        raise Refusal(5, "passport_invalid")
+    for item in manifest:
+        path = item["path"]
+        for folder in reversed(list(Path(path).parents)[:-1]):
+            directory_name = folder.as_posix()
+            if directory_name not in expected:
+                tx.add_dir(directory_name, guard)
+                expected[directory_name] = ["dir", 0, None]
+        with regular(None, staging / path) as (source, _):
+            data = source.read(item["bytes"] + 1)
+        if len(data) != item["bytes"] or sha(data) != item["sha256"]:
+            raise Refusal(4, "manifest_mismatch")
+        tx.add_file(item, data, guard)
+        expected[path] = ["file", item["bytes"], item["sha256"]]
+    tx.update_passport(old, updated, info, guard)
+    expected[PASSPORT] = ["file", len(updated), sha(updated)]
+    guard()
+    ready(root, "final_not_ready")
+    guard()
+    tx.journal["status"] = "completed"
+    tx.save()
+
+
+def apply(args, output):
+    if not HEX.fullmatch(args.plan) or not LABEL.fullmatch(args.starter):
+        raise Refusal(2, "plan_mismatch")
+    output.update(plan_id=args.plan, starter=args.starter)
+    try:
+        root = str(Path(args.root).resolve(strict=True))
+        root_fd = os.open(root, DIR)
+    except (OSError, RuntimeError, ValueError):
+        raise Refusal(3, "unsafe_project") from None
+    try:
+        return apply_locked(args, output, root, root_fd)
+    finally:
+        os.close(root_fd)
+
+
+def apply_locked(args, output, root, root_fd):
+    root_identity = identity(os.fstat(root_fd))
+
+    def verify_root():
+        if (os.path.realpath(args.root) != root
+                or identity(os.stat(root, follow_symlinks=False)) != root_identity):
+            raise Refusal(3, "state_changed")
+
+    if args.consent != f"Применить показанный стартер в проекте `{root}` по плану `{args.plan}`":
+        raise Refusal(2, "consent_mismatch")
+    entry = load_entry(args.starters, args.starter)
+    output["version"] = entry["version"]
+    binding = {
+        "root": root, "root_id": hashlib.sha1(root.encode()).hexdigest(),
+        "starter": args.starter, "version": entry["version"],
+        "archive_sha256": entry["archive_sha256"], "manifest_sha256": digest(entry["manifest"]),
+        "checked": entry["checked"],
+    }
+    try:
+        fcntl.flock(root_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state_root = Path(args.state_root).resolve()
+    except (BlockingIOError, OSError, RuntimeError, ValueError):
+        raise Refusal(3, "state_changed") from None
+    with ExitStack() as state:
+        storage, state_fd = state.enter_context(state_directory(state_root, root, args.plan))
+        saved = previous_journal(state_fd) if state_fd is not None else None
+        known_plan = False
+        if saved:
+            known_plan = (all(saved.get(key) == value for key, value in binding.items())
+                          and HEX.fullmatch(str(saved.get("snapshot_sha256")))
+                          and digest({**binding, "snapshot_sha256": saved["snapshot_sha256"]}) == args.plan
+                          and saved.get("plan_id") == args.plan)
+            if not known_plan:
+                raise Refusal(2, "plan_mismatch")
+            if saved["status"] == "completed":
+                try:
+                    verify_root()
+                    for item in entry["manifest"]:
+                        with parent(root_fd, item["path"]) as (fd, name):
+                            check_file(fd, name, item["sha256"])
+                    verify_root()
+                except OSError:
+                    raise Refusal(3, "completed_changed") from None
+                return "REPEATED", 0
+        try:
+            verify_root()
+            expected = service_snapshot(root_fd)
+            ready(root, "not_ready")
+        except OSError:
+            raise Refusal(3, "unsafe_project") from None
+        snapshot_sha256 = snapshot_hash(expected)
+        if digest({**binding, "snapshot_sha256": snapshot_sha256}) != args.plan:
+            # An opaque plan ID alone cannot distinguish stale state from an invalid ID.
+            raise Refusal(3, "state_changed") if known_plan else Refusal(2, "plan_mismatch")
+        if state_fd is None:
+            storage, state_fd = state.enter_context(
+                state_directory(state_root, root, args.plan, create=True))
+
+        def guard():
+            try:
+                verify_root()
+                if snapshot(root_fd, expected) == expected:
+                    verify_root()
+                    return
+            except (OSError, Refusal):
+                pass
+            raise Refusal(3, "state_changed")
+
+        extras = 0
+        try:
+            with tempfile.TemporaryDirectory(prefix="stage-", dir=storage,
+                                             ignore_cleanup_errors=True) as attempt:
+                attempt = Path(attempt)
+                archive = acquire(entry, args.archive, attempt)
+                staging = attempt / "files"
+                staging.mkdir(mode=0o700)
+                extras = stage_archive(archive, staging, entry["manifest"])
+                scan(attempt, staging)
+                guard()
+                ready(root, "state_changed")
+                guard()
+                journal = {**binding, "snapshot_sha256": snapshot_sha256,
+                           "plan_id": args.plan, "archive_url": entry["archive_url"],
+                           "release_url": entry["release_url"], "status": "in_progress",
+                           "files": [], "dirs": []}
+                tx = Transaction(root_fd, state_fd, journal)
+                try:
+                    transfer(tx, root, expected, staging, entry["manifest"], entry, guard)
+                except (Exception, KeyboardInterrupt) as exc:
+                    reason = exc.reason if isinstance(exc, Refusal) else "transfer_failed"
+                    if tx.changed:
+                        if not tx.rollback():
+                            raise Refusal(6, "rollback_incomplete", "incomplete") from None
+                        raise Refusal(5, reason, "complete") from None
+                    if journal["files"] or journal["dirs"] or "passport" in journal:
+                        if isinstance(exc, Refusal) and exc.code == 3 and saved is None:
+                            os.unlink("journal.json", dir_fd=state_fd)
+                            os.fsync(state_fd)
+                        else:
+                            journal["status"] = "rolled_back"
+                            tx.save()
+                    if isinstance(exc, Refusal):
+                        raise
+                    raise Refusal(5, reason) from None
+        except Refusal as exc:
+            if extras:
+                exc.reason += f"; extra_regular={extras}"
+            raise
+        return "APPLIED", len(entry["manifest"])
+
+
+def interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = Parser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--starter", required=True)
+    parser.add_argument("--plan", required=True)
+    parser.add_argument("--consent", required=True)
+    parser.add_argument("--archive")
+    parser.add_argument("--state-root", default="/root/workspaces/tools/state/project-init-apply")
+    parser.add_argument("--starters", default=BIN / "project-init-starters.json")
+    output = {"result": "REFUSED", "reason": "", "plan_id": "", "starter": "",
+              "version": "", "created": 0, "rollback": "none"}
+    code = 0
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        result, created = apply(parser.parse_args(), output)
+        output.update(result=result, reason=result.lower(), created=created)
+    except Refusal as exc:
+        code = exc.code
+        output.update(reason=exc.reason, rollback=exc.rollback)
+    except (Exception, KeyboardInterrupt):
+        code = 5
+        output["reason"] = "operation_failed"
+    print(compact(output))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

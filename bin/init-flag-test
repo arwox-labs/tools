@@ -35,6 +35,7 @@ mkdir -p "$tmp/empty"
 check "$tmp/empty" STATE=missing 10 || fail; pass
 mkdir -p "$tmp/empty/docs/passport"
 printf 'passport\n' > "$tmp/empty/docs/passport/init.md"
+printf '# Test project\n' > "$tmp/empty/AGENTS.md"
 "$script" write "$tmp/empty" --contract 1 --stack python
 check "$tmp/empty" STATE=ready 0 || fail; pass
 before=$(sha256sum "$tmp/empty/.agent/init.json" | cut -d' ' -f1)
@@ -52,6 +53,21 @@ checker_rc=$?
 set -e
 [[ "$checker_output" == NEEDS* && $checker_rc -eq 2 ]] || fail; pass
 
+check_corrupt_init() {
+    local dir=$1 status rc=0
+    check "$dir" STATE=conflict 0 || return 1
+    status=$("$checker" --status-json "$dir") || rc=$?
+    [[ $rc -eq 3 ]] || return 1
+    python3 -c '
+import json
+import sys
+
+status = json.load(sys.stdin)
+assert status["verdict"] == "CONFLICT", status
+assert "corrupt_init_json" in status["reasons"], status
+' <<< "$status"
+}
+
 python3 - "$tmp/empty/.agent/init.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p, encoding='utf-8')); d['contract']='other'
@@ -59,26 +75,26 @@ json.dump(d, open(p, 'w', encoding='utf-8'))
 PY
 check "$tmp/empty" STATE=resync 11 || fail; pass
 printf '{broken' > "$tmp/empty/.agent/init.json"
-check "$tmp/empty" 'STATE=invalid REASON=corrupt' 12 || fail; pass
+check_corrupt_init "$tmp/empty" || fail; pass
 
 python3 - "$tmp/empty/.agent/init.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d={'contract':'1','hash':'x','stack':['python'],'version':1,'files':[], 'init_at':'2026-12-06T00:00:00Z','skills':[]}
 json.dump(d, open(p, 'w', encoding='utf-8'))
 PY
-check "$tmp/empty" 'STATE=invalid REASON=by' 12 || fail; pass
+check_corrupt_init "$tmp/empty" || fail; pass
 python3 - "$tmp/empty/.agent/init.json" <<'PY'
 import json, sys
 p=sys.argv[1]
 json.dump({'contract':'1','hash':'x','stack':['python'],'init_at':'2026-12-06T00:00:00Z','files':[], 'skills':[]}, open(p, 'w', encoding='utf-8'))
 PY
-check "$tmp/empty" STATE=legacy 12 || fail; pass
+check_corrupt_init "$tmp/empty" || fail; pass
 python3 - "$tmp/empty/.agent/init.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p, encoding='utf-8')); d['by']='test'; d['stack']='python'
 json.dump(d, open(p, 'w', encoding='utf-8'))
 PY
-check "$tmp/empty" 'STATE=invalid REASON=stack' 12 || fail; pass
+check_corrupt_init "$tmp/empty" || fail; pass
 
 mkdir -p "$tmp/off/.agent"
 : > "$tmp/off/.agent/init.off"

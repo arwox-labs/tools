@@ -7,8 +7,9 @@ if [[ $# == 1 && $1 == --logs ]]; then
   exit 2
 fi
 
-usage='usage: project-init-run [--dry-run] [--root DIR] [--state-root DIR]'
+usage='usage: project-init-run [--dry-run | --upgrade] [--root DIR] [--state-root DIR]'
 dry_run=0
+upgrade=0
 root=$(pwd -L)
 state_root=/root/workspaces/tools/state/project-init
 seen_dry=0 seen_root=0 seen_state=0
@@ -34,8 +35,11 @@ fi
 while (($#)); do
   case $1 in
     --dry-run)
-      ((seen_dry == 0)) || { printf '%s\n' "$usage" >&2; exit 2; }
+      ((seen_dry == 0 && upgrade == 0)) || { printf '%s\n' "$usage" >&2; exit 2; }
       seen_dry=1; dry_run=1; shift ;;
+    --upgrade)
+      ((upgrade == 0 && seen_dry == 0)) || { printf '%s\n' "$usage" >&2; exit 2; }
+      upgrade=1; shift ;;
     --root)
       [[ $allow_override == 1 ]] || { printf '%s\n' "$usage" >&2; exit 2; }
       ((seen_root == 0 && $# >= 2)) || { printf '%s\n' "$usage" >&2; exit 2; }
@@ -51,6 +55,9 @@ done
 requested_root=$(realpath -ms -- "$root") || exit 2
 root=$(realpath -- "$root" 2>/dev/null) || { printf '%s\n' "$usage" >&2; exit 2; }
 [[ -d $root ]] || { printf '%s\n' "$usage" >&2; exit 2; }
+if ((upgrade)); then
+  exec /usr/bin/python3 -IB "$runner_dir/_project_init_upgrade.py" "$root" "$runner_dir"
+fi
 if [[ $dry_run == 0 ]]; then
   IFS=: read -r -a allowed_roots <<< "${LOCAL_RULES_ALLOW:-}"
   authorised=0
