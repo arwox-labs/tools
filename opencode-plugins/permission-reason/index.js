@@ -1,27 +1,59 @@
 import matcher from "./match.js";
 
+const RULE_PREFIX = "rule shell:";
+
+function checkCommand(command) {
+  const form = matcher.match(command);
+  if (!form) return;
+  throw new Error(`${RULE_PREFIX}${form} → код через оболочку запрещён; используй code-agent или файл в репозитории`);
+}
+
+function keepRuleError(error) {
+  if (error && String(error.message).startsWith(RULE_PREFIX)) throw error;
+  // Internal errors leave the call untouched.
+}
+
+let registrationErrorLogged = false;
+
+function noteRegistrationError(error) {
+  if (registrationErrorLogged) return;
+  registrationErrorLogged = true;
+  try {
+    console.error(`permission-reason: hook registration failed: ${error?.message ?? String(error)}`);
+  } catch {}
+}
+
 export async function setup(ctx) {
-  const before = async (input, output) => {
+  // execute.before receives a single event; command lives in event.input.
+  const executeBefore = async (event) => {
     try {
-      if (input?.tool !== "bash" && input?.tool !== "shell") return;
-      const command = output?.args?.command ?? output?.args?.cmd;
-      const form = matcher.match(command);
-      if (!form) return;
-      throw new Error(`rule shell:${form} → код через оболочку запрещён; используй code-agent или файл в репозитории`);
+      const tool = event?.tool;
+      if (typeof tool === "string" && tool !== "bash" && tool !== "shell") return;
+      checkCommand(event?.input?.command ?? event?.input?.cmd);
     } catch (error) {
-      if (error && String(error.message).startsWith("rule shell:")) throw error;
-      // Internal errors leave the call untouched.
+      keepRuleError(error);
+    }
+  };
+
+  // shell.create.before receives a single event; command lives in event.command.
+  const shellCreateBefore = async (event) => {
+    try {
+      checkCommand(event?.command);
+    } catch (error) {
+      keepRuleError(error);
     }
   };
 
   try {
     if (typeof ctx?.tool?.hook === "function") {
-      await ctx.tool.hook("execute.before", before);
-    } else if (typeof ctx?.shell?.hook === "function") {
-      await ctx.shell.hook("create.before", before);
+      await ctx.tool.hook("execute.before", executeBefore);
     }
-  } catch {
+    if (typeof ctx?.shell?.hook === "function") {
+      await ctx.shell.hook("create.before", shellCreateBefore);
+    }
+  } catch (error) {
     // Keep plugin loading fail-open if hook registration is unavailable.
+    noteRegistrationError(error);
   }
 }
 

@@ -55,13 +55,21 @@ function runSave(sessionID) {
 export async function setup(ctx) {
   const controller = new AbortController()
   const lastRun = new Map()
+  let missingIdLogged = false
 
   void (async () => {
     try {
       for await (const ev of ctx.event.subscribe({ types: ["session.idle"], signal: controller.signal })) {
         try {
-          const sessionID = ev.sessionID ?? ev.properties?.sessionID
-          if (!sessionID) continue
+          // Public v2 event payload lives under ev.data.
+          const sessionID = ev?.data?.sessionID ?? ev?.sessionID ?? ev?.properties?.sessionID
+          if (!sessionID) {
+            if (!missingIdLogged) {
+              missingIdLogged = true
+              logLine("ERROR event session.idle without sessionID (logged once)")
+            }
+            continue
+          }
           const now = Date.now()
           if (now - (lastRun.get(sessionID) ?? 0) < DEBOUNCE_MS) continue
           lastRun.set(sessionID, now)

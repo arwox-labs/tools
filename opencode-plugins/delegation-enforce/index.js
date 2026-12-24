@@ -12,12 +12,14 @@ const workTools = new Set(["shell", "bash", "write", "edit", "execute", "subagen
 const commandTools = new Set(["shell", "bash", "execute"]);
 const execFileAsync = promisify(execFile);
 
-function isDelegationLaunch(tool, args) {
-  if (!commandTools.has(tool)) return false;
+function delegationLaunch(tool, args) {
+  if (!commandTools.has(tool)) return null;
   const command = typeof args === "string" ? args : args?.command ?? args?.cmd;
-  // Keep the recovery path open for a standalone invocation of the installed launcher.
-  return typeof command === "string" &&
-    /^\/root\/workspaces\/tools\/bin\/codex-role(?:[ \t]+[\w./:@%+=,-]+)+$/.test(command.trim());
+  if (typeof command !== "string") return null;
+  // Keep the recovery path open for a standalone invocation of either installed launcher.
+  const match = /^\/root\/workspaces\/tools\/bin\/(codex-role|codex-swarm)(?:[ \t]+[\w./:@%+=,-]+)+$/
+    .exec(command.trim());
+  return match ? { command: command.trim(), launcher: match[1] } : null;
 }
 
 function readCounts(stdout) {
@@ -52,14 +54,16 @@ export function createHooks({
     const tool = input?.tool ?? input?.name;
     const sessionID = input?.sessionID;
     const args = output?.args ?? input?.args ?? input?.input;
-    if (isDelegationLaunch(tool, args)) {
+    const launch = delegationLaunch(tool, args);
+    if (launch) {
       if (!/^ses_[A-Za-z0-9]+$/.test(sessionID ?? "")) {
         throw new Error("DELEGATION[DENY]: missing or invalid OpenCode session ID");
       }
+      // Only codex-role accepts --opencode-session-id; codex-swarm rejects unknown options.
+      if (launch.launcher !== "codex-role") return;
       // The shell tool exports its session ID. Bind the launcher to the
       // current hook invocation so it can reject an inconsistent environment.
-      const command = typeof args === "string" ? args : args.command ?? args.cmd;
-      const boundCommand = `${command.trim()} --opencode-session-id ${sessionID}`;
+      const boundCommand = `${launch.command} --opencode-session-id ${sessionID}`;
       if (output?.args !== undefined) {
         output.args = typeof args === "string" ? boundCommand : {
           ...args, [args.command !== undefined ? "command" : "cmd"]: boundCommand,
@@ -78,10 +82,6 @@ export function createHooks({
       if (env.DELEGATION_ENFORCE_OFF === "1" || fileExists(offFile)) return;
       if (await getParentID(sessionID) !== null) return null;
 
-      const configuredLimit = env.DELEGATION_SHELL_LIMIT ?? "20";
-      const shellLimit = Number(configuredLimit);
-      if (!/^\d+$/.test(configuredLimit) || !Number.isSafeInteger(shellLimit)) return;
-
       try {
         await runGate(gate, [], {
           env: { ...env, OPENCODE_SESSION_ID: sessionID },
@@ -90,10 +90,11 @@ export function createHooks({
         });
         return;
       } catch (error) {
+        // Only a confirmed audit verdict blocks; an unavailable decision stays inert.
         if (error?.killed || error?.signal || (error?.code !== 1 && error?.code !== 2)) return;
         const { verdict, codex, shell_budgeted } = readCounts(error.stdout);
         if (verdict !== "FAIL" || codex !== 0 ||
-            !Number.isSafeInteger(shell_budgeted) || shell_budgeted <= shellLimit) return;
+            !Number.isSafeInteger(shell_budgeted)) return;
         ownWork = shell_budgeted;
       }
     } catch {

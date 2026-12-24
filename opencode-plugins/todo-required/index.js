@@ -1,19 +1,38 @@
 import { execFile } from "node:child_process"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, statSync } from "node:fs"
 
 const gatePath = "/root/workspaces/tools/bin/todo-gate"
+const modePath = "/root/workspaces/tools/bin/gates-mode"
 const database = "/root/.local/share/opencode/opencode.db"
 const logFile = "/root/workspaces/tools/state/todo-required.log"
+const switchFile = "/root/workspaces/tools/state/todo-required.off"
+const workTools = new Set(["shell", "bash", "execute", "write", "edit"])
 
 const instructions = {
-  no_list: "create the roadmap with todowrite first",
   no_active: "mark the current item in_progress",
   dropped_item: "keep every open item; mark completed or cancelled with reason",
 }
 
-function enforce({ code, message }) {
-  const strict = (process.env.GATES_MODE || "warn") === "strict"
-  if (code === "no_roadmap" || code === "dropped_item" || strict) {
+async function rejectInStrictMode(sessionID) {
+  try {
+    return await new Promise((resolve, reject) => {
+      const command = 'source "$1" || exit 2; gate_decision B todo-required 1'
+      const child = execFile("/bin/bash", ["-p", "-c", command, "todo-required", modePath], {
+        env: { ...process.env, OPENCODE_SESSION_ID: sessionID },
+        timeout: 2000,
+        killSignal: "SIGKILL",
+      }, (error, _stdout, stderr) => resolve(error?.code === 1 && stderr.trim() === "GATE[reject] todo-required"))
+      child.stdin.on("error", reject)
+      child.stdin.end()
+    })
+  } catch {
+    // Keep the tool available if the mode helper cannot give a decision.
+    return false
+  }
+}
+
+async function enforce({ code, message }, sessionID) {
+  if (code === "dropped_item" || await rejectInStrictMode(sessionID)) {
     throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
   }
 
@@ -59,25 +78,26 @@ async function checkWrite(sessionID, proposed) {
   }
 }
 
-function readParentID(DatabaseSync, sessionID) {
+function checkRoadmap(DatabaseSync, sessionID) {
   const db = new DatabaseSync(database, { readOnly: true })
   try {
-    return db.prepare("SELECT parent_id FROM session_v2 WHERE id = ?").get(sessionID)?.parent_id ?? null
-  } finally {
-    db.close()
-  }
-}
-
-function hasRoadmap(DatabaseSync, sessionID) {
-  const db = new DatabaseSync(database, { readOnly: true })
-  try {
-    return Boolean(db.prepare(`
-      SELECT 1
+    const row = db.prepare(`
+      SELECT json_extract(data, '$.state.input.todos') AS todos
       FROM session_part
       WHERE session_id = ? AND type = 'tool'
-        AND json_extract(data, '$.name') = 'todowrite'
+        AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
+        AND json_extract(data, '$.state.status') = 'completed'
+      ORDER BY time_updated DESC, ordinal DESC, rowid DESC
       LIMIT 1
-    `).get(sessionID))
+    `).get(sessionID)
+
+    const todos = row ? JSON.parse(row.todos) : []
+    if (!Array.isArray(todos)) return gateUnavailable("invalid_roadmap")
+    if (!todos.length) return { code: "no_roadmap", message: "сначала создай карту задач" }
+    if (!todos.some((item) => item?.status === "in_progress")) {
+      return { code: "no_active", message: instructions.no_active }
+    }
+    return null
   } finally {
     db.close()
   }
@@ -97,20 +117,20 @@ async function setup(ctx) {
         const args = output?.args ?? input.args ?? input.input
         const proposed = Array.isArray(args?.todos) ? args.todos : undefined
         const denial = await checkWrite(sessionID, proposed)
-        if (denial) enforce(denial)
+        if (denial) await enforce(denial, sessionID)
         return
       }
+      if (!workTools.has(tool) || process.env.TODO_REQUIRED_OFF === "1") return
 
       let denial
       try {
+        if (statSync(switchFile, { throwIfNoEntry: false })) return
         const { DatabaseSync } = await import("node:sqlite")
-        if (!readParentID(DatabaseSync, sessionID) && !hasRoadmap(DatabaseSync, sessionID)) {
-          denial = { code: "no_roadmap", message: "сначала создай карту задач" }
-        }
+        denial = checkRoadmap(DatabaseSync, sessionID)
       } catch {
         denial = gateUnavailable("db_unreadable")
       }
-      if (denial) enforce(denial)
+      if (denial) await enforce(denial, sessionID)
     })
     active = true
   } catch {

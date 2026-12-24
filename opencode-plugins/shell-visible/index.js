@@ -303,22 +303,29 @@ function visibilityDisabled() {
   return process.env.SHELL_VISIBLE_OFF === "1" || fs.existsSync(switchFile);
 }
 
-function findFinding(input, output, ctx) {
-  const tool = input?.tool ?? input?.name;
-  const directory = input?.directory ?? input?.cwd ?? ctx?.directory ?? ctx?.cwd;
+const classBViolations = new Set([
+  "lead_tool_write", "detach", "codex_foreground", "background_chain", "write_unknown", "lead_write", "launcher",
+]);
+
+function findFinding(event, ctx) {
+  const tool = event?.tool ?? event?.name;
+  const directory = event?.directory ?? event?.cwd ?? ctx?.directory ?? ctx?.cwd;
+  const args = event?.input;
   const secretWrite = ["secret_write", "writing to secrets is prohibited"];
   if (tool === "write" || tool === "edit") {
-    const path = output?.args?.filePath ?? output?.args?.path ?? input.args?.filePath ?? input.args?.path;
+    const path = args?.path ?? args?.filePath;
+    if (typeof path !== "string" || !path.trim() || path.includes("\0")) {
+      return ["tool_write_unknown", "write destination cannot be determined; specify a valid path"];
+    }
     if (isSecretPath(path, directory)) return secretWrite;
-    if (!visibilityDisabled() && isProtectedPath(path, directory) && isLeadSession(input.sessionID)) {
-      return ["lead_tool_write", "delegate repo writes to codex-role builder", `${tool} ${path}`];
+    if (!visibilityDisabled() && isProtectedPath(path, directory) && isLeadSession(event.sessionID)) {
+      return ["lead_tool_write", "delegate repo writes to codex-role builder"];
     }
     return;
   }
 
   if (tool !== "bash" && tool !== "shell") return;
 
-  const args = output?.args ?? input?.args ?? input?.input;
   const command = args?.command;
   if (typeof command !== "string") return;
 
@@ -340,41 +347,36 @@ function findFinding(input, output, ctx) {
 
   if (visibilityDisabled()) return;
   if (commands.some(([program]) => detachProgram.test(program))) {
-    return ["detach", "keep the process attached to the Shell", command];
+    return ["detach", "keep the process attached to the Shell"];
   }
   if (args.background !== true && commands.some(([program, subcommand]) =>
     codexProgram.test(program) || (program === "codex" && subcommand === "exec")
   )) {
-    return ["codex_foreground", "retry with background: true", command];
+    return ["codex_foreground", "retry with background: true"];
   }
 
   if (tokens.some(([, , , separator]) => separator === "&")) {
-    return ["background_chain", "use the Shell background option", command];
+    return ["background_chain", "use the Shell background option"];
   }
 
-  if (isLeadSession(input.sessionID)) {
+  if (isLeadSession(event.sessionID)) {
     const writeDenial = shellWriteDenial(command, directory);
-    if (writeDenial) return [...writeDenial, command];
+    if (writeDenial) return writeDenial;
   }
 
   if (commands.some(commandUsesLauncher)) {
-    return ["launcher", "start long-lived processes outside the agent: they are operator-owned services", command];
+    return ["launcher", "start long-lived processes outside the agent: they are operator-owned services"];
   }
 }
 
-function beforeExecute(input, output, ctx) {
-  let finding;
-  try {
-    finding = findFinding(input, output, ctx);
-  } catch {
-    return;
-  }
-
+function beforeExecute(event, ctx) {
+  const finding = findFinding(event, ctx);
   if (!finding) return;
-  // Class B includes the operation for logging. Class A is denied in every mode.
-  const [code, reason, operation] = finding;
-  if (operation !== undefined && process.env.GATES_MODE !== "strict") {
-    const warning = `VISIBLE[WARN] ${code}: ${operation}\n`;
+  const [code, reason] = finding;
+  if (classBViolations.has(code) && process.env.GATES_MODE !== "strict") {
+    const tool = event.tool ?? event.name;
+    const sessionID = typeof event.sessionID === "string" ? event.sessionID : null;
+    const warning = `VISIBLE[WARN] ${code}: ${JSON.stringify({ tool, sessionID })}\n`;
     process.stderr.write(warning);
     try {
       fs.appendFileSync(warningLog, warning, { mode: 0o600 });
@@ -391,7 +393,7 @@ function beforeExecute(input, output, ctx) {
 
 export function createHooks(ctx) {
   return {
-    "tool.execute.before": (input, output) => beforeExecute(input, output, ctx),
+    "tool.execute.before": (event) => beforeExecute(event, ctx),
     "tool.execute.after": () => {},
   };
 }
@@ -402,8 +404,8 @@ async function setup(ctx) {
     const tool = ctx?.tool;
     if (typeof tool?.hook !== "function") return;
     const hooks = createHooks(ctx);
-    await tool.hook("execute.before", (input, output) => {
-      if (active) return hooks["tool.execute.before"](input, output);
+    await tool.hook("execute.before", (event) => {
+      if (active) return hooks["tool.execute.before"](event);
     });
     await tool.hook("execute.after", (input, output) => {
       if (active) return hooks["tool.execute.after"](input, output);
