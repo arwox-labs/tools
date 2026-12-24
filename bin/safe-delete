@@ -111,7 +111,7 @@ client_tracked_ok(){
 check_protected_components(){
   local p=$1
   case "/$p/" in
-    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*) refuse "запрещённый путь: $p";;
+    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/.codex/*|*/.beads/*) refuse "запрещённый путь: $p";;
   esac
 }
 check_tree(){
@@ -758,6 +758,11 @@ case "$cmd" in
       require_clean_worktree
     fi
     check_tree "$wt"
+    mkt || exit 1
+    find "$wt" -type f -path '*/.agent-work/*' -name '*token*' -print0 >"$tf" || refuse "неполный обход: $wt"
+    while IFS= read -r -d '' f; do
+      check_resolved "$f"
+    done <"$tf"
     mkt || exit 1
     { git -C "$wt" ls-files -z --others &&
       git -C "$wt" ls-files -z --modified &&
