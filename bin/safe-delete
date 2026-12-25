@@ -108,10 +108,21 @@ client_tracked_ok(){
   [[ -n $(git -C "$top" ls-tree -r --name-only HEAD -- "$rel") ]] || return 1
   [[ -n $(git -C "$top" branch -r --contains HEAD 2>/dev/null) ]] || return 1
 }
+codex_release_ok(){
+  local p=${1%/} rest ver cur
+  [[ $p == /root/.codex/packages/standalone/releases/* ]] || return 1
+  rest=${p#/root/.codex/packages/standalone/releases/}
+  ver=${rest%%/*}
+  [[ -n $ver && $ver =~ ^[0-9][0-9A-Za-z._-]*$ && $rest != *..* ]] || return 1
+  cur=$(readlink -f /root/.codex/packages/standalone/current 2>/dev/null) || return 1
+  [[ $cur == /root/.codex/packages/standalone/releases/$ver ]] && return 1
+  return 0
+}
 check_protected_components(){
   local p=$1
   case "/$p/" in
-    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*|*/.codex/*|*/.beads/*) refuse "запрещённый путь: $p";;
+    */.codex/*) codex_release_ok "$p" || refuse "запрещённый путь: $p";;
+    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*|*/.beads/*) refuse "запрещённый путь: $p";;
   esac
 }
 check_tree(){
@@ -122,7 +133,8 @@ check_tree(){
   while IFS= read -r -d '' e; do
     [[ $e/ != */*.db/* ]] || refuse "запрещённый путь: $e"
     case "/$e/" in
-      */.codex/*|*/.beads/*) refuse "запрещённый сегмент: $e";;
+      */.codex/*) codex_release_ok "$e" || refuse "запрещённый сегмент: $e";;
+      */.beads/*) refuse "запрещённый сегмент: $e";;
     esac
     if [[ /$e/ == */.repowise*/* && -z ${ok_repowise[$e]:-} ]]; then
       refuse "запрещённый сегмент: $e"
@@ -144,7 +156,7 @@ check_resolved(){
   [[ $p == "$gdirs"/* && ${p#"$gdirs"/}/ == *.git/* ]] && refuse "запрещённый сегмент: $p"
   # The tmp route already requires its entire tree to be under /tmp.
   if [[ ${2:-} != link && ! ( $cmd == tmp && $p == /tmp/* ) ]]; then
-    roots=/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills
+    roots=/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills:/root/.codex/packages/standalone/releases
     [[ $file_policy ]] && roots=/root/workspaces:$roots
     roots=${SAFE_DELETE_ROOTS:-$roots}
     IFS=: read -ra rts <<< "$roots"
@@ -163,6 +175,7 @@ check_resolved(){
     [[ $okr ]] || refuse "вне разрешённых корней: $p"
   fi
   for seg in secrets hh-scoring .codex .git .beads; do
+    [[ $seg == .codex ]] && codex_release_ok "$p" && continue
     [[ $seg == .git && -n ${allow_git_under:-} && ( $p == "$allow_git_under" || $p == "$allow_git_under"/* ) ]] && continue
     [[ -n ${allow_tracked_under:-} && " $allow_tracked_segs " == *" $seg "* && ( $p == "$allow_tracked_under/$seg" || $p == "$allow_tracked_under/$seg"/* ) ]] && continue
     [[ $p == */"$seg" || $p == */"$seg"/* ]] && refuse "запрещённый сегмент: $p"
