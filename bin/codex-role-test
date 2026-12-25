@@ -27,11 +27,11 @@ critic gpt-6.2-astra high read-only 3
 designer gpt-6.2-astra high read-only 4
 explorer gpt-6-luna low read-only 5
 analyst gpt-6-luna high read-only 6
-builder gpt-6.2-sol medium workspace-write 7
-tester gpt-6.2-sol medium workspace-write 8
-verifier gpt-6.2-sol medium read-only 12
-reviewer gpt-6.2-sol high read-only 10
-integrator gpt-6.2-sol medium workspace-write 9
+builder gpt-6.1-sol low workspace-write 7
+tester gpt-6.1-sol low workspace-write 8
+verifier gpt-6.1-sol medium read-only 12
+reviewer gpt-6.1-sol high read-only 10
+integrator gpt-6.1-sol low workspace-write 9
 reporter gpt-6-luna low read-only 12
 guard gpt-6.2-sol high read-only 11
 log-auditor gpt-6-luna low read-only 14
@@ -151,12 +151,16 @@ run_override_fixture() (
     "$runner" "$role" "$tmp/with-roadmap.md" --project project --out "$tmp/out" "$@"
 )
 for role in builder tester integrator verifier; do
+    case $role in
+        verifier) want_model=gpt-6.1-sol; want_effort=medium ;;
+        *) want_model=gpt-6.1-sol; want_effort=low ;;
+    esac
     CODEX_ARGS_LOG="$tmp/$role-default.args" PATH="$tmp/bin:$PATH" \
         CODEX_TEST_FILE="$tmp/project/$role-default.txt" CODEX_TEST_RELEASE="$tmp/override-release" \
         run_override_fixture >"$tmp/$role-default.log" 2>&1
     rc=$?
-    check "$( [[ $rc -eq 0 && $(sed -n '3p' "$tmp/$role-default.args") == gpt-6.2-sol &&
-        $(sed -n '5p' "$tmp/$role-default.args") == model_reasoning_effort=medium ]] && echo 1 || echo 0 )" \
+    check "$( [[ $rc -eq 0 && $(sed -n '3p' "$tmp/$role-default.args") == "$want_model" &&
+        $(sed -n '5p' "$tmp/$role-default.args") == model_reasoning_effort="$want_effort" ]] && echo 1 || echo 0 )" \
         "$role keeps its default model and effort"
 
     output=$(CODEX_ARGS_LOG="$tmp/$role-override.args" PATH="$tmp/bin:$PATH" \
@@ -219,7 +223,7 @@ check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ( -z "$chi
 
 cp "$tmp/with-roadmap.md" "$tmp/no-change.md"
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/no-change.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-no-change.md" && $(cat "$tmp/out/07-builder-no-change.md") == *'STUB'* && "$output" == *'RUNNER role=builder model=gpt-6.2-sol sandbox=workspace-write'*'nochange=1'* && "$output" != *'mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
+check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-no-change.md" && $(cat "$tmp/out/07-builder-no-change.md") == *'STUB'* && "$output" == *'RUNNER role=builder model=gpt-6.1-sol sandbox=workspace-write'*'nochange=1'* && "$output" != *'mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
 
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" analyst "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=analyst model=gpt-6-luna sandbox=read-only'* &&
