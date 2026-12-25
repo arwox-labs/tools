@@ -95,6 +95,10 @@ If directory creation fails (`mkdir -p "$id_dir"` or `mkdir "$candidate"`), the 
 - The passport must record a `## Взято готовое` block with name, source URL, version, and popularity metric, or a written refusal naming what was searched.
 - See contour rule 22.
 
+## Anti-slop checks
+
+Before finalizing client-facing documents, Word files, letters, or code review, apply [anti-slop checks](references/anti-slop.md). Detect the final recipient version, record the receipt (file, text SHA-256, language, skill and revision, findings, fixes, justified exceptions), and report any unresolved finding. A failed or empty run leaves the release open. Never copy the procedure into stack templates; link this reference.
+
 ## Selection cascade and ready starters
 
 Use the [ready starter catalog](references/ready-solutions.md) before proposing a stack starter.
