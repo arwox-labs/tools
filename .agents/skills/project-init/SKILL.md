@@ -97,7 +97,9 @@ If directory creation fails (`mkdir -p "$id_dir"` or `mkdir "$candidate"`), the 
 
 ## Anti-slop checks
 
-Before finalizing client-facing documents, Word files, letters, or code review, apply [anti-slop checks](references/anti-slop.md). Detect the final recipient version, record the receipt (file, text SHA-256, language, skill and revision, findings, fixes, justified exceptions), and report any unresolved finding. A failed or empty run leaves the release open. Never copy the procedure into stack templates; link this reference.
+Before finalizing client-facing documents, Word files, letters, plans, or code review, apply [anti-slop checks](references/anti-slop.md). Detect the final recipient version, record the receipt (file, text SHA-256, language, skill and revision, findings, fixes, justified exceptions), and report any unresolved finding. A failed or empty run leaves the release open. Never copy the procedure into stack templates; link this reference.
+
+In FULL and `--upgrade`, report anti-slop readiness and offer the package when it is missing: the local rule `docs/agent-rules/ANTI-SLOP.md`, the detect skills from the reference, and a short link in the project instruction file. Offer only: install a skill only after explicit agreement, only into an absent directory, after `skill-add gate` returns `PASS` and `skills-lint` reports 0 issues. Never edit, overwrite, move, or remove an already installed skill (official `ce-*`, `superpowers-*`, `speckit-*`, `project-init`, or any existing project skill); a name collision or a modified copy stops the install and is recorded in the report. Keep duplicate files inside the package as relative symlinks. Record adopted skills, revisions, and licenses in the passport `## Взято готовое` block.
 
 ## Selection cascade and ready starters
 
@@ -250,7 +252,7 @@ Preserve skill-add gating: for selected skills, find candidates with `/root/work
 
 Do not access projects outside the current directory. Do not create Beads tasks for project-init itself and do not perform Git operations. Work items you take from the owner still require their own Beads task under the global rule. Search for a ready-made package/template/generator before proposing a custom solution. Limit project writes to the listed safe scaffold for an empty project and the baseline and metadata writes permitted for an existing project.
 
-The [Stage 2 FULL starter amendment](#full-empty-project) is the only exception to these write limits. No extra writes beyond those it expressly permits are allowed.
+The [Stage 2 FULL starter amendment](#full-empty-project) is the only exception to these write limits. No extra writes beyond those it expressly permits are allowed, except the anti-slop rule file and the anti-slop skill copies described in Anti-slop checks after explicit owner agreement and the `skill-add gate` and `skills-lint` checks.
 
 ## Extensions
 

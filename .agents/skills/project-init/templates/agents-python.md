@@ -30,3 +30,7 @@
 См. [docs/architecture.md](docs/architecture.md).
 
 Контракт инициализации: версия 1; дату укажи при генерации.
+
+## Антислоп
+
+- Перед сдачей документов, писем, ответов и правок кода применяй проверку по `docs/agent-rules/ANTI-SLOP.md` (если файла ещё нет — по `/root/.agents/skills/project-init/references/anti-slop.md`): русский текст — `no-ai-slop` и `antislop-ru`, английский — `no-ai-slop` и `humanizer`, код — `antislop-code` и `ai-slop-cleaner`. Квитанция проверки обязательна.
