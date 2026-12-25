@@ -414,7 +414,6 @@ module.exports = {
       min_uptime: 1000,
       max_restarts: 10,
       exp_backoff_restart_delay: 1000,
-      cron_restart: '* * * * *',
       preflight_env_file: '/root/workspaces/secrets/services/pm2-notify.env',
       preflight_env_keys: ['TG_BOT_TOKEN', 'TG_CHAT_ID'],
       env: { ...formsGwGuardEnv, FALLBACK_PAGE_ID: '', FALLBACK_BLOCK_ID: '', GUARD_FORMS_URL: 'https://forms-test.arwox.ru/', GUARD_STATE_DIR: '/root/workspaces/projects/arwox-v3-src/forms-failover/state/gw-guard-test', GUARD_GW_HOST: 'd5dn462s09a9dpofvl2d.6brbn2wz.apigw.yandexcloud.net', DNS_SWITCH: '/root/workspaces/projects/arwox-v3-src/forms-failover/dns-switch.sh', BEGET_IP: '45.139.76.176', NPM_HOST_ID: '39', GUARD_NOTIFY: '0' },
@@ -1341,7 +1340,13 @@ module.exports = {
       // Kept low (2) on purpose: the KINT host started refusing our IP after a burst,
       // so concurrent sessions stay minimal until the vendor confirms its limits.
       // SYNC_FROM_DATE is a hard floor for the sync window (nothing older is exported).
-      env: { ...kintDemoEnv, PHP_CLI_SERVER_WORKERS: '2', SYNC_FROM_DATE: '2026-11-26' },
+      env: {
+        ...kintDemoEnv,
+        KINT_SSO_SERVICE_ID: 'kint-prod',
+        KINT_SSO_DATA_DIR: '/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/prod-data',
+        PHP_CLI_SERVER_WORKERS: '2',
+        SYNC_FROM_DATE: '2026-11-26'
+      },
       error_file: '/root/.pm2/logs/kint-b24-demo-error.log',
       out_file: '/root/.pm2/logs/kint-b24-demo-out.log'
     },
@@ -1380,8 +1385,8 @@ module.exports = {
       time: true,
       merge_logs: true,
       script: '/usr/bin/php',
-      args: ['/root/workspaces/projects/clients/sanatory-avto/kint-b24/bin/sync-loop.php'],
-      cwd: '/root/workspaces/projects/clients/sanatory-avto/kint-b24',
+      args: ['/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/releases/current/bin/sync-loop.php'],
+      cwd: '/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/releases/current',
       interpreter: 'none',
       exec_mode: 'fork_mode',
       instances: 1,
@@ -1399,6 +1404,33 @@ module.exports = {
       },
       error_file: '/root/.pm2/logs/kint-b24-sync-error.log',
       out_file: '/root/.pm2/logs/kint-b24-sync-out.log'
+    },
+    {
+      name: 'yandex-sso-demo',
+      time: true,
+      merge_logs: true,
+      script: '/root/workspaces/projects/yandex/yandex-sso/.venv/bin/python',
+      args: ['-m', 'demo.run'],
+      interpreter: 'none',
+      cwd: '/root/workspaces/projects/yandex/yandex-sso',
+      exec_mode: 'fork_mode',
+      instances: 1,
+      autorestart: true,
+      env: {
+        SSO_LISTEN_PORT: '8790',
+        SSO_PUBLIC_BASE_URL: 'https://sso.b244.ru',
+        YANDEX_REDIRECT_URI: 'https://sso.b244.ru/callback',
+        SSO_ALLOWED_REDIRECT_URIS: 'https://sso.b244.ru/callback',
+        SSO_ALLOWLIST_FILE: '/root/workspaces/projects/yandex/yandex-sso/state/allowlist.json',
+        SSO_LOG_PATH: '/root/workspaces/projects/yandex/yandex-sso/state/sso-audit.jsonl',
+        SSO_SHARED_BLACKLIST_DB: '/root/workspaces/projects/yandex/yandex-sso/state/blacklist.db',
+        YANDEX_ALLOW_CONTACTS: '1',
+        SESSION_TTL_ABSOLUTE: '259200',
+        SSO_TRUST_TTL_DAYS: '7',
+        SSO_RELAY_TARGETS: 'dash=https://dash.b244.ru/auth/yandex/callback,kint=https://dev.kint.b244.ru/auth/yandex/callback,kint-prod=https://kint.b244.ru/auth/yandex/callback,kint-dev=https://dev.kint.b244.ru/auth/yandex/callback'
+      },
+      error_file: '/root/.pm2/logs/yandex-sso-demo-error.log',
+      out_file: '/root/.pm2/logs/yandex-sso-demo-out.log'
     }
   ]
 };

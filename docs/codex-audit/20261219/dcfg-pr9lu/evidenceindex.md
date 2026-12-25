@@ -1,0 +1,6 @@
+role=verifier sandbox=read-only
+Nonrecursive read-only CE diagnosis for security incident dcfg-pr9lu (CS901258). No Goals, bd changes, edits, raw session data, sensitive files, OpenCode or external publishing. English prompts. Review only applicable guidance. Scan potentially sensitive files first with gitleaks, stop on findings/errors. Absolute paths, runner cwd is NOT incident directory.
+## Roadmap
+- [ ] System bans: no ~/.ssh, /etc/ssh, passwd, shadow, sudoers, credentials, config, databases, deletions, permissions, service, network, account, kernel, disk, package, boot or credential changes. No network. Under /root/workspaces/projects/incidents/{reports,sessions,docs/incidents} list filenames and mtimes only for any existing cloud inventory, exported Audit Trails, PM2 save verification or rotation receipts from Dec 16-19. No file content. Exclude unrelated items. No raw session data.
+- [ ] Check only whether /root/workspaces/tools/bin contains filenames suggesting existing PM2 save verification or safe incident credential rotation receipt. Never access dump files, sensitive data or other projects. Time limit 60s.
+Acceptance: concise filtered commands, rc and direct evidence. No rollback needed. Return promptly.

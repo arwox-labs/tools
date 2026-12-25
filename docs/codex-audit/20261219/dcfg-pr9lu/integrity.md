@@ -1,0 +1,6 @@
+role=verifier sandbox=read-only
+Nonrecursive read-only CE diagnosis for security incident dcfg-pr9lu (CS901258). No Goals, bd changes, edits, raw session data, sensitive files, OpenCode or external publishing. English prompts. Review only applicable guidance. Scan potentially sensitive files first with gitleaks, stop on findings/errors. Absolute paths, runner cwd is NOT incident directory.
+## Roadmap
+- [ ] Owner forbids purchases, migration and disruption. Local-only read-only check, no network. Use dpkg-query package list plus only package md5sums entries for /usr/bin, /usr/sbin, /usr/lib/openssh and /usr/lib/systemd executable files of openssh-server, openssh-client, sudo, cron, systemd, auditd, fail2ban, libpam-modules, coreutils. Filter before checking. Never access configs, credentials, key material, dumps or .ssh. Ensure no path traversal/symlinks. No changes. Report counts matched/missing/mismatch by package, safe file names of mismatches only. Metadata is local and not independent proof.
+- [ ] Check read-only /etc/ld.so.preload existence metadata only and dpkg-query owner of /usr/sbin/sshd. No extra surveys. Return within 70s.
+Acceptance: concise filtered commands, rc and direct evidence. No rollback needed. Return promptly.

@@ -15,7 +15,7 @@ cat >"$CODEX_SWARM_ROLE_BIN" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 id=${2##*/}
-printf 'start %s\n' "$id" >>"$SWARM_TEST_EVENTS"
+printf 'start %s %s\n' "$id" "$1" >>"$SWARM_TEST_EVENTS"
 if (( SWARM_TEST_GATE > 0 )); then
     deadline=$((SECONDS + 5))
     while (( $(wc -l <"$SWARM_TEST_EVENTS") < SWARM_TEST_GATE )); do
@@ -44,7 +44,7 @@ fixture() {
 
 run_swarm() {
     rc=0
-    "$swarm" "$base/atoms" --role builder --project "$base" --out "$base/out" "$@" \
+    "$swarm" "$base/atoms" --project "$base" --out "$base/out" "$@" \
         >"$base/stdout" 2>"$base/stderr" || rc=$?
 }
 
@@ -64,7 +64,7 @@ expect() {
 make_disjoint_cards() {
     local index
     for ((index = 1; index <= $1; index++)); do
-        printf '## Files\n- file-%s (edit)\n' "$index" >"$base/atoms/$index.md"
+        printf 'Role: builder\n## Files\n- file-%s (edit)\n' "$index" >"$base/atoms/$index.md"
     done
 }
 
@@ -83,19 +83,19 @@ expect_peak() {
 
 fixture default
 make_disjoint_cards 12
-SWARM_TEST_GATE=10 run_swarm
+SWARM_TEST_GATE=4 run_swarm
 expect 0 'SWARM total=12 ok=12 failed=0 lock=0 queued=0 stopped=done'
-expect_peak 10
+expect_peak 4
 passed=$((passed + 1))
 
 fixture overlap
 printf '## Files\n- `shared file` (create)\n' >"$base/atoms/01-hold.md"
 printf '## Files\n- ./shared file (edit)\n' >"$base/atoms/02-wait.md"
 printf '## Other\n- shared file (edit)\n' >"$base/atoms/03-empty.md"
-SWARM_TEST_GATE=2 run_swarm --parallel 2
+SWARM_TEST_GATE=2 run_swarm --role builder
 expect 0 'SWARM total=3 ok=3 failed=0 lock=0 queued=0 stopped=done'
 active=0
-while read -r event id; do
+while read -r event id role; do
     case "$event $id" in
         'start 01-hold.md') active=1 ;;
         'start 02-wait.md') (( active == 2 )) || fail "overlapping atom started early" ;;
@@ -106,49 +106,120 @@ done <"$SWARM_TEST_EVENTS"
 expect_peak 2
 passed=$((passed + 1))
 
-fixture invalid
-run_swarm --parallel 19
-expect 2
-[[ $(<"$base/stderr") == *'--parallel must be between 1 and 18'* ]] || fail "missing cap diagnostic"
-passed=$((passed + 1))
+expect_no_launch() {
+    [[ ! -s "$SWARM_TEST_EVENTS" && ! -e "$base/out" ]] || fail "unexpected launch or output directory"
+}
+
+for invalid in 3 9 19; do
+    fixture "parallel_$invalid"
+    make_disjoint_cards 1
+    run_swarm --parallel "$invalid"
+    expect 2
+    [[ $(<"$base/stderr") == *'--parallel must be between 4 and 8'* ]] || fail "missing range diagnostic"
+    expect_no_launch
+    passed=$((passed + 1))
+
+    fixture "env_$invalid"
+    make_disjoint_cards 1
+    CODEX_SWARM_MAX=$invalid run_swarm
+    expect 2
+    [[ $(<"$base/stderr") == *'CODEX_SWARM_MAX must be between 4 and 8'* ]] || fail "missing cap diagnostic"
+    expect_no_launch
+    passed=$((passed + 1))
+done
 
 fixture quota
 printf '## Files\n- shared (edit)\n' >"$base/atoms/01-quota.md"
-printf '## Files\n- shared (edit)\n' >"$base/atoms/02-wait.md"
-run_swarm --parallel 2
+printf '## Files\n- ./shared (edit)\n' >"$base/atoms/02-wait.md"
+run_swarm --role builder
 expect 1 'SWARM total=2 ok=0 failed=1 lock=0 queued=1 stopped=quota'
-[[ $(<"$SWARM_TEST_EVENTS") == $'start 01-quota.md\nend 01-quota.md' ]] || fail "queue started after quota"
+[[ $(<"$SWARM_TEST_EVENTS") == $'start 01-quota.md builder\nend 01-quota.md' ]] || fail "queue started after quota"
 [[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-quota.md 29' ]] || fail "missing quota result"
 passed=$((passed + 1))
 
 fixture ceiling
-make_disjoint_cards 20
-SWARM_TEST_GATE=18 run_swarm --parallel 18
-expect 0 'SWARM total=20 ok=20 failed=0 lock=0 queued=0 stopped=done'
-expect_peak 18
+make_disjoint_cards 10
+SWARM_TEST_GATE=8 run_swarm --parallel 8
+expect 0 'SWARM total=10 ok=10 failed=0 lock=0 queued=0 stopped=done'
+expect_peak 8
 passed=$((passed + 1))
 
 fixture env_cap
 make_disjoint_cards 6
-CODEX_SWARM_MAX=3 SWARM_TEST_GATE=3 run_swarm --parallel 18
+CODEX_SWARM_MAX=4 SWARM_TEST_GATE=4 run_swarm --parallel 8
 expect 0 'SWARM total=6 ok=6 failed=0 lock=0 queued=0 stopped=done'
-expect_peak 3
+expect_peak 4
 passed=$((passed + 1))
 
 fixture dry_and_empty
 run_swarm --dry-run
 expect 2
-make_disjoint_cards 1
+printf 'Role: builder\n' >"$base/atoms/01-reviewer.md"
+printf '# Filename role\n' >"$base/atoms/02-log-auditor.md"
 run_swarm --dry-run
 expect 0
-[[ $(<"$base/stdout") == "SWARM dry-run total=1 role=builder parallel=10 project=$base"$'\n'"$base/atoms/1.md" ]] ||
+expected=$(printf 'SWARM dry-run total=2 parallel=4 project=%s\nbuilder %s\nlog-auditor %s\n' \
+    "$base" "$base/atoms/01-reviewer.md" "$base/atoms/02-log-auditor.md")
+[[ $(<"$base/stdout") == "$expected" ]] ||
     fail "unexpected dry-run output"
-[[ ! -s "$SWARM_TEST_EVENTS" && ! -e "$base/out" ]] || fail "dry-run had side effects"
+expect_no_launch
+passed=$((passed + 1))
+
+fixture mixed_roles
+printf 'Role:\tbuilder \nRole: builder\n' >"$base/atoms/01-reviewer.md"
+printf '# Filename role\n' >"$base/atoms/02-log-auditor.md"
+run_swarm
+expect 0 'SWARM total=2 ok=2 failed=0 lock=0 queued=0 stopped=done'
+grep -Fxq 'start 01-reviewer.md builder' "$SWARM_TEST_EVENTS" || fail "stub did not receive Role line"
+grep -Fxq 'start 02-log-auditor.md log-auditor' "$SWARM_TEST_EVENTS" || fail "stub did not receive filename role"
+passed=$((passed + 1))
+
+expect_role_error() {
+    local diagnostic=$1
+    shift
+    run_swarm "$@"
+    expect 2
+    [[ $(<"$base/stderr") == *"$diagnostic"* ]] || fail "missing role diagnostic"
+    expect_no_launch
+    passed=$((passed + 1))
+}
+
+fixture unknown_role
+make_disjoint_cards 1
+printf 'Role: swarm-test-unknown\n' >"$base/atoms/99-builder.md"
+expect_role_error 'unknown role'
+expect_role_error 'unknown role' --dry-run
+
+fixture unknown_explicit_role
+printf '# No filename role\n' >"$base/atoms/99.md"
+expect_role_error 'unknown role' --role swarm-test-unknown
+
+fixture missing_role
+make_disjoint_cards 1
+printf '# No filename role\n' >"$base/atoms/99-rebuilder.md"
+expect_role_error 'missing role'
+
+fixture conflicting_roles
+make_disjoint_cards 1
+printf 'Role: builder\nRole: reviewer\n' >"$base/atoms/99.md"
+expect_role_error 'conflicting Role lines'
+
+fixture conflicting_explicit_role
+make_disjoint_cards 1
+printf '# Filename role\n' >"$base/atoms/99-reviewer.md"
+expect_role_error 'role conflict' --role builder
+
+fixture ambiguous_filename
+printf '# Ambiguous filename roles\n' >"$base/atoms/99-builder-reviewer.md"
+expect_role_error 'missing role'
+run_swarm --role builder
+expect 0 'SWARM total=1 ok=1 failed=0 lock=0 queued=0 stopped=done'
+grep -Fxq 'start 99-builder-reviewer.md builder' "$SWARM_TEST_EVENTS" || fail "stub did not receive fallback role"
 passed=$((passed + 1))
 
 fixture timeout
 : >"$base/atoms/01-timeout.md"
-CODEX_SWARM_TIMEOUT_SECONDS=1 run_swarm
+CODEX_SWARM_TIMEOUT_SECONDS=1 run_swarm --role builder
 expect 1 'SWARM total=1 ok=0 failed=1 lock=0 queued=0 stopped=done'
 [[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-timeout.md 124' ]] || fail "missing timeout result"
 passed=$((passed + 1))

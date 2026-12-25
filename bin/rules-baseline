@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -eu
+
+registry=/root/workspaces/tools/docs/codex-audit/rules-baseline.json
+paths=(
+  /root/.codex/AGENTS.md
+  /root/.codex/config.toml
+  /root/.config/opencode/AGENTS.md
+  /root/.config/opencode/NOISE-CAP.md
+  /root/.config/opencode/opencode.jsonc
+  /root/.config/opencode/REPORT-FORMAT.md
+  /root/workspaces/tools/bin/codex-role
+  /root/workspaces/tools/bin/codex-swarm
+  /root/workspaces/tools/bin/atom-attempts
+  /root/workspaces/projects/docs/agent-rules/global/anti-fabrication.md
+)
+mode=${1:-check}
+if (($# > 1)) || [[ "$mode" != check && "$mode" != update ]]; then
+  echo 'usage: rules-baseline [check|update]' >&2
+  exit 2
+fi
+
+if [[ "$mode" == update ]]; then
+  mkdir -p "$(dirname "$registry")"
+  tmp=$(mktemp "${registry}.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  {
+    echo '{'
+    for i in "${!paths[@]}"; do
+      p=${paths[$i]}
+      hash=$(sha256sum "$p" | awk '{print $1}')
+      comma=,
+      (( i == ${#paths[@]} - 1 )) && comma=
+      printf '  "%s": "%s"%s\n' "$p" "$hash" "$comma"
+    done
+    echo '}'
+  } > "$tmp"
+  mv -f "$tmp" "$registry"
+  trap - EXIT
+  echo "rules-baseline: updated ${#paths[@]} entries"
+  exit 0
+fi
+
+failed=0
+for p in "${paths[@]}"; do
+  if [[ ! -f "$p" ]]; then
+    echo "MISSING $p"
+    failed=1
+    continue
+  fi
+  expected=$(jq -r --arg p "$p" '.[$p] // empty' "$registry")
+  actual=$(sha256sum "$p" | awk '{print $1}')
+  if [[ -z "$expected" ]]; then
+    echo "MISSING $p"
+    failed=1
+  elif [[ "$actual" != "$expected" ]]; then
+    echo "DRIFT $p"
+    failed=1
+  fi
+done
+if (( failed )); then exit 1; fi
+echo "rules-baseline: ok (${#paths[@]} paths)"

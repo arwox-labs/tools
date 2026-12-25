@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+guard=/root/workspaces/tools/bin/codex-outage-guard
+if [[ ${1:-} == clear ]]; then
+  exec "$guard" clear
+fi
+
+if [[ ${1:-} != --operation || -z ${2:-} || ${3:-} != --atom || -z ${4:-} ]]; then
+  printf '%s\n' 'FAIL: missing --operation/--atom' >&2
+  exit 2
+fi
+
+op=$2
+atom=$4
+shift 4
+if ! "$guard" claim --operation "$op" --atom "$atom"; then
+  printf '%s\n' 'FAIL: no valid outage flag' >&2
+  exit 1
+fi
+
+exec env OPENCODE_CONFIG=/root/.config/opencode/emergency/opencode.jsonc opencode --standalone "$@"

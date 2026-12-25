@@ -1,0 +1,302 @@
+#!/bin/bash
+set -euo pipefail
+
+exec /usr/bin/python3 -I - "$@" <<'PYTHON'
+import argparse
+from datetime import datetime, timedelta, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+
+STATE = Path(os.environ.get("CODEX_OUTAGE_STATE", "/root/workspaces/projects/.agent-work/codex-outage"))
+FLAG = STATE / "flag.json"
+FAILURES = STATE / "failures.jsonl"
+PATTERNS = {
+    "500": rb"(?<!\d)500(?!\d)",
+    "503": rb"(?<!\d)503(?!\d)",
+    "network": rb"Could not resolve|Connection refused|Network is unreachable|ECONN",
+    "timeout": rb"timed out|timeout|ETIMEDOUT",
+}
+TRANSPORT_ERRORS = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 60, 92, 95, 96, 97}
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def refuse(message):
+    print(message, file=sys.stderr)
+    return 2
+
+
+def read_flag():
+    try:
+        return json.loads(FLAG.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def active(flag, now):
+    return flag.get("status") == "active" and datetime.fromisoformat(flag["expires_at"]) > now
+
+
+def atomic_write(path, data):
+    # Publish only complete data. Callers hold the state directory lock.
+    with tempfile.NamedTemporaryFile(dir=STATE, delete=False) as temporary:
+        temporary.write(data)
+        temporary.flush()
+        os.fsync(temporary.fileno())
+    os.replace(temporary.name, path)
+
+
+def write_json(path, value):
+    atomic_write(path, (json.dumps(value, indent=2) + "\n").encode())
+
+
+def read_failures():
+    try:
+        data = FAILURES.read_bytes()
+    except FileNotFoundError:
+        data = b""
+    return data, [json.loads(line) for line in data.splitlines()]
+
+
+def record_failure(args):
+    evidence_path = Path(args.evidence).resolve()
+    if not evidence_path.is_file():
+        return refuse("Evidence must be an existing regular file")
+    evidence = evidence_path.read_bytes()
+    if not re.search(PATTERNS[args.failure_class], evidence, re.IGNORECASE):
+        return refuse("Evidence does not match the failure class")
+    data, failures = read_failures()
+    record = {
+        "utc": utc_now().isoformat(),
+        "class": args.failure_class,
+        "route": args.route,
+        "operation": args.operation,
+        "attempt": len(failures) + 1,
+        "evidence_path": str(evidence_path),
+        "evidence_sha256": hashlib.sha256(evidence).hexdigest(),
+    }
+    atomic_write(FAILURES, data + (json.dumps(record) + "\n").encode())
+    print(f"RECORDED attempt {record['attempt']}")
+    return 0
+
+
+def probe(command):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10)
+        return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"returncode": None, "stdout": "", "stderr": str(error)}
+
+
+def independent_signals():
+    # Ignore per-user curl configuration and keep HTTP errors separate from transport failures.
+    status = probe([
+        "/usr/bin/curl", "-q", "-fsS", "-m", "8",
+        "https://status.openai.com/api/v2/components.json",
+    ])
+    dns = probe(["/usr/bin/getent", "ahosts", "api.openai.com"])
+    https = probe([
+        "/usr/bin/curl", "-q", "-sS", "-m", "8", "-o", "/dev/null",
+        "-w", "%{http_code}", "https://api.openai.com/v1/models",
+    ])
+    signals = []
+    codex_statuses = []
+    if status["returncode"] == 0:
+        try:
+            components = json.loads(status["stdout"])["components"]
+            codex_statuses = [
+                component.get("status")
+                for component in components
+                if "codex" in component.get("name", "").casefold()
+            ]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+    http_code = https["stdout"].strip()
+    probes = {"status": status, "dns": dns, "https": https}
+    if (
+        codex_statuses
+        and all(value == "operational" for value in codex_statuses)
+        and re.fullmatch(r"[1-5]\d\d", http_code)
+    ):
+        return signals, probes
+    if any(isinstance(value, str) and value and value != "operational" for value in codex_statuses):
+        signals.append("codex_component_degraded")
+    if dns["returncode"] == 2 and not dns["stdout"].strip():
+        signals.append("api_dns_no_address")
+    if https["returncode"] in TRANSPORT_ERRORS and http_code == "000":
+        signals.append("api_https_transport_failure")
+    return signals, probes
+
+
+def check(args):
+    for path in STATE.glob("consumed-*.json"):
+        try:
+            marker = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, RecursionError):
+            marker = None
+        if not isinstance(marker, dict) or not all(
+            isinstance(marker.get(key), str) for key in ("operation", "atom")
+        ):
+            print(f"WARN: ignoring corrupt consumed marker {path.name}", file=sys.stderr)
+            continue
+        if (marker["operation"], marker["atom"]) == (args.operation, args.atom):
+            return refuse("FAIL: operation already consumed")
+    if active(read_flag(), utc_now()):
+        return refuse("An active outage flag already exists")
+    _, failures = read_failures()
+    now = utc_now()
+    attempts = [
+        item for item in failures
+        if item["class"] in PATTERNS
+        and now - timedelta(seconds=3600) <= datetime.fromisoformat(item["utc"]) <= now
+    ]
+    if len({item["class"] for item in attempts}) < 2:
+        return refuse("At least 2 recent failures from distinct eligible classes are required")
+    signals, probes = independent_signals()
+    if not signals:
+        return refuse("Independent probes did not confirm an outage")
+    now = utc_now()
+    expires = (now + timedelta(seconds=args.ttl)).isoformat()
+    flag = {
+        "status": "active",
+        "incident_id": uuid.uuid4().hex,
+        "operation": args.operation,
+        "atom": args.atom,
+        "created_at": now.isoformat(),
+        "expires_at": expires,
+        "attempts": attempts,
+        "signals": signals,
+        "evidence_sha256": [item["evidence_sha256"] for item in attempts],
+        "probes": probes,
+    }
+    write_json(STATE / f"probe-{now:%Y%m%dT%H%M%S.%fZ}.json", probes)
+    write_json(FLAG, flag)
+    print(f"FLAG ACTIVE {FLAG} expires {expires}")
+    return 0
+
+
+def claim(args):
+    flag = read_flag()
+    now = utc_now()
+    if not (
+        active(flag, now)
+        and flag.get("operation") == args.operation
+        and flag.get("atom") == args.atom
+    ):
+        print("FAIL")
+        return 1
+
+    incident = uuid.UUID(flag["incident_id"]).hex
+    marker = {
+        "incident_id": incident,
+        "operation": args.operation,
+        "atom": args.atom,
+        "consumed_at": now.isoformat(),
+    }
+    path = STATE / f"consumed-{incident}.json"
+    temporary = STATE / f"consumed-{incident}.{os.getpid()}.tmp"
+    # Keep the marker if publishing the consumed flag fails.
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(json.dumps(marker, indent=2) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(temporary, path)
+    finally:
+        temporary.unlink()
+    write_json(FLAG, dict(flag, status="consumed", consumed_at=marker["consumed_at"]))
+    print(f"CLAIMED {incident}")
+    return 0
+
+
+def clear():
+    flag = read_flag()
+    if flag.get("status") in {"active", "consumed"}:
+        incident = uuid.UUID(flag["incident_id"]).hex
+        write_json(STATE / f"revoked-{incident}.json", flag)
+        write_json(FLAG, dict(flag, status="revoked", revoked_at=utc_now().isoformat()))
+    print("CLEARED")
+    return 0
+
+
+def positive_ttl(value):
+    seconds = int(value)
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError("TTL must be positive")
+    return seconds
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="codex-outage-guard")
+    commands = parser.add_subparsers(dest="command", required=True)
+    record = commands.add_parser("record-failure")
+    record.add_argument("--class", dest="failure_class", choices=PATTERNS, required=True)
+    record.add_argument("--evidence", required=True)
+    record.add_argument("--route")
+    record.add_argument("--operation")
+    check_parser = commands.add_parser("check")
+    check_parser.add_argument("--operation", required=True)
+    check_parser.add_argument("--atom", required=True)
+    check_parser.add_argument("--ttl", type=positive_ttl, default=1800)
+    verify = commands.add_parser("verify")
+    verify.add_argument("--operation")
+    verify.add_argument("--atom")
+    claim_parser = commands.add_parser("claim")
+    claim_parser.add_argument("--operation", required=True)
+    claim_parser.add_argument("--atom", required=True)
+    commands.add_parser("clear")
+    commands.add_parser("status")
+    args = parser.parse_args()
+    if args.command == "verify":
+        flag = read_flag()
+        ok = active(flag, utc_now()) and all(
+            expected is None or flag.get(key) == expected
+            for key, expected in (("operation", args.operation), ("atom", args.atom))
+        )
+        print("OK" if ok else "FAIL")
+        return 0 if ok else 1
+    if args.command == "status":
+        flag = read_flag()
+        state = flag.get("status", "absent")
+        if state == "active" and not active(flag, utc_now()):
+            state = "expired"
+        print(state)
+        return 0
+
+    os.umask(0o077)
+    if args.command != "claim":
+        STATE.mkdir(exist_ok=True)
+    # Serialize read-modify-write operations without a separate lock file.
+    fd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if args.command == "record-failure":
+            return record_failure(args)
+        if args.command == "check":
+            return check(args)
+        if args.command == "claim":
+            return claim(args)
+        return clear()
+    finally:
+        os.close(fd)
+
+
+try:
+    sys.exit(main())
+except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+    if sys.argv[1:2] in (["verify"], ["claim"]):
+        print("FAIL")
+        sys.exit(1)
+    sys.exit(refuse(f"Guard error: {error}"))
+PYTHON

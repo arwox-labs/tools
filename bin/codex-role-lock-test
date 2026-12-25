@@ -3,7 +3,7 @@ set -uo pipefail
 
 runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp=$(mktemp -d) || exit 2
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'printf "fixture retained: %s\n" "$tmp" >&2' EXIT
 cd -- "$tmp" || exit 2
 mkdir project out || exit 2
 
@@ -38,10 +38,12 @@ write_card() {
     } >"$name.md"
 }
 
-run_card() {
-    local name=$1
-    LOCK_TEST_CASE=$name CODEX_LOCK_WAIT=${2:-180} \
-        "$runner" builder "$name.md" --project project --out out >"$name.log" 2>&1
+run_card() { run_card_file "$1" "$1.md" "${2:-180}"; }
+
+run_card_file() {
+    local name=$1 card=$2 wait=${3:-180}
+    LOCK_TEST_CASE=$name CODEX_LOCK_WAIT=$wait \
+        "$runner" builder "$card" --project project --out out >"$name.log" 2>&1
 }
 
 wait_for() {
@@ -163,8 +165,34 @@ wait "$first"; first_rc=$?
     grep -Eq '^lock busy \(pid [0-9]+\)$' blocked.log && locks_clear
 check "$?" 'overlapping wait expires with code 3 while the holder is active'
 
+write_card identical 'same.txt (create)'
+cp identical.md identical-copy.md
+write_card distinct 'different.txt (create)'
+run_card identical & identical_pid=$!
+ready=0
+wait_for identical.start && ready=1
+run_card_file identical-copy identical-copy.md 1; duplicate_rc=$?
+run_card distinct & distinct_pid=$!
+wait_for distinct.start && ready=1
+first_active=0
+if [[ ! -e identical.stop ]] && kill -0 "$identical_pid" 2>/dev/null; then
+    first_active=1
+fi
+touch identical.release distinct.release
+wait "$identical_pid"; identical_rc=$?
+wait "$distinct_pid"; distinct_rc=$?
+[[ $ready == 1 && $first_active == 1 && $duplicate_rc == 3 &&
+    ! -e identical-copy.start && $identical_rc == 0 && $distinct_rc == 0 ]] &&
+    grep -Fq 'codex-role: duplicate launch active' identical-copy.log && overlap identical distinct
+check "$?" 'identical active card is refused while distinct work overlaps'
+
+touch identical-copy.release
+run_card_file identical-copy identical-copy.md; sequential_rc=$?
+[[ $sequential_rc == 0 && -e identical-copy.start ]]
+check "$?" \
+    'same card can run again after the active lock is released'
 printf 'codex-lock-test: %s passed\n' "$passed"
-if (( passed != 6 )); then
+if (( passed != 8 )); then
     for log in ./*.log; do
         printf '\n%s\n' "$log" >&2
         cat -- "$log" >&2

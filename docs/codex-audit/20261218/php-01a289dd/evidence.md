@@ -1,0 +1,6 @@
+role=verifier sandbox=read-only
+Nonrecursive read-only CE diagnosis for PHP incident dcfg-zgaii. No Goals, bd changes, edits, raw session data, sensitive files, OpenCode or external publishing. English prompts. Review only applicable guidance. Scan potentially sensitive files first with gitleaks, stop on findings/errors. Absolute paths, runner cwd is NOT incident directory.
+## Roadmap
+- [ ] Check only whether an existing TUI screen can be inspected safely for this owner terminal via metadata (tmux or screen presence, no attachments, no pane text, no terminal input, no /proc environment, no other sessions). Do not start a client or another goal.
+- [ ] Identify current PHP evidence artifacts by filenames under /root/workspaces/projects/incidents only. Check SHA256 and signature verification outputs for upstream source archives if present using already available trusted public signing keyrings only, never inspect any private keys. Report any new current scoped evidence in PHP plan with line numbers. No runtime interaction, no network. Use gitleaks stdin --redact for exact text files. Do not read session history. No broad scans. Finish within 90s.
+Acceptance: concise filtered commands, rc and direct evidence. No rollback needed. Return promptly.

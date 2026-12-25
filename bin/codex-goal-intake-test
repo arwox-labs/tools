@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Check installed Goal instructions and model capabilities without inference."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+GLOBAL_HEADER = "# Global Codex Working Agreements"
+INTAKE = {
+    "no_echo": "Avoid echoing requests or reflexive agreement.",
+    "cli_scope": "For every authorized multi-step implementation in the Codex CLI",
+    "root_lookup": "the root Codex coordinator discovers deferred Goal tools and calls `get_goal` immediately after Beads binding at intake or resume",
+    "tool_discovery": "Discover `goals__get_goal` and `goals__create_goal` by name in `ALL_TOOLS`.",
+    "delayed_lookup": "If unavailable, report it and recheck when they first appear.",
+    "missing_tools_unmet": "Missing Goal tools leave the check unmet.",
+    "live_tui_evidence": "Separate app-server persistence does not verify live TUI control.",
+    "null_only_creation": "Reuse the matching active Goal, or call `create_goal` before implementation only on null and only for the approved scope.",
+    "active_thread": "Before implementation verify active status and `threadId` against the current native thread.",
+    "preserve_paused": "Preserve paused or unrelated Goals and budgets.",
+    "exclude_other_threads": "Avoid duplicate execution and exclude other chats’ Goals and TODOs.",
+    "simple_read_only_exclusion": "Skip simple answers and read-only requests.",
+    "child_exclusion": "Children use the parent assignment and never create Goals.",
+    "root_dialogue": "The conversational root derives the objective from approved dialogue without asking the owner to run `/goal`.",
+    "preserve_budget": "Reuse the current objective; do not create duplicate Goals, invent a token budget, or restart an exhausted run.",
+    "native_completion": "After verified acceptance, required delivery, and required Beads closure, call native `update_goal` with `status: complete`.",
+    "completion_evidence": "Before reporting success, require `get_goal` to confirm the same `threadId` and objective with status `complete` and observe the official CLI `Goal achieved` indicator.",
+    "status_only": "If either proof is missing, report factual status only.",
+    "clear_excluded": "Never substitute clear, null, paused or blocked.",
+    "clear_authority": "Require an explicit removal request for clear.",
+    "ordered_plan": "At intake, record ordered tasks via native `update_plan` and keep the plan current through verified closure.",
+    "beads_owner": "The root coordinator directly handles Beads intake, claims, plans, native Goals, and verified closure.",
+    "before_delegation": "Finish intake, claim, planning and the applicable Goal check before delegating execution.",
+}
+PROJECTS = {
+    Path("/root/workspaces/projects"): (
+        "# Workspace administration rules",
+        "Client projects, Claude paths, and protected services remain outside this launch project's authority unless a separate owner passport selects them.",
+    ),
+    Path("/root/workspaces/projects/incidents"): (
+        "# incidents — rules for every agent (Claude Code, Codex, web sessions)",
+        "- Measurement atoms: carry a synthetic fixture check and forbid printing raw session text (secret scanner stops runs that print it); a measurement question costs at most 2 atoms.",
+    ),
+}
+
+
+def inspect(render, project):
+    items = json.loads(render)
+    if not isinstance(items, list):
+        raise ValueError
+    messages = [
+        "\n".join(part["text"] for part in item["content"] if part.get("type") == "input_text")
+        for item in items
+        if item.get("type") == "message" and item.get("role") == "user"
+    ]
+    # Keep bytes as rendered, without counting JSON escaping or other roles.
+    user_bytes = sum(len(message.encode("utf-8")) for message in messages)
+    instructions = "\n".join(messages)
+    if "<INSTRUCTIONS>" in instructions:
+        instructions = instructions.split("<INSTRUCTIONS>", 1)[1].split("</INSTRUCTIONS>", 1)[0]
+    global_pos = instructions.find(GLOBAL_HEADER)
+    project_pos = instructions.find(project[0])
+    global_text = instructions[global_pos:project_pos] if 0 <= global_pos < project_pos else ""
+    positions = [global_text.find(marker) for marker in INTAKE.values()]
+    checks = {name: position >= 0 for name, position in zip(INTAKE, positions)}
+    checks["global_before_project"] = bool(global_text)
+    checks["intake_order"] = all(0 <= first < second for first, second in zip(positions, positions[1:]))
+    checks["project_tail"] = project_pos >= 0 and instructions[project_pos:].rstrip().endswith(project[1])
+    return user_bytes, len(instructions.encode("utf-8")), checks
+
+
+def self_test():
+    project = ("# Проект", "Последняя строка")
+    rules = list(INTAKE.values())
+    body = "\n".join([GLOBAL_HEADER, *rules, *project])
+    wrapped = f"<INSTRUCTIONS>{body}</INSTRUCTIONS>"
+
+    def message(text, role="user"):
+        return {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}
+
+    byte_count, instruction_bytes, checks = inspect(json.dumps([message(wrapped)]), project)
+    missing, swapped, cut_tail = (
+        body.replace(INTAKE["null_only_creation"], ""),
+        "\n".join([GLOBAL_HEADER, rules[1], rules[0], *rules[2:], *project]),
+        body.removesuffix(project[1]),
+    )
+    return (
+        byte_count == len(wrapped.encode("utf-8")) > len(wrapped)
+        and instruction_bytes == len(body.encode("utf-8"))
+        and all(checks.values())
+        and not inspect(json.dumps([message(missing), message(body, "developer")]), project)[2]["null_only_creation"]
+        and all(
+            not inspect(json.dumps([message(body.replace(marker, "", 1))]), project)[2][name]
+            for name, marker in INTAKE.items()
+        )
+        and not inspect(json.dumps([message(swapped)]), project)[2]["intake_order"]
+        and not inspect(json.dumps([message(cut_tail)]), project)[2]["project_tail"]
+    )
+
+
+def visible_models(raw):
+    models = {}
+    for model in json.loads(raw)["models"]:
+        if model["visibility"] == "list":
+            slug = model["slug"]
+            if not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", slug) or slug in models:
+                raise ValueError
+            models[slug] = {level["effort"] for level in model["supported_reasoning_levels"]}
+    return models
+
+
+def verify_catalog():
+    def run(command):
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=30, check=True).stdout
+
+    effective = visible_models(run(["codex", "debug", "models"]))
+    goals = any(row[:1] == [b"goals"] and row[-1] == b"true" for row in
+                (line.split() for line in run(["codex", "features", "list"]).splitlines()))
+    print(f"goals_enabled={int(goals)} visible_models={len(effective)}")
+    for slug, efforts in sorted(effective.items()):
+        print(f"model={slug} medium={int('medium' in efforts)} persistent={int('persistent' in efforts)}")
+    capable = bool(effective) and all(
+        "medium" in efforts and "persistent" not in efforts for efforts in effective.values()
+    )
+
+    cache = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
+    if cache.is_symlink() or not cache.is_file():
+        print("catalog_cache=unavailable catalog_drift=unavailable")
+        return goals and capable
+    try:
+        run(["gitleaks", "dir", "--redact=100", "--no-banner", "--log-level", "error",
+             "--timeout", "15", "--", str(cache)])
+    except (OSError, subprocess.SubprocessError):
+        print("catalog_cache=scan_failed_or_findings catalog_drift=unavailable")
+        return goals and capable
+    try:
+        cached = {slug: efforts - {"persistent"} for slug, efforts in visible_models(cache.read_bytes()).items()}
+    except (KeyError, OSError, TypeError, ValueError):
+        print("catalog_cache=unreadable_or_invalid catalog_drift=unavailable")
+        return goals and capable
+
+    drift = sorted(slug for slug in effective.keys() | cached.keys() if effective.get(slug) != cached.get(slug))
+    print("catalog_cache=scanned")
+    print(f"catalog_drift={len(drift)} differing_models={','.join(drift) or '-'}")
+    return goals and capable
+
+
+def main():
+    if not self_test():
+        print("synthetic_parser=failed")
+        return 1
+    print("synthetic_parser=passed")
+    if sys.argv[1:] == ["--self-test"]:
+        return 0
+    project = PROJECTS.get(Path.cwd())
+    if sys.argv[1:] or project is None:
+        print("Run from the projects or incidents root, or pass --self-test.")
+        return 2
+    try:
+        result = subprocess.run(
+            ["codex", "debug", "prompt-input"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        print("render=launch_failed_or_timed_out")
+        return 1
+    print(f"render_exit={result.returncode}")
+    if result.returncode:
+        return 1
+    try:
+        user_bytes, instruction_bytes, checks = inspect(result.stdout, project)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        print("render=invalid_json_or_message_schema")
+        return 1
+    print(f"user_bytes={user_bytes} instruction_bytes={instruction_bytes}")
+    print(" ".join(f"{name}={int(present)}" for name, present in checks.items()))
+    try:
+        catalog_ok = verify_catalog()
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+        print("catalog=command_failed_or_invalid_schema")
+        return 1
+    return 0 if all(checks.values()) and catalog_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

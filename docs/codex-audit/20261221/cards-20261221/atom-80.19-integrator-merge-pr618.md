@@ -1,0 +1,30 @@
+# Atom 80.19: wait for CI on PR 618 and merge when green
+id: 80.19
+
+## Goal
+Observe CI for PR #618 and only if every check on head SHA succeeds, merge PR #618 into main with an allowed method; otherwise report failure and do not merge.
+
+## Allowed files
+GitHub PR #618 and main ref only. No local repo edits, no branch deletion beyond merge flag, no DB/PM2/Bitrix24, no secrets.
+
+## Contract
+1) Record `gh pr view 618 --json number,state,headRefOid,url`.
+2) Observe checks `gh pr checks 618 --watch --interval 10`; capture exit code; stop if pending.
+3) On failed check get `gh run view <run-id> --log-failed`, report verbatim, do NOT merge.
+4) On green choose allowed method from `gh api repos/arwoxbx24/kint-b24 --jq '{merge:.allow_merge_commit,squash:.allow_squash_merge,rebase:.allow_rebase_merge}'` and run `gh pr merge 618 --repo arwoxbx24/kint-b24 <allowed-method> --match-head-commit <headRefOid> --delete-branch`.
+5) Report state MERGED and `gh api repos/arwoxbx24/kint-b24/git/ref/heads/main --jq .object.sha` verbatim.
+
+## Checks
+1. CI result for PR #618 head SHA verbatim.
+2. Merge command with match-head-commit and allowed method; MERGED recorded.
+3. New main SHA verbatim.
+
+## Prohibitions
+No merge unless green, no force push, no direct push, no local git changes, no DB/PM2/Bitrix24, no secrets.
+
+## Fail condition
+Merged not green, head mismatch, or missing outputs.
+
+## Roadmap
+- [ ] Observe PR #618 checks
+- [ ] Merge only if green and report new main SHA

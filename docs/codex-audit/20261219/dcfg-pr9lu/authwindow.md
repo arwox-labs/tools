@@ -1,0 +1,6 @@
+role=verifier sandbox=read-only
+Nonrecursive read-only CE diagnosis for security incident dcfg-pr9lu (CS901258). No Goals, bd changes, edits, raw session data, sensitive files, OpenCode or external publishing. English prompts. Review only applicable guidance. Scan potentially sensitive files first with gitleaks, stop on findings/errors. Absolute paths, runner cwd is NOT incident directory.
+## Roadmap
+- [ ] System bans: never access ~/.ssh, /etc/ssh, passwd, shadow, sudoers, credentials, host/network configs, databases or protected paths. No deletions, permissions, service, network, account, kernel, disk, package, boot or credential changes. No network. Use only /var/log/auth.log after gitleaks dir --redact=100 --no-banner --log-level error --timeout 15 -- /var/log/auth.log succeeds (suppress output, stop on nonzero).
+- [ ] Extract only times for userdel events mentioning systemd-networkers and SSH daemon reload/listening counts from 2026-12-15 21:00 MSK through Dec 16 01:00. Count accepted SSH events after 2026-12-16 00:03 MSK grouped as known malicious fingerprint MKY9mxCe3Cua3QsYJBCMNuzzJFrjxAP2u8SriBVLWqQ, owner IP 95.25.123.155, other, and unique fingerprint counts. No raw lines. Return within 60 seconds.
+Acceptance: concise filtered commands, rc and direct evidence. No rollback needed. Return promptly.

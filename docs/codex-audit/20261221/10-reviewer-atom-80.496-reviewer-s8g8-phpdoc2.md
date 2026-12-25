@@ -1,0 +1,16 @@
+## Атом 80.496 · Офлайн-ревью PR #658
+
+- **PR и CI.** Ветка `codex/80.479-s8g8-contacts`, head `b129aaa08c28aa12be0dabe52f1c0fd93419b3fd`, base `968d82e19c11f4a4e25225b9b7c74ed771aeafe6`. В сохранённом ответе GitHub проверка `test` №157082958428 имеет `status=completed`, `conclusion=success` и `head_sha`, равный указанному head. Пересчитанный SHA-256 diff между маркерами совпал с `3a24c55377b77c26e90eb43ee10875e981e4f691e57caaf290949e96be617cba`. [Артефакт 80.495](/tmp/opencode/kint-b24-lego/.agent-work/atom-80.495-pr-658.md:5)
+- **Дефект `misplaced_phpdoc` исправлен.** Сравнение с предыдущим head подтвердило дословный перенос 4 строк PHPDoc непосредственно над `resolveBookingCounterparty` в `ContactSync.php:347`. В `SyncEngine.php:2915` перед делегатом `contactGuestCard` чужого PHPDoc больше нет. Это единственное изменение относительно предыдущего head. [Замечание 80.485](/root/workspaces/tools/docs/codex-audit/20261221/10-reviewer-atom-80.485-reviewer-s8g8-fix.md:3) · [Исправление 80.494](/root/workspaces/tools/docs/codex-audit/20261221/07-builder-atom-80.494-builder-s8g8-phpdoc2.md:1) · [Итоговый diff](/tmp/opencode/kint-b24-lego/.agent-work/atom-80.495-pr-658.md:393)
+- **Поведение сохранено.** Сверены сигнатуры и тела всех 8 методов из строки 8. Изменения тел ограничены перепривязкой вызовов к `GuestCardSync` и переданным замыканиям. Сохранены `bool &$complete`, `$allowEmptyComplete = false`, различие между `null` и `[]`, причина `waiting_communication` и общий подтверждённый ref. Методы группы 11 `admittedNewDealFields` и `independentDealAdmission` остались в `SyncEngine`. В них изменились только 3 обращения к перенесённым методам. [Строка 8 плана](/root/workspaces/tools/docs/codex-audit/20261221/04-designer-atom-80.463-designer-batch-plan.md:20) · [Подключение зависимостей](/tmp/opencode/kint-b24-lego/.agent-work/atom-80.495-pr-658.md:592) · [Вызовы из группы 11](/tmp/opencode/kint-b24-lego/.agent-work/atom-80.495-pr-658.md:909)
+- **Совместимость.** Сохранены все 6 входов для `ReflectionMethod`, исправления 5d и PDF 6e, а также ранее принятые группы. В diff ровно 2 построчных `@phpstan-ignore property.onlyWritten`, у `$confirmedWaitingRef` и `$provedContactCompanies`. Обе ссылки читаются в движке. [Сборка 80.479](/root/workspaces/tools/docs/codex-audit/20261221/07-builder-atom-80.479-builder-s8g8b.md:11) · [Слияние базы](/root/workspaces/tools/docs/codex-audit/20261221/09-integrator-atom-80.477-integrator-s8g5-fix-merge.md:7) · [Предыдущее ревью](/root/workspaces/tools/docs/codex-audit/20261221/10-reviewer-atom-80.485-reviewer-s8g8-fix.md:7) · [Правка PHPStan](/root/workspaces/tools/docs/codex-audit/20261221/07-builder-atom-80.483-builder-s8g8-phpstan.md:10)
+- **Объём.** В diff ровно 2 разрешённых PHP-файла. Тесты и документация не затронуты. В `ContactSync.php` 529 строк при лимите 800. В diff движка 531 строка при лимите 800, чистое сокращение составляет 493 строки. [Лимиты плана](/root/workspaces/tools/docs/codex-audit/20261221/04-designer-atom-80.463-designer-batch-plan.md:35) · [Numstat интегратора](/root/workspaces/tools/docs/codex-audit/20261221/09-integrator-atom-80.495-integrator-s8g8-phpdoc2-pr.md:11)
+
+```text
+529	0	src/ContactSync.php
+19	512	src/SyncEngine.php
+```
+
+PASS
+
+REVIEW: sha=b129aaa08c28aa12be0dabe52f1c0fd93419b3fd verdict=PASS rc=0

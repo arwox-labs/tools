@@ -59,6 +59,9 @@ fi
 if [[ -n ${CODEX_TEST_EXIT:-} ]]; then
     exit "$CODEX_TEST_EXIT"
 fi
+if [[ -n ${CODEX_TEST_DELAY:-} ]]; then
+    sleep "$CODEX_TEST_DELAY"
+fi
 if [[ -n ${CODEX_TEST_CHILD_PID:-} ]]; then
     trap '' TERM
     sleep 10 &
@@ -434,6 +437,14 @@ output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=PA
 check "$( [[ $rc -eq 0 && -s "$tmp/launch-fresh.args" &&
     "$output" == *'RUNNER role=plan'*'rc=0'* ]] && echo 1 || echo 0 )" \
     'a fresh atom path with identical contents has its own launch right'
+
+env -u CODEX_ROLE_PROGRESS CODEX_TEST_DELAY=17 CODEX_ARGS_LOG="$tmp/progress.args" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" \
+        >"$tmp/progress.out" 2>"$tmp/progress.err"; rc=$?
+running_count=$(grep -c RUNNING "$tmp/progress.err")
+printf 'Default progress stderr RUNNING count = %s\n' "$running_count"
+check "$( [[ $rc -eq 0 && -s "$tmp/progress.args" && $running_count == 0 ]] && echo 1 || echo 0 )" \
+    'a stub running beyond the heartbeat interval emits no RUNNING by default'
 
 admission="$tmp/admission"
 mkdir -p "$admission/project/allowed" "$admission/project/allowed-sibling" "$admission/hooks"

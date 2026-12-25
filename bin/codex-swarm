@@ -2,8 +2,8 @@
 # Schedule atom cards concurrently when their declared file sets are disjoint.
 set -uo pipefail
 
-MAX_PARALLEL=10
-role=explorer
+MAX_PARALLEL=4
+explicit_role=
 project=$PWD
 out=""
 dry=0
@@ -13,7 +13,8 @@ usage() {
 usage: codex-swarm <atoms-dir> [--role ROLE] [--project DIR] [--out DIR] [--parallel N] [--dry-run]
 
 Атомы: *.md в каталоге. Пересечения по разделу ## Files ждут освобождения путей.
-Параллельность: 1..18, по умолчанию 10. CODEX_SWARM_MAX дополнительно ограничивает пул.
+Роль: строка Role:, затем роль в имени файла, затем --role.
+Параллельность: 4..8, по умолчанию 4. CODEX_SWARM_MAX дополнительно ограничивает пул.
 Остановка: rc=29 у любой роли (квота Codex исчерпана) — оставшаяся очередь не запускается.
 Лимит роли: CODEX_SWARM_TIMEOUT_SECONDS (целое число секунд, по умолчанию 2100).
 Итог: строка SWARM total=… ok=… failed=… lock=… queued=… stopped=quota|done.
@@ -28,26 +29,28 @@ atoms=$1; shift
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --role)     role=${2:?}; shift 2 ;;
+        --role)
+            [[ -n ${2-} ]] || { echo "codex-swarm: --role requires ROLE" >&2; exit 2; }
+            explicit_role=$2; shift 2 ;;
         --project)  project=${2:?}; shift 2 ;;
         --out)      out=${2:?}; shift 2 ;;
         --parallel)
-            [[ $# -ge 2 ]] || { echo "codex-swarm: --parallel requires N (1..18)" >&2; exit 2; }
+            [[ $# -ge 2 ]] || { echo "codex-swarm: --parallel must be between 4 and 8" >&2; exit 2; }
             MAX_PARALLEL=$2; shift 2 ;;
         --dry-run)  dry=1; shift ;;
         *) echo "codex-swarm: лишний аргумент '$1'" >&2; exit 2 ;;
     esac
 done
 
-parallel_range='^0*([1-9]|1[0-8])$'
+parallel_range='^0*([4-8])$'
 if [[ ! "$MAX_PARALLEL" =~ $parallel_range ]]; then
-    printf 'codex-swarm: --parallel must be between 1 and 18 (got %q)\n' "$MAX_PARALLEL" >&2
+    printf 'codex-swarm: --parallel must be between 4 and 8 (got %q)\n' "$MAX_PARALLEL" >&2
     exit 2
 fi
 MAX_PARALLEL=${BASH_REMATCH[1]}
 if [[ -v CODEX_SWARM_MAX ]]; then
     if [[ ! "$CODEX_SWARM_MAX" =~ $parallel_range ]]; then
-        printf 'codex-swarm: CODEX_SWARM_MAX must be between 1 and 18 (got %q)\n' "$CODEX_SWARM_MAX" >&2
+        printf 'codex-swarm: CODEX_SWARM_MAX must be between 4 and 8 (got %q)\n' "$CODEX_SWARM_MAX" >&2
         exit 2
     fi
     if (( MAX_PARALLEL > BASH_REMATCH[1] )); then
@@ -61,9 +64,68 @@ mapfile -t files < <(find "$atoms" -maxdepth 1 -type f -name '*.md' | sort)
 total=${#files[@]}
 (( total > 0 )) || { echo "codex-swarm: в '$atoms' нет *.md" >&2; exit 2; }
 
+catalog=$("$here/codex-role" --list) || {
+    echo "codex-swarm: could not read role catalog" >&2
+    exit 2
+}
+declare -A live_roles=()
+while read -r name _; do
+    [[ -n "$name" ]] && live_roles[$name]=1
+done <<<"$catalog"
+
+resolve_role() {
+    local card=$1 line role= candidate basename
+    local declaration='^Role:[[:blank:]]*([a-z][a-z-]*)[[:blank:]]*$'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line%$'\r'}
+        [[ "$line" =~ $declaration ]] || continue
+        candidate=${BASH_REMATCH[1]}
+        if [[ -n "$role" && "$role" != "$candidate" ]]; then
+            printf 'codex-swarm: conflicting Role lines in %s\n' "$card" >&2
+            return 2
+        fi
+        role=$candidate
+    done <"$card" || return 2
+
+    if [[ -z "$role" ]]; then
+        basename=${card##*/}
+        basename=${basename%.md}
+        for candidate in "${!live_roles[@]}"; do
+            [[ "$basename" =~ (^|[^[:alnum:]])$candidate($|[^[:alnum:]]) ]] || continue
+            if [[ -n "$role" ]]; then
+                role=
+                break
+            fi
+            role=$candidate
+        done
+    fi
+
+    if [[ -n "$role" && -n "$explicit_role" && "$role" != "$explicit_role" ]]; then
+        printf 'codex-swarm: role conflict in %s (%s vs --role %s)\n' "$card" "$role" "$explicit_role" >&2
+        return 2
+    fi
+    role=${role:-$explicit_role}
+    if [[ -z "$role" ]]; then
+        printf 'codex-swarm: missing role for %s\n' "$card" >&2
+        return 2
+    fi
+    if [[ ! ${live_roles[$role]+known} ]]; then
+        printf 'codex-swarm: unknown role %s for %s\n' "$role" "$card" >&2
+        return 2
+    fi
+    printf '%s\n' "$role"
+}
+
+declare -a card_roles=()
+for index in "${!files[@]}"; do
+    card_roles[index]=$(resolve_role "${files[index]}") || exit 2
+done
+
 if (( dry )); then
-    printf 'SWARM dry-run total=%s role=%s parallel=%s project=%s\n' "$total" "$role" "$MAX_PARALLEL" "$project"
-    printf '%s\n' "${files[@]}"
+    printf 'SWARM dry-run total=%s parallel=%s project=%s\n' "$total" "$MAX_PARALLEL" "$project"
+    for index in "${!files[@]}"; do
+        printf '%s %s\n' "${card_roles[index]}" "${files[index]}"
+    done
     exit 0
 fi
 
@@ -94,8 +156,17 @@ parse_files() {
 }
 
 declare -a file_sets=()
+declare -A content_ids=()
 for index in "${!files[@]}"; do
     file_sets[index]=$(parse_files "${files[index]}") || exit 2
+    digest=$(sha256sum -- "${files[index]}") || exit 2
+    digest=${digest%% *}
+    id=${files[index]##*/}
+    if [[ -n ${content_ids[$digest]+duplicate} ]]; then
+        printf 'codex-swarm: duplicate cards %s and %s (identical content)\n' "${content_ids[$digest]}" "$id" >&2
+        exit 2
+    fi
+    content_ids[$digest]=$id
 done
 
 declare -A busy_files=()
@@ -155,11 +226,12 @@ while (( ${#running[@]} > 0 )) || { (( queued > 0 )) && [[ "$stopped" == done ]]
                 break
             fi
             f=${pending[index]}
+            card_role=${card_roles[index]}
             id=${f##*/}
             launched["$id"]=1
             mark_paths "${file_sets[index]}" reserve
             (
-                timeout --kill-after=5 "$role_timeout" "$role_bin" "$role" "$f" "${rolargs[@]}" >>"$logdir/swarm.log" 2>&1
+                timeout --kill-after=5 "$role_timeout" "$role_bin" "$card_role" "$f" "${rolargs[@]}" >>"$logdir/swarm.log" 2>&1
                 rc=$?
                 printf 'RESULT %s %s\n' "$id" "$rc" >>"$resfile"
             ) &

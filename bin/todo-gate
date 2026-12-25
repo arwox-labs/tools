@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+""":"
+exec python3 "$0" "$@"
+: <<'# END PYTHON'
+":"""
 import argparse
 import errno
 import fcntl
@@ -34,6 +38,7 @@ ROADMAP_FORMAT = "todo-roadmap/v1"
 MANDATORY_MODES = ("--claim", "--check-writes", "--mandatory", "--autoclose")
 MANDATORY = any(flag in sys.argv[1:] for flag in MANDATORY_MODES)
 APPEND = "--append" in sys.argv[1:]
+RECOVER = "--recover-unproven" in sys.argv[1:]
 STALE_SECONDS = 45 * 60
 RECONCILE = (sys.argv[1:2] == ["sync"]
              or sys.argv[1:2] == ["check"] and "--stale" in sys.argv[2:])
@@ -49,8 +54,15 @@ def warn(reason):
     return 0
 
 
+def recovery_error(reason):
+    print(f"TODO-GATE: ERROR reason={reason}", file=sys.stderr)
+    return 1
+
+
 def timeout_exit(_signum, _frame):
     # SystemExit deliberately bypasses source-error handlers (including OSError).
+    if RECOVER:
+        sys.exit(recovery_error("timeout"))
     report = error if RECONCILE or MANDATORY or APPEND else warn
     sys.exit(report("timeout"))
 
@@ -90,13 +102,15 @@ def switch_on():
 
 
 # This precedes argument scope parsing, stdin, fd 3, and SQLite.
-if not RECONCILE:
+if RECOVER or not RECONCILE:
     report = error if MANDATORY or APPEND else warn
     try:
         disabled = switch_on()
     except OSError:
-        sys.exit(report("source_unavailable"))
+        sys.exit(recovery_error("source_unavailable") if RECOVER else report("source_unavailable"))
     if disabled:
+        if RECOVER:
+            sys.exit(recovery_error("gate_off"))
         sys.exit(error("gate_off") if MANDATORY or APPEND else 0)
 
 
@@ -160,8 +174,8 @@ def load_claim(raw, scope):
     return record
 
 
-def open_database(path):
-    return sqlite3.connect("file:" + quote(path, safe="/") + "?mode=ro", uri=True, timeout=2)
+def open_database(path, *, mode="ro"):
+    return sqlite3.connect("file:" + quote(path, safe="/") + f"?mode={mode}", uri=True, timeout=2)
 
 
 def database_roadmap(session, *, after=None):
@@ -338,7 +352,7 @@ def claim():
             if not all(map(nonblank, scope.values())):
                 raise ClaimSourceError("missing caller scope")
             record = load_claim(raw, scope)
-            if has_unproven_items(scope["session"]):
+            if has_unproven_items(scope["session"], allow_recovery=False):
                 return deny("unproven_items")
             return validate_claim(scope, record)
 
@@ -453,7 +467,57 @@ def read_accepted_head(session):
         raise RoadmapRefusal("db_unreadable") from exc
 
 
-def has_unproven_items(session):
+def recovery_digests(path, passport):
+    passport_data = read_regular(passport)
+    last_line = next((line for line in reversed(passport_data.splitlines()) if line.strip()), b"")
+    if last_line != b"PASSPORT: PASS":
+        raise ValueError("passport must end with PASSPORT: PASS")
+    passport_digest = hashlib.sha256(passport_data).hexdigest()
+    if path == passport:
+        return passport_digest, passport_digest
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as artifact:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("regular artifact required")
+        return hashlib.file_digest(artifact, "sha256").hexdigest(), passport_digest
+
+
+def recover_unproven():
+    parser = ClaimArguments(add_help=False, allow_abbrev=False)
+    parser.add_argument("--recover-unproven", action="store_true")
+    parser.add_argument("--provider", required=True, choices=["opencode"])
+    for name in ("session", "item", "artifact", "passport"):
+        parser.add_argument("--" + name, required=True)
+    try:
+        args = parser.parse_args()
+        if not all(nonblank(value) for value in (args.session, args.item, args.artifact, args.passport)):
+            return recovery_error("invalid_recovery_arguments")
+        path, passport = map(os.path.abspath, (args.artifact, args.passport))
+        digest, passport_digest = recovery_digests(path, passport)
+        item_id = hashlib.sha256(args.item.encode("utf-8")).hexdigest()[:12]
+        with closing(open_database(str(CLAIMS_DATABASE), mode="rw")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM evidence_journal WHERE session = ? AND item = ? AND sha256 IS NULL LIMIT 1",
+                (args.session, args.item),
+            ).fetchone() is None:
+                return recovery_error("unproven_item_not_found")
+            db.execute("""CREATE TABLE IF NOT EXISTS evidence_recovery (
+                           session TEXT NOT NULL, item TEXT NOT NULL, path TEXT NOT NULL,
+                           sha256 TEXT NOT NULL, passport TEXT NOT NULL,
+                           passport_sha256 TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(session,item)
+                       )""")
+            db.execute("INSERT OR REPLACE INTO evidence_recovery VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (args.session, args.item, path, digest, passport, passport_digest, time()))
+    except ClaimSourceError:
+        return recovery_error("invalid_recovery_arguments")
+    except (OSError, ValueError, sqlite3.Error):
+        return recovery_error("invalid_recovery_evidence")
+    print(f"TODO-GATE: RECOVERED item={item_id} path={args.artifact}")
+    return 0
+
+
+def has_unproven_items(session, *, allow_recovery=True):
     try:
         db = open_database(str(CLAIMS_DATABASE))
     except sqlite3.OperationalError as exc:
@@ -467,10 +531,27 @@ def has_unproven_items(session):
         columns = db.execute("PRAGMA table_info(evidence_journal)").fetchall()
         if not columns:
             return False
-        return db.execute(
-            "SELECT 1 FROM evidence_journal WHERE session = ? AND sha256 IS NULL LIMIT 1",
+        if not allow_recovery or not db.execute("PRAGMA table_info(evidence_recovery)").fetchall():
+            return db.execute(
+                "SELECT 1 FROM evidence_journal WHERE session = ? AND sha256 IS NULL LIMIT 1",
+                (session,),
+            ).fetchone() is not None
+        rows = db.execute(
+            """SELECT DISTINCT r.path, r.sha256, r.passport, r.passport_sha256
+               FROM evidence_journal AS j
+               LEFT JOIN evidence_recovery AS r ON r.session = j.session AND r.item = j.item
+               WHERE j.session = ? AND j.sha256 IS NULL""",
             (session,),
-        ).fetchone() is not None
+        )
+        for path, digest, passport, passport_digest in rows:
+            if path is None:
+                return True
+            try:
+                if recovery_digests(path, passport) != (digest, passport_digest):
+                    return True
+            except (OSError, ValueError):
+                return True
+        return False
 
 
 def store_evidence(db, session, artifacts):
@@ -1395,6 +1476,10 @@ def reconcile():
     return 3 if stale else 0
 
 
+if RECOVER:
+    sys.exit(recover_unproven())
+
+
 if "--autoclose" in sys.argv[1:]:
     sys.exit(autoclose())
 
@@ -1470,3 +1555,4 @@ def legacy():
 
 
 sys.exit(legacy())
+# END PYTHON

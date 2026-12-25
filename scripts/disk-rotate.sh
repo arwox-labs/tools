@@ -119,6 +119,7 @@ BACKUP_RULES=(
   '0|/root/workspaces/projects/clients/stroyremont/backups/*.sql'
   '0|/root/workspaces/system/infra/minio-b244/minio_backup_*.tar.gz'
   '0|/root/workspaces/system/archives/*'
+  '2|/root/workspaces/projects/.agent-work/backup/files/*'
 )
 NEVER_LIST=(
   '*hh-scoring*' '*/secrets/*' '*/.claude/*' '*/system/archives/*'
@@ -174,9 +175,10 @@ restic_env() { # задать RESTIC_REPOSITORY/RESTIC_PASSWORD_FILE из DR_RES
 }
 
 CODEX_CLEAN_ONLY=0
+LEGACY_CLEAN_ONLY=0
 _args=()
 for _a in "$@"; do
-  if [ "$_a" = --codex-clean ]; then CODEX_CLEAN_ONLY=1; else _args+=("$_a"); fi
+  if [ "$_a" = --codex-clean ]; then CODEX_CLEAN_ONLY=1; elif [ "$_a" = --legacy-clean ]; then LEGACY_CLEAN_ONLY=1; else _args+=("$_a"); fi
 done
 set -- "${_args[@]+"${_args[@]}"}"
 MODE=run
@@ -496,7 +498,7 @@ cleanup_tmp() {
   [ -d "$root" ] && [ ! -L "$root" ] || return 0
   local -a live_cwds=() candidates=()
   local -A open_fds=()
-  local cwd tgt p name c skip deleted=0 fd top
+  local cwd tgt p name c skip deleted=0 fd top sub
   # Один проход по cwd живых процессов до цикла кандидатов.
   for cwd in /proc/[0-9]*/cwd; do
     [ -L "$cwd" ] || continue
@@ -512,12 +514,16 @@ cleanup_tmp() {
     [[ "$tgt" == "$root/"* ]] || continue
     top=${tgt#"$root/"}; top=${top%%/*}
     open_fds["$root/$top"]=1
+    if [ "$top" = opencode ]; then
+      sub=${tgt#"$root/opencode/"}; sub=${sub%%/*}
+      open_fds["$root/opencode/$sub"]=1
+    fi
   done
   while IFS= read -r -d '' p; do
     [ -n "$p" ] || continue
     name=${p##*/}
     case "$name" in
-      tmux-*|claude-*|systemd-private-*|snap-private-tmp|restic-*|.X*|.ICE-unix|.font-unix|*.lock|*.pid|*.sock) continue ;;
+      tmux-*|claude-*|systemd-private-*|snap-private-tmp|restic-*|.X*|.ICE-unix|.font-unix|*.lock|*.pid|*.sock|opencode) continue ;;
     esac
     skip=0
     for c in "${live_cwds[@]}"; do
@@ -526,7 +532,8 @@ cleanup_tmp() {
     [ "$skip" -eq 1 ] && continue
     [ -n "${open_fds[$p]:-}" ] && continue
     candidates+=("$p")
-  done < <(find -P "$root" -mindepth 1 -maxdepth 1 -mmin +"$age_min" ! -type s -print0 2>/dev/null)
+  done < <({ find -P "$root" -mindepth 1 -maxdepth 1 -mmin +"$age_min" ! -type s -print0 2>/dev/null
+             [ -d "$root/opencode" ] && [ ! -L "$root/opencode" ] && find -P "$root/opencode" -mindepth 1 -maxdepth 1 -mmin +"$age_min" ! -type s -print0 2>/dev/null; } )
   [ "${#candidates[@]}" -gt 0 ] || return 0
   [ "${#candidates[@]}" -gt "$max" ] && candidates=("${candidates[@]:0:$max}")
   if [ "$MODE" = dry-run ]; then
@@ -1055,12 +1062,13 @@ cleanup_snap() {
 
 # vscode-servers (owner 21.11): мёртвые серверы удаляются; активные определяются по процессам и lru.json.
 cleanup_vscode() {
-  local base=/root/.vscode-server/cli/servers d keep
+  local base=/root/.vscode-server/cli/servers d keep live
   [ -d "$base" ] && [ ! -L "$base" ] || return 0
+  live=$(readlink /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null)
   for d in "$base"/Stable-*; do
     [ -d "$d" ] || continue
     # активен: процесс с cwd/exe/fd внутри каталога
-    if grep -qF "$d" /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; then continue; fi
+    [[ "$live" == *"$d"* ]] && continue
     # активен: упомянут живыми процессами (командные строки)
     if ps -eo args 2>/dev/null | grep -F "$d" | grep -qv grep; then continue; fi
     denied "$d" && continue
@@ -1112,15 +1120,17 @@ cleanup_node() {
 
 # sandbox (owner 21.11): тестовые песочницы старше 30 дней; test-assert исключён (TOOLS-REGISTRY).
 cleanup_sandbox() {
-  local base=/root/workspaces/sandbox d
+  local base=/root/workspaces/sandbox d live
   [ -d "$base" ] && [ ! -L "$base" ] || return 0
   local age_min=$(( ${DR_SANDBOX_AGE_DAYS:-30} * 1440 ))
+  # один снимок cwd/exe живых процессов на весь цикл (ускоряет в разы)
+  live=$(readlink /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null)
   for d in "$base"/*/; do
     d="${d%/}"
     [ -d "$d" ] || continue
     [ "$(basename "$d")" = test-assert ] && continue
     # каталог занят живым процессом (cwd/exe/fd)
-    if grep -qF "$d" /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; then continue; fi
+    [[ "$live" == *"$d"* ]] && continue
     denied "$d" && continue
     handle sandbox < <(find -P "$d" -type f -mmin +"$age_min" -print0 2>/dev/null)
     if [ "$MODE" = run ]; then
@@ -1171,6 +1181,7 @@ cleanup_cache() { # только доказанные заменимые кэш�
   # codebase-memory-mcp (owner 21.11): регенерируемый индекс MCP; исходники проектов живы отдельно.
   # _npx (owner 21.11): кэш npx-установок, регенерируется при следующем запуске; порог 30 дней.
   clean_dir /root/.cache/codebase-memory-mcp 1 cache
+  clean_dir /root/.cache/pdepend          1 cache
   clean_dir /root/.npm/_npx                30 cache
 
   # browser/session/project data не кандидаты.
@@ -1215,6 +1226,40 @@ cleanup_always() { # только существующая vendor log rotation, 
   else
     logrotate -s "$DR_LOGROTATE_STATE" "$lr" >>"$DR_LOG" 2>&1 || CLEANUP_FAILED=1
   fi
+}
+
+# account (владелец 22.12): архивы process accounting старше DR_ACCOUNT_KEEP_DAYS
+cleanup_account() {
+  local base=/var/log/account days=${DR_ACCOUNT_KEEP_DAYS:-2}
+  [ -d "$base" ] && [ ! -L "$base" ] || return 0
+  handle account < <(find -P "$base" -maxdepth 1 -type f -name 'pacct.*.gz' -mtime +"$days" -print0 2>/dev/null)
+}
+
+# audit (владелец 22.12): держим audit.log и audit.log.1, старые ротации удаляем
+cleanup_audit() {
+  local base=/var/log/audit f
+  [ -d "$base" ] && [ ! -L "$base" ] || return 0
+  for f in $(find -P "$base" -maxdepth 1 -type f -name 'audit.log.*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +3 | awk '{print $2}'); do
+    [ -f "$f" ] && handle audit < <(printf '%s\0' "$f")
+  done
+}
+
+# legacy (владелец 22.12): старые scratch-каталоги .agent-work; .codex.disable НЕ трогать (секретные данные, приказ владельца)
+cleanup_legacy() {
+  local base
+  for base in \
+    /root/workspaces/projects/.agent-work/agent-contour-delivery \
+    /root/workspaces/projects/.agent-work/opencode-2.6.1-review \
+    /root/workspaces/projects/.agent-work/v3-profile \
+    /root/workspaces/projects/.agent-work/dcfg-hd2z \
+    /root/workspaces/projects/.agent-work/codex-outage-fallback \
+    /root/workspaces/projects/.agent-work/s3-backup \
+    /root/workspaces/projects/.agent-work/archive; do
+    [ -d "$base" ] && [ ! -L "$base" ] || continue
+    denied "$base" && continue
+    handle legacy < <(find -P "$base" -type f -print0 2>/dev/null)
+    if [ "$MODE" = run ]; then find "$base" -depth -type d -empty -delete 2>/dev/null; fi
+  done
 }
 
 # codex-sessions / codex-tmp: старые файлы отгружаются в restic и удаляются гейтом,
@@ -1386,8 +1431,8 @@ cleanup_backups() {
     for el in $mask; do
       [ -e "$el" ] && [ ! -L "$el" ] || continue
       mt=$(stat -c %Y "$el" 2>/dev/null || echo 0)
-      # только бэкапы старше подтверждения владельца (10.10 13:35); новые не трогаются
-      [ "$mt" -lt "${DR_BACKUPS_BEFORE:-0}" ] || continue
+      # только бэкапы старше минимального возраста (DR_BACKUPS_MIN_AGE_DAYS, сутки по умолчанию)
+      [ "$mt" -le "$(( $(date +%s) - ${DR_BACKUPS_MIN_AGE_DAYS:-1} * 86400 ))" ] || continue
       els+=("$mt"$'\t'"$el")
     done
     [ "${#els[@]}" -gt 0 ] || continue
@@ -1546,6 +1591,15 @@ if [ "$CODEX_CLEAN_ONLY" = 1 ]; then
   exit $GATE_RC
 fi
 
+# --legacy-clean: только классы legacy/account/audit, без restic.
+if [ "$LEGACY_CLEAN_ONLY" = 1 ]; then
+  cleanup_account
+  cleanup_audit
+  cleanup_legacy
+  echo "=== $(date '+%F %T') END ===" >>"$DR_LOG"
+  exit 0
+fi
+
 # Тестовый режим (DR_TEST_ONLY=1): только тестовые классы, реальная уборка не выполняется.
 if [ "$DR_TEST_ONLY" = 1 ]; then
   REFIX_PATHS=()
@@ -1585,6 +1639,8 @@ elif [ "$MODE" != report ]; then
   fi
   if [ "$GATE_RC" -eq 0 ]; then
     cleanup_always
+    cleanup_account
+    cleanup_audit
     cleanup_tmp
     cleanup_codex
     cleanup_codex_clean
@@ -1595,6 +1651,7 @@ elif [ "$MODE" != report ]; then
     : cleanup_node  # dcfg-incident 2026-11-25: отключено — удалило рабочий node v24.22.1 (алиас и ps-защита не держат, см. lines 922-941)
     cleanup_sandbox
     cleanup_migration_dups
+    cleanup_legacy
     projects_gate
     runner_gate
   fi
