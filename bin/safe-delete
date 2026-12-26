@@ -176,13 +176,15 @@ named_path_ok(){
 }
 # Only real nested metadata inside an approved dir tree may be copied.
 nested_git_ok(){
-  local path=$1 root=$2 rel prefix part
+  local path=$1 root=$2 rel prefix part top
   [[ $cmd == dir && -n $root && $path == "$root"/* && /$root/ != */.git/* ]] || return 1
   rel=${path#"$root"/}; prefix=$root
   while [[ $rel == */* || $rel == .git ]]; do
     part=${rel%%/*}; prefix+=/$part
     if [[ $part == .git ]]; then
       [[ $prefix != "$root/.git" && -d $prefix && ! -L $prefix ]] || return 1
+      top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)
+      [[ -z $top || $top == "$root" ]] || return 1
       return 0
     fi
     [[ $rel == */* ]] || break
