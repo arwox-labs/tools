@@ -2,7 +2,7 @@
 set -u
 
 usage() {
-  printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir> | tail-guard --complete --session <id> --passport <path> [--processes <count>]\n'
+  printf 'usage: tail-guard <file|-> | tail-guard --corpus <dir> | tail-guard --complete --session <id> --passport <path> [--processes <count>] [--revision <sha> --repo <path>] [--paths <pathspec>]\n'
 }
 
 defer_completion() {
@@ -11,13 +11,28 @@ defer_completion() {
 }
 
 if [[ ${1-} == --complete ]]; then
-  if [[ ( $# -ne 5 && $# -ne 7 ) || $2 != --session || $4 != --passport ]]; then usage >&2; exit 2; fi
-  if [[ $# -eq 7 && $6 != --processes ]]; then usage >&2; exit 2; fi
+  if [[ $# -lt 5 || $2 != --session || $4 != --passport ]]; then usage >&2; exit 2; fi
+  session=$3 passport=$5
+  process_count=${LIVE_PROCESSES-} processes_set=0
+  revision= repo= paths=
+  shift 5
+  while (( $# )); do
+    if [[ $# -lt 2 || ( $1 != --processes && ( -z $2 || $2 == --* ) ) ]]; then usage >&2; exit 2; fi
+    case $1 in
+      --processes) process_count=$2; processes_set=1 ;;
+      --revision) revision=$2 ;;
+      --repo) repo=$2 ;;
+      --paths) paths=$2 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift 2
+  done
+  if [[ ( -n $revision || -n $paths ) && -z $repo ]]; then usage >&2; exit 2; fi
   sibling_dir=$(dirname "${BASH_SOURCE[0]}")
   # fd 3 is inherited unchanged from the host, including when it is closed.
   # Capture stderr for the source error, retaining trailing newlines for replay.
   todo_error=$(
-    "$sibling_dir/todo-gate" --claim --provider "${TODO_PROVIDER-}" --session "$3" --task "${TODO_TASK_ID-}" </dev/null 2>&1 >/dev/null
+    "$sibling_dir/todo-gate" --claim --provider "${TODO_PROVIDER-}" --session "$session" --task "${TODO_TASK_ID-}" </dev/null 2>&1 >/dev/null
     status=$?
     printf '.'
     exit "$status"
@@ -29,7 +44,6 @@ if [[ ${1-} == --complete ]]; then
   fi
   printf '%s' "$todo_error" >&2
   [[ $todo_status -eq 0 ]] || exit "$todo_status"
-  passport=$5
   if [[ ! -f $passport ]]; then defer_completion 'passport missing or not a regular file'; fi
   last_line=$(tail -n 1 -- "$passport" 2>/dev/null) || defer_completion 'passport unreadable'
   if [[ $last_line != 'PASSPORT: PASS' ]]; then printf 'WORK: OPEN: passport is not PASS\n' >&2; exit 1; fi
@@ -49,12 +63,11 @@ if [[ ${1-} == --complete ]]; then
     printf 'WORK: OPEN: tails check failed\n%s\n' "$tails_output" >&2
     exit 1
   fi
-  process_count=${7-${LIVE_PROCESSES-}}
   if [[ ! $process_count =~ ^[0-9]+$ ]]; then
     printf 'WORK: OPEN: process count unavailable\n' >&2
     exit 1
   fi
-  if [[ $# -eq 7 && ${LIVE_PROCESSES+x} ]]; then
+  if [[ $processes_set -eq 1 && ${LIVE_PROCESSES+x} ]]; then
     # Compare decimal values without integer conversion or overflow.
     leading_zeroes='^0*([0-9]+)$'
     [[ $process_count =~ $leading_zeroes ]]
@@ -67,6 +80,15 @@ if [[ ${1-} == --complete ]]; then
   if [[ $process_count == *[1-9]* ]]; then
     printf 'WORK: PROCESSES %s\n' "$process_count" >&2
     exit 1
+  fi
+  if [[ -n $revision ]]; then
+    head_revision=$(git -C "$repo" rev-parse HEAD 2>/dev/null)
+    if [[ $? -ne 0 || $head_revision != "$revision" ]]; then
+      printf 'WORK: OPEN: revision mismatch\n' >&2; exit 1
+    fi
+  fi
+  if [[ -n $paths ]] && ! "$sibling_dir/close-gate" --repo "$repo" --paths "$paths" >/dev/null 2>&1; then
+    printf 'WORK: OPEN: delivery\n' >&2; exit 1
   fi
   printf 'WORK: COMPLETE\n'
   exit 0

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Isolated test state; no service, database, or production card mutations.
+exec python3 - "$(dirname "$0")/op-card" <<'PYTHON'
+import json, os, pathlib, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory(prefix="op-card-test-") as temp:
+    root = pathlib.Path(temp)
+    evidence = root / "proof\tline\nfile"
+    evidence.write_text("evidence")
+    env = dict(os.environ, OP_CARD_DIR=str(root / "cards"))
+    def run(rc, *args, contains=None):
+        result = subprocess.run(["bash", sys.argv[1], *args], env=env, text=True, capture_output=True)
+        assert result.returncode == rc, (args, rc, result.returncode, result.stdout, result.stderr)
+        if contains:
+            assert contains in result.stdout, result.stdout
+    key, scope, sha = "key\t\n\\", "scope\t\n", "abc123"
+    base = ("--key", key, "--scope", scope, "--inputs", sha)
+    run(0, "--help", contains="usage:")
+    run(2)
+    run(2, "check", "--key", key)
+    run(2, "check", *base, "--unknown")
+    run(2, "save", *base, "--status", "bad", "--evidence", str(evidence))
+    run(4, "check", *base, contains="RESUME: NEW")
+    for status in ("open", "blocked", "done"):
+        run(0, "save", *base, "--status", status, "--evidence", str(evidence))
+        run(3 if status == "done" else 0, "check", *base,
+            contains="RESUME: RECHECK" if status == "done" else "RESUME: ALLOW")
+    data = next((root / "cards").glob("*.json")).read_text()
+    assert "\\t" in data and "\\n" in data and json.loads(data)["key"] == key
+    run(0, "save", *base, "--status", "open", "--evidence", str(evidence))
+    run(3, "check", "--key", key, "--scope", "other", "--inputs", sha, contains="RESUME: RECHECK")
+    run(3, "check", "--key", key, "--scope", scope, "--inputs", "changed", contains="RESUME: RECHECK")
+    run(4, "check", "--key", "foreign", "--scope", scope, "--inputs", sha, contains="RESUME: NEW")
+    run(0, "save", *base, "--status", "open", "--evidence", str(root / "missing"))
+    run(1, "check", *base)
+print("PASS")
+PYTHON

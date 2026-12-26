@@ -180,6 +180,32 @@ case "$role" in
         ;;
 esac
 model=${model_override:-$model}
+case "$model" in
+    deepseek/*)
+        if [[ -z ${DEEPSEEK_API_KEY:-} ]]; then
+            if [[ ! -r /root/workspaces/secrets/services/deepseek.env ]] ||
+                ! DEEPSEEK_API_KEY=$(
+                    set +x
+                    unset DEEPSEEK_API_KEY
+                    source /root/workspaces/secrets/services/deepseek.env >/dev/null 2>&1 || exit 1
+                    printf '%s' "${DEEPSEEK_API_KEY:-}"
+                ) || [[ -z $DEEPSEEK_API_KEY ]]; then
+                echo 'codex-role: DEEPSEEK_API_KEY is empty or could not be loaded from /root/workspaces/secrets/services/deepseek.env' >&2
+                exit 2
+            fi
+        fi
+        export DEEPSEEK_API_KEY
+        ;;
+esac
+if [[ "$model" == deepseek[/]* || "$model" == deepseek-* ]]; then
+    echo 'codex-role: модель deepseek отключена: рабочий маршрут — OpenCode CLI (alibaba-token-plan)' >&2
+    exit 2
+fi
+# Маршрутизация моделей к провайдерам BitrixGPT и OpenRouter.
+provider_args=()
+case "$model" in
+    bitrix/*) provider_args=(-c 'model_provider="bitrixgpt"' -c 'model_providers.bitrixgpt={name="BitrixGPT",base_url="https://vibecode.bitrix24.tech/v1",env_key="VIBECODE_API_KEY",wire_api="responses"}') ;;
+esac
 effort=${effort_override:-$effort}
 
 if (( live_checks )); then
@@ -604,14 +630,19 @@ if [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
         } | sha256sum | cut -d' ' -f1
     ) || exit 2
     attempt_args=(--op codex-role --task "$task" --fingerprint "$fingerprint")
+fi
+
+reserve_launch_attempt() {
     reservation=$("$attempts" reserve "${attempt_args[@]}")
     reserve_rc=$?
     if [[ $reserve_rc -eq 3 ]]; then
         printf 'codex-role: launch refused (%s); record the refusal reason and stop the operation\n' \
             "${reservation#RESERVE: refused }" >&2
     fi
-    (( reserve_rc == 0 )) || exit "$reserve_rc"
-fi
+    (( reserve_rc == 0 )) || return "$reserve_rc"
+    attempt_reserved=1
+}
+attempt_reserved=0
 
 list_codex_sessions() {
     local sessions=/root/.codex/sessions
@@ -638,6 +669,9 @@ role_tree_fingerprint() {
 }
 
 budget_dir=/root/workspaces/tools/state/codex-role-budget
+if [[ -n ${CODEX_ROLE_EXEC_STUB:-} && -n ${CODEX_ROLE_TEST_BUDGET_DIR:-} ]]; then
+    budget_dir=$CODEX_ROLE_TEST_BUDGET_DIR
+fi
 budget_lock_dir=$budget_dir/locks
 budget_lock_file=
 
@@ -647,6 +681,7 @@ budget_lock_file=
 budget_applies=1
 if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then
     budget_applies=0
+    [[ -n ${CODEX_ROLE_TEST_BUDGET_DIR:-} ]] && budget_applies=1
 else
     budget_codex_bin=$(command -v -- "${codex_exec[0]}" 2>/dev/null || true)
     budget_codex_real=$(realpath -m -- "${budget_codex_bin:-${codex_exec[0]}}" 2>/dev/null || true)
@@ -743,6 +778,55 @@ acquire_codex_role_budget() {
     exec 7>&-
 }
 
+# Reserve pending and live scopes together; only stub tests may replace host inputs.
+mem_dir=/root/workspaces/tools/state/codex-role-memory
+mem_info=/proc/meminfo
+mem_cgroup=/sys/fs/cgroup/cgroup.controllers
+if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then
+    mem_dir=${CODEX_ROLE_TEST_MEM_DIR:-$mem_dir}
+    mem_info=${CODEX_ROLE_TEST_MEMINFO:-$mem_info}
+    mem_cgroup=${CODEX_ROLE_TEST_CGROUP:-$mem_cgroup}
+fi
+mem_refuse() {
+    printf -v runner_line 'RUNNER role=%s rc=29 reason=%s' "$role" "$1"
+    printf '%s\n' "$runner_line" >&2
+    return 29
+}
+reserve_role_memory() {
+    local available swap pending=0 file pid amount unit
+    [[ -r "$mem_cgroup" ]] && grep -qw memory "$mem_cgroup" && command -v systemd-run >/dev/null || { mem_refuse cgroup_unavailable; return 29; }
+    mkdir -p "$mem_dir" || return 2
+    exec 6>"$mem_dir/admission.lock" || return 2
+    flock -x 6 || return 2
+    read -r available swap < <(awk '/^MemAvailable:/ {m=$2} /^SwapFree:/ {s=$2} END {if (m && s != "") print int(m/1024), int(s/1024)}' "$mem_info")
+    mem_mb=${CODEX_ROLE_MEM_LIMIT_MB:-$(( ${available:-0} / 2 ))}
+    if [[ ! $mem_mb =~ ^[1-9][0-9]{0,8}$ ]]; then flock -u 6; mem_refuse mem_low; return 29; fi
+    mem_reserve=${CODEX_ROLE_MEM_RESERVE_MB:-$((mem_mb / 4))}
+    if [[ ! $mem_mb =~ ^[1-9][0-9]{0,8}$ || ! $mem_reserve =~ ^(0|[1-9][0-9]{0,8})$ || ! ${available:-} =~ ^[0-9]+$ || ! ${swap:-} =~ ^[0-9]+$ ]]; then
+        flock -u 6; mem_refuse mem_low; return 29
+    fi
+    for file in "$mem_dir"/*.reservation; do
+        [[ -s $file ]] || continue
+        read -r pid amount unit <"$file" || continue
+        if kill -0 "$pid" 2>/dev/null || systemctl is-active --quiet "$unit" 2>/dev/null; then
+            pending=$((pending + amount))
+        fi
+    done
+    if (( available - pending < mem_mb + mem_reserve )); then
+        flock -u 6; mem_refuse mem_low; return 29
+    fi
+    mem_ticket=$(mktemp "$mem_dir/run.XXXXXXXX.reservation") || return 2
+    mem_unit=codex-role-${mem_ticket##*/}.scope
+    printf '%s %s %s\n' "$$" "$((mem_mb + mem_reserve))" "$mem_unit" >"$mem_ticket"
+    flock -u 6
+}
+release_role_memory() {
+    [[ -n ${mem_ticket:-} ]] || return 0
+    flock -x 6
+    : >"$mem_ticket"
+    flock -u 6
+}
+
 run_attempt() {
     before=$(role_tree_fingerprint)
     transcript_path=${artifact%.md}.transcript.jsonl
@@ -757,12 +841,12 @@ run_attempt() {
     if [[ ! -v CODEX_ROLE_EXEC_STUB ]] && list_codex_sessions >"$session_snapshot"; then
         session_snapshot_ok=1
     fi
-    budget_rc=0
-    if (( budget_applies == 1 )); then
-        acquire_codex_role_budget || budget_rc=$?
-        (( budget_rc == 0 )) || return "$budget_rc"
-    fi
-    "${codex_exec[@]}" -m "$model" \
+    reserve_role_memory || return $?
+    # The payload waits inside the configured scope before any quota is spent.
+    systemd-run --scope --quiet --unit="$mem_unit" -p "MemoryMax=${mem_mb}M" -p MemorySwapMax=0 \
+        bash -c 'ticket=$1; shift; : >"$ticket.ready"; while [[ ! -e $ticket.go ]]; do kill -0 "$1" 2>/dev/null || exit 29; sleep 0.02; done; shift; exec "$@"' \
+        bash "$mem_ticket" "$$" \
+        "${codex_exec[@]}" -m "$model" "${provider_args[@]}" \
         -c model_reasoning_effort="$effort" \
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \
@@ -770,6 +854,27 @@ run_attempt() {
         -c 'mcp_servers.codebase-memory-mcp={command="/root/.local/bin/codebase-memory-mcp",args=[],env_vars=["CBM_CACHE_DIR","CBM_RUNTIME_DIR"],enabled_tools=["index_status","check_index_coverage","search_graph","query_graph","trace_path","get_code_snippet","get_file_outline","get_architecture","search_code","detect_changes","compare_graphs"]}' \
         8>&- </dev/null >"$artifact" 2>"$artifact.err" &
     codex_pid=$!
+    mem_deadline=$((SECONDS + 10))
+    while [[ ! -e $mem_ticket.ready ]] && kill -0 "$codex_pid" 2>/dev/null && (( SECONDS < mem_deadline )); do sleep 0.02; done
+    if [[ ! -e $mem_ticket.ready ]]; then
+        kill "$codex_pid" 2>/dev/null || true
+        wait "$codex_pid" 2>/dev/null || true
+        release_role_memory; mem_refuse cgroup_unavailable; return 29
+    fi
+    budget_rc=0
+    if (( budget_applies == 1 )); then acquire_codex_role_budget || budget_rc=$?; fi
+    if (( budget_rc == 0 )) && [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
+        reserve_launch_attempt || budget_rc=$?
+    fi
+    if (( budget_rc != 0 )); then
+        # Release the waiting payload without executing Codex.
+        kill "$codex_pid" 2>/dev/null || true
+        systemctl stop "$mem_unit" >/dev/null 2>&1 || true
+        wait "$codex_pid" 2>/dev/null || true
+        release_role_memory
+        return "$budget_rc"
+    fi
+    : >"$mem_ticket.go"
     if [[ ${CODEX_ROLE_PROGRESS:-0} == 1 ]]; then
         hb_start=$SECONDS
         next_heartbeat=$((hb_start + 15))
@@ -805,6 +910,7 @@ PY
     fi
     wait "$codex_pid"; rc=$?
     release_codex_role_budget
+    release_role_memory
     transcript=none
     if [[ -v CODEX_ROLE_EXEC_STUB ]]; then
         : # A stub does not own any Codex transcripts.
@@ -881,7 +987,7 @@ PY
 
 run_attempt
 rc=$?
-if [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
+if (( attempt_reserved == 1 )); then
     result=ok
     (( rc == 0 )) || result=fail
     "$attempts" record "${attempt_args[@]}" --result "$result"
@@ -891,5 +997,5 @@ if [[ ${CODEX_LAUNCH_RIGHT_OFF:-} != 1 ]]; then
         (( rc != 0 )) || rc=$record_rc
     fi
 fi
-printf '%s' "$runner_line"
+printf '%s' "${runner_line:-}"
 exit "$rc"

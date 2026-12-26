@@ -176,9 +176,10 @@ restic_env() { # задать RESTIC_REPOSITORY/RESTIC_PASSWORD_FILE из DR_RES
 
 CODEX_CLEAN_ONLY=0
 LEGACY_CLEAN_ONLY=0
+CACHE_CLEAN_ONLY=0
 _args=()
 for _a in "$@"; do
-  if [ "$_a" = --codex-clean ]; then CODEX_CLEAN_ONLY=1; elif [ "$_a" = --legacy-clean ]; then LEGACY_CLEAN_ONLY=1; else _args+=("$_a"); fi
+  if [ "$_a" = --codex-clean ]; then CODEX_CLEAN_ONLY=1; elif [ "$_a" = --legacy-clean ]; then LEGACY_CLEAN_ONLY=1; elif [ "$_a" = --cache-clean ]; then CACHE_CLEAN_ONLY=1; else _args+=("$_a"); fi
 done
 set -- "${_args[@]+"${_args[@]}"}"
 MODE=run
@@ -201,10 +202,11 @@ case "${1:-}" in
     ;;
   --help)
     cat <<'EOF'
-Usage: disk-rotate.sh [--codex-clean] [--dry-run|--report|--check-declared|--restore-drill|--unlock|--help]
+Usage: disk-rotate.sh [--codex-clean|--cache-clean] [--dry-run|--report|--check-declared|--restore-drill|--unlock|--help]
   (нет аргументов)  обычный прогон из cron: уборка по классам + алерт при необходимости
   --dry-run         ничего не удаляет; печатает перечень кандидатов и прогноз
   --codex-clean     только класс codex-clean (с --dry-run: вердикты без удаления)
+  --cache-clean     только cleanup_cache (с --dry-run: без удаления)
   --report          только измерение и строка в ledger; без уборки и алерта
   --check-declared  сверяет пути скриптов из crontab и ecosystem.config.js
   --restore-drill   репетиция восстановления: сверяет последний снимок predelete с живыми файлами
@@ -1167,6 +1169,41 @@ cleanup_migration_dups() {
   done
 }
 
+# Emergency cache deletion deliberately bypasses backup and the shadow gate.
+fast_cache_clean() {
+  local d=$1 p pat holders rc size action
+  local DR_JOURNAL=${DR_DELETIONS_LOG:-/var/log/disk-rotate-deletions.tsv}
+  case "$d" in /root/.cache/pdepend|/tmp/pdepend|/root/.npm/_npx) ;; *) return 1 ;; esac
+  [ ! -L "$d" ] || return 1
+  [ -e "$d" ] || return 0
+  [ -d "$d" ] && [ "$(realpath -e -- "$d")" = "$d" ] || return 1
+  # Check every entry before deleting anything; DENY_LIST has no exceptions here.
+  local entries
+  entries=$(find -P "$d" -print) || return 1
+  while IFS= read -r p; do
+    for pat in "${DENY_LIST[@]}" "${NEVER_LIST[@]}"; do
+      [[ "$p" != $pat ]] || return 1
+    done
+    [ ! -L "$p" ] && [ -r "$p" ] && [ -w "$p" ] || return 1
+    if [ -d "$p" ]; then [ -x "$p" ] || return 1; else [ -f "$p" ] || return 1; fi
+  done <<< "$entries"
+  command -v lsof >/dev/null || return 1
+  rc=0; holders=$(lsof -t +D "$d" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$holders" ] || return 1
+  [ -n "$(find -P "$d" -mindepth 1 -print -quit)" ] || return 0
+  size=$(du -sb -- "$d" | cut -f1) || return 1
+  # A durable intent row must precede deletion; retain the open append descriptor.
+  [ ! -L "$DR_JOURNAL" ] && { [ ! -e "$DR_JOURNAL" ] || [ -f "$DR_JOURNAL" ]; } || return 1
+  exec 8>>"$DR_JOURNAL" || return 1
+  local DR_JOURNAL=/dev/fd/8
+  journal_row cache prepared "$d" "$size" replaceable - fast-clean && sync -f /dev/fd/8 || { exec 8>&-; return 1; }
+  action=deleted
+  find -P "$d" -mindepth 1 -depth -delete || action=failed
+  journal_row cache "$action" "$d" "$size" replaceable - fast-clean && sync -f /dev/fd/8 || action=failed
+  exec 8>&-
+  [ "$action" = deleted ]
+}
+
 cleanup_cache() { # только доказанные заменимые кэши, каждый прогон
   clean_dir /root/.cache/pip               1 cache
   clean_dir /root/.npm/_cacache            1 cache
@@ -1181,7 +1218,31 @@ cleanup_cache() { # только доказанные заменимые кэш�
   # codebase-memory-mcp (owner 21.11): регенерируемый индекс MCP; исходники проектов живы отдельно.
   # _npx (owner 21.11): кэш npx-установок, регенерируется при следующем запуске; порог 30 дней.
   clean_dir /root/.cache/codebase-memory-mcp 1 cache
-  clean_dir /root/.cache/pdepend          1 cache
+  if [ "$(use_pct)" -ge 90 ] && ! pgrep -f 'phpmd|pdepend|phpstan' >/dev/null; then
+    local pdepend_dir before after deleted remaining rc
+    for pdepend_dir in /root/.cache/pdepend /tmp/pdepend; do
+      [ -d "$pdepend_dir" ] && [ ! -L "$pdepend_dir" ] || continue
+      if [ "$CACHE_CLEAN_ONLY" = 1 ] && [ "$MODE" = run ]; then
+        [ "$(realpath -e -- "$pdepend_dir")" = "$pdepend_dir" ] && ! denied "$pdepend_dir" || continue
+        before=$(du -sb "$pdepend_dir" | cut -f1)
+        find -P "$pdepend_dir" -type f -delete
+        rc=$?
+        remaining=$(find -P "$pdepend_dir" -type f -printf '.\n' | wc -l)
+        after=$(du -sb "$pdepend_dir" | cut -f1)
+        deleted=$((before - after))
+        if [ "$rc" -eq 0 ] && [ "$remaining" -eq 0 ]; then
+          journal_row cache deleted "$pdepend_dir" "$deleted" replaceable - "mass-clean"
+        else
+          journal_row cache failed "$pdepend_dir" "$deleted" replaceable - "rc=$rc remaining=$remaining"
+        fi
+        find -P "$pdepend_dir" -mindepth 1 -type d -empty -delete
+      else
+        handle cache < <(find -P "$pdepend_dir" -type f -print0 2>/dev/null)
+      fi
+    done
+  else
+    clean_dir /root/.cache/pdepend          1 cache
+  fi
   clean_dir /root/.npm/_npx                30 cache
 
   # browser/session/project data не кандидаты.
@@ -1589,6 +1650,19 @@ if [ "$CODEX_CLEAN_ONLY" = 1 ]; then
   fi
   echo "=== $(date '+%F %T') END ===" >>"$DR_LOG"
   exit $GATE_RC
+fi
+
+# --cache-clean: только заменимые кэши, без restic.
+if [ "$CACHE_CLEAN_ONLY" = 1 ]; then
+  if [ "$MODE" = run ]; then
+    for cache_dir in /root/.cache/pdepend /tmp/pdepend /root/.npm/_npx; do
+      fast_cache_clean "$cache_dir" || exit 1
+    done
+  else
+    printf '%s\n' 'cache-clean: /root/.cache/pdepend /tmp/pdepend /root/.npm/_npx (no deletion)'
+  fi
+  echo "=== $(date '+%F %T') END ===" >>"$DR_LOG"
+  exit 0
 fi
 
 # --legacy-clean: только классы legacy/account/audit, без restic.

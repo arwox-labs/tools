@@ -3,7 +3,8 @@ set -u
 
 usage() {
   cat <<'EOF'
-usage: close-gate --repo <path> --paths <pathspec> [--commit <sha>]
+usage: close-gate --repo <path> --paths <pathspec> [--commit <sha>] [--ref <ref>] [--accepted-sha <sha>]
+       close-gate --artifact <path> --delivery stdout [--accepted-sha <sha>]
        close-gate --help
 EOF
 }
@@ -12,13 +13,17 @@ repo=
 paths=
 commit=
 commit_set=0
+ref=origin/main
+accepted=
+artifact=
+delivery=
 while (($#)); do
   case $1 in
     --help|-h)
       usage
       exit 0
       ;;
-    --repo|--paths|--commit)
+    --repo|--paths|--commit|--ref|--accepted-sha|--artifact|--delivery)
       option=$1
       shift
       if (($# == 0)) || [[ $1 == --* ]]; then
@@ -26,6 +31,10 @@ while (($#)); do
         exit 2
       fi
       case $option in
+        --ref) ref=$1 ;;
+        --accepted-sha) accepted=$1 ;;
+        --artifact) artifact=$1 ;;
+        --delivery) delivery=$1 ;;
         --repo) repo=$1 ;;
         --paths) paths=$1 ;;
         --commit) commit=$1; commit_set=1 ;;
@@ -38,6 +47,16 @@ while (($#)); do
   esac
   shift
 done
+
+if [[ -n $artifact || -n $delivery ]]; then
+  [[ -n $artifact && $delivery == stdout ]] || { usage >&2; exit 2; }
+  [[ -f $artifact ]] || exit 1
+  if [[ -n $accepted ]]; then
+    digest=$(sha256sum -- "$artifact") || exit 1
+    [[ ${digest%% *} == "$accepted" ]] || exit 1
+  fi
+  exit 0
+fi
 
 if [[ -z $repo || -z $paths || ! -d $repo || ( $commit_set -eq 1 && -z $commit ) ]]; then
   usage >&2
@@ -57,7 +76,23 @@ if [[ -n $status ]]; then
   exit 1
 fi
 
-if [[ $commit_set -eq 1 ]] && ! git -C "$repo" merge-base --is-ancestor "$commit" origin/main >/dev/null 2>&1; then
-  printf 'close-gate: %s is not an ancestor of origin/main\n' "$commit" >&2
+if [[ $commit_set -eq 1 ]] && ! git -C "$repo" merge-base --is-ancestor "$commit" "$ref" >/dev/null 2>&1; then
+  printf 'close-gate: %s is not an ancestor of %s\n' "$commit" "$ref" >&2
   exit 1
 fi
+
+if [[ -n $accepted ]]; then
+  git -C "$repo" rev-parse --verify "$accepted^{commit}" >/dev/null 2>&1 || exit 1
+  count=0
+  while IFS= read -r -d '' path; do
+    count=$((count + 1))
+    head_blob=$(git -C "$repo" rev-parse --verify "HEAD:$path" 2>/dev/null) || exit 1
+    accepted_blob=$(git -C "$repo" rev-parse --verify "$accepted:$path" 2>/dev/null) || exit 1
+    [[ $head_blob == "$accepted_blob" ]] || exit 1
+    git -C "$repo" check-ignore --no-index -q -- "$path" && exit 1
+    work_blob=$(git -C "$repo" hash-object --path="$path" -- "$repo/$path" 2>/dev/null) || exit 1
+    [[ $work_blob == "$head_blob" ]] || exit 1
+  done < <(git -C "$repo" ls-files --with-tree="$accepted" -z -- "$paths")
+  ((count > 0)) || exit 1
+fi
+exit 0

@@ -76,13 +76,15 @@ exit "${TAILS_RC-0}"
     env.update(TODO_PROVIDER='P', TODO_TASK_ID='A', CALL_LOG=str(calls),
                CANDIDATE_TODO_GATE=str(candidate))
 
-    def run(record=base, extra=None, processes='0', text=None, allow_raw=False):
+    def run(record=base, extra=None, processes='0', text=None, allow_raw=False, complete_args=()):
         calls.write_text('')
         args = [str(guard), '-'] if text is not None else [str(guard), '--complete', '--session', 'S', '--passport', str(passport)]
         if text is not None and allow_raw:
             args.insert(1, '--allow-raw')
         if text is None and processes is not None:
             args += ['--processes', processes]
+        if text is None:
+            args += list(complete_args)
         with tempfile.TemporaryFile() as source:
             if record is not None:
                 source.write(json.dumps(record).encode())
@@ -223,6 +225,36 @@ exit "${TAILS_RC-0}"
           extra=dict(approved, LIVE_PROCESSES='000'), processes='00')
     claim('F11 sibling environment zero', code=0,
           extra=dict(approved, LIVE_PROCESSES='0'), processes=None)
+    # Strict completion delegates path-scoped delivery to the real sibling.
+    shutil.copy2(root / 'bin/close-gate', tmp / 'close-gate')
+    repo = tmp / 'repo'
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL, text=True).strip()
+    git('init', '-q')
+    (repo / 'required').write_text('delivered\n')
+    git('add', 'required')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture')
+    strict = ['--revision', git('rev-parse', 'HEAD'), '--repo', str(repo), '--paths', 'required']
+    (repo / 'foreign').write_text('unrelated\n')
+    claim('strict scoped delivery', code=0, extra=approved, complete_args=strict)
+    claim('strict revision mismatch', code=1, extra=approved,
+          complete_args=['--revision', 'wrong', '--repo', str(repo)],
+          stderr='WORK: OPEN: revision mismatch\n')
+    (repo / 'required').write_text('uncommitted\n')
+    claim('strict dirty required path', code=1, extra=approved, complete_args=strict,
+          stderr='WORK: OPEN: delivery\n')
+    (repo / 'required').write_text('delivered\n')
+    (tmp / 'close-gate').rename(tmp / 'unavailable-close-gate')
+    claim('strict missing delivery gate', code=1, extra=approved, complete_args=strict,
+          stderr='WORK: OPEN: delivery\n')
+    for args in [('--unknown', 'x'), ('--repo',), ('--paths', 'required'), ('--revision', 'x')]:
+        cases += 1
+        result, count = run(extra=approved, complete_args=args)
+        check('strict invalid args ' + repr(args), result.returncode, 2)
+        check('strict invalid args no claim ' + repr(args), count, 0)
+
     for code, diagnostic in [(1, 'TODO-GATE: DENY id=x status=pending reason=pending item="x"\n'),
                              (1, 'TODO-GATE: DENY unchanged\nextra\n\n'),
                              (2, 'TODO-GATE: ERROR reason=unproven_source')]:

@@ -74,5 +74,55 @@ rc=$?
 case_result "$((rc == 2))" 'git status failure rc=2'
 case_result "$([[ $output == *"close-gate: git status failed in $REPO"* ]] && echo 1 || echo 0)" 'git status failure message'
 
+# Restore the accepted tree for blob and destination checks.
+git -C "$REPO" checkout -q main
+expect_gate() {
+  expected=$1; label=$2; shift 2
+  "$gate" "$@" >/dev/null 2>&1
+  case_result "$(( $? == expected ))" "$label"
+}
+expect_path() {
+  expect_gate "$1" "$2" --repo "$REPO" --paths target.txt --accepted-sha "$ancestor"
+}
+expect_path 0 'accepted blob matches'
+printf 'foreign\n' > "$REPO/foreign.txt"
+expect_path 0 'foreign dirty path is irrelevant'
+git -C "$REPO" add foreign.txt
+git -C "$REPO" commit -q -m foreign
+printf 'foreign changed\n' > "$REPO/foreign.txt"
+expect_path 0 'foreign tracked dirty path is irrelevant'
+printf 'changed\n' > "$REPO/target.txt"
+expect_path 1 'required working file changed'
+git -C "$REPO" add target.txt
+expect_path 1 'required staged file changed'
+git -C "$REPO" commit -q -m changed
+expect_path 1 'required committed blob changed'
+git -C "$REPO" update-index --force-remove target.txt
+git -C "$REPO" commit -q -m removed
+expect_path 1 'required blob removed from HEAD'
+expect_gate 1 'missing accepted blob' --repo "$REPO" --paths target.txt --accepted-sha "$orphan"
+expect_gate 1 'missing HEAD blob' --repo "$REPO" --paths absent.txt --accepted-sha "$ancestor"
+git -C "$REPO" checkout -q "$ancestor" -- target.txt
+git -C "$REPO" commit -q -m restored
+printf 'target.txt\n' > "$REPO/.gitignore"
+expect_path 1 'ignored required file'
+printf '' > "$REPO/.gitignore"
+expect_path 0 'restored accepted blob'
+git -C "$REPO" update-ref refs/remotes/origin/allowed HEAD
+head=$(git -C "$REPO" rev-parse HEAD)
+expect_gate 0 'explicit destination accepted' --repo "$REPO" --paths target.txt --commit "$head" --ref origin/allowed
+expect_gate 1 'wrong destination rejected' --repo "$REPO" --paths target.txt --commit "$head" --ref origin/main
+expect_gate 1 'missing destination rejected' --repo "$REPO" --paths target.txt --commit "$head" --ref origin/missing
+artifact="$SANDBOX/result.txt"
+printf 'stdout artifact\n' > "$artifact"
+digest=$(sha256sum "$artifact"); digest=${digest%% *}
+expect_gate 0 'stdout artifact without tracking' --artifact "$artifact" --delivery stdout --accepted-sha "$digest"
+expect_gate 0 'stdout artifact without digest' --artifact "$artifact" --delivery stdout
+printf 'changed\n' > "$artifact"
+expect_gate 1 'changed artifact rejected' --artifact "$artifact" --delivery stdout --accepted-sha "$digest"
+expect_gate 1 'missing artifact rejected' --artifact "$SANDBOX/absent" --delivery stdout
+expect_gate 2 'unsupported delivery rejected' --artifact "$artifact" --delivery git
+expect_gate 2 'unspecified delivery rejected' --artifact "$artifact"
+
 printf 'PASS %s/%s\n' "$PASS" "$((PASS + FAIL))"
 ((FAIL == 0))

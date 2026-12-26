@@ -4,10 +4,17 @@ set -u
 runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
 tmp_root=${TMPDIR:-$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work}
 tmp=$(mktemp -d "$tmp_root/codex-role-test.XXXXXX") || exit 2
-trap 'rm -rf -- "$tmp"' EXIT
+trap '/root/workspaces/tools/bin/safe-delete retain -- "$tmp" >/dev/null' EXIT
 unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID ROADMAP_CHECK OPENCODE
 export ATOM_ATTEMPTS_DIR="$tmp/attempts"
 export CODEX_LAUNCH_RIGHT_OFF=1
+unset CODEX_ROLE_TEST_BUDGET_DIR CODEX_ROLE_DAILY_LIMIT CODEX_ROLE_MAX_PARALLEL
+export CODEX_ROLE_EXEC_STUB="$tmp/bin/codex"
+export CODEX_ROLE_TEST_MEM_DIR="$tmp/memory" CODEX_ROLE_TEST_MEMINFO="$tmp/meminfo"
+export CODEX_ROLE_TEST_CGROUP="$tmp/controllers"
+export CODEX_ROLE_MEM_LIMIT_MB=64 CODEX_ROLE_MEM_RESERVE_MB=16
+printf 'memory cpu\n' >"$tmp/controllers"
+printf 'MemAvailable: 1024000 kB\nSwapFree: 2048000 kB\n' >"$tmp/meminfo"
 passed=0
 total=0
 check() {
@@ -48,6 +55,10 @@ mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
 ln -s -- "$runner" "$tmp/bin/codex-role" || exit 2
 cat >"$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
+# Keep the explicit identity fixture intact; normalize the empty test identity.
+if [[ ${2:-} == --opencode-session-id && -z ${3:-} ]]; then
+    set -- "$1" "${@:4}"
+fi
 printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
 if [[ -n ${CODEX_TEST_IDENTITY_LOG:-} ]]; then
     printf '%s\n' "${OPENCODE-}" "${OPENCODE_SESSION_ID-}" >"$CODEX_TEST_IDENTITY_LOG"
@@ -80,6 +91,13 @@ fi
 echo STUB
 printf '%s\n' "${CODEX_TEST_VERDICT-PASS}"
 EOF
+cat >"$tmp/bin/systemd-run" <<'EOF'
+#!/usr/bin/env bash
+while [[ ${1:-} != bash ]]; do (( $# )) || exit 2; shift; done
+exec "$@"
+EOF
+printf '#!/bin/sh\nexit 3\n' >"$tmp/bin/systemctl"
+chmod +x "$tmp/bin/systemd-run" "$tmp/bin/systemctl"
 printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/git"
 printf '#!/bin/sh\necho "[]"\n' >"$tmp/bin/bd"
 cat >"$tmp/bin/find" <<'EOF'
@@ -512,6 +530,75 @@ output=$(CODEX_ARGS_LOG="$admission/passport-write-only.args" PATH="$tmp/bin:$PA
     --write-passport "$admission/project/passport.md" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && -s "$admission/passport-write-only.args" ]] && echo 1 || echo 0 )" \
     'Write only passport is admitted for verifier with the matching --write-passport'
+
+# Quota integration: the same card and launch right survive both rc=29 refusals.
+quota="$tmp/quota"
+mkdir -p "$quota/budget/locks"
+cp "$tmp/with-roadmap.md" "$quota/atom.md"
+quota_count="$quota/budget/$(date -u +%Y%m%d).count"
+printf '1\n' >"$quota_count"
+run_quota() {
+    env -u CODEX_LAUNCH_RIGHT_OFF ATOM_ATTEMPTS_DIR="$quota/attempts" \
+        CODEX_ROLE_TEST_BUDGET_DIR="$quota/budget" CODEX_ROLE_MAX_PARALLEL=1 \
+        CODEX_ROLE_DAILY_LIMIT="$1" CODEX_ARGS_LOG="$quota/args" \
+        CODEX_TEST_MODEL_LOG="$quota/models" PATH="$tmp/bin:$PATH" \
+        "$runner" plan "$quota/atom.md" --project "$tmp/project" --out "$tmp/out"
+}
+attempt_count() {
+    python3 - "$quota/attempts/tasks" <<'PYCOUNT'
+import json, pathlib, sys
+print(sum(record["result"] == "reserved"
+          for path in pathlib.Path(sys.argv[1]).glob("*.json")
+          for record in json.loads(path.read_text())["records"]))
+PYCOUNT
+}
+refusals=0
+for refusal in 1 2 3; do
+    output=$(run_quota 1 2>&1); rc=$?
+    [[ $rc == 29 ]] && refusals=$((refusals + 1))
+done
+check "$( [[ $refusals == 3 && $(attempt_count) == 0 ]] && echo 1 || echo 0 )" \
+    '3 quota refusals preserve all atom attempts'
+
+check "$( [[ $rc == 29 && "$output" == *'reason=daily_budget_exceeded count=1 limit=1'* &&
+    $(<"$quota_count") == 1 && ! -e "$quota/args" && ! -e "$quota/models" ]] && echo 1 || echo 0 )" \
+    'daily rc=29 stops before execution without spending quota'
+output=$(run_quota 2 2>&1); rc=$?
+check "$( [[ $rc == 0 && $(<"$quota_count") == 2 && $(<"$quota/models") == gpt-6.2-astra &&
+    "$output" == *'RUNNER role=plan model=gpt-6.2-astra '* &&
+    $(grep -c model_provider "$quota/args") == 0 ]] && echo 1 || echo 0 )" \
+    'raising the limit resumes the original daily request once with unchanged model and provider'
+check "$( [[ $(attempt_count) == 1 && $(wc -l <"$quota/models") == 1 ]] && echo 1 || echo 0 )" \
+    'successful resume spends exactly 1 atom attempt and executes once'
+cp "$quota/args" "$quota/original.args"
+for reason in mem_low cgroup_unavailable; do
+    refusals=0
+    for refusal in 1 2 3; do
+        if [[ $reason == mem_low ]]; then
+            output=$(CODEX_ROLE_MEM_LIMIT_MB=999999 run_quota 3 2>&1); rc=$?
+        else
+            output=$(CODEX_ROLE_TEST_CGROUP="$quota/missing" run_quota 3 2>&1); rc=$?
+        fi
+        [[ $rc == 29 && $output == *"reason=$reason"* ]] && refusals=$((refusals + 1))
+    done
+    check "$( [[ $refusals == 3 && $(attempt_count) == 1 &&
+        $(wc -l <"$quota/models") == 1 ]] && echo 1 || echo 0 )" \
+        "3 $reason refusals preserve atom attempts and do not execute"
+done
+# Keep a live synthetic slot occupied through the normal 30-second admission wait.
+printf '%s\n' "$$" >"$quota/budget/locks/slot-1.lock"
+output=$(run_quota 3 2>&1); rc=$?
+check "$( [[ $rc == 29 && "$output" == *'reason=parallel_budget_exceeded'* &&
+    $(<"$quota_count") == 2 && $(wc -l <"$quota/models") == 1 && $(attempt_count) == 1 ]] &&
+    cmp -s "$quota/args" "$quota/original.args" && echo 1 || echo 0 )" \
+    'parallel rc=29 defers the original atom without execution or counter increment'
+: >"$quota/budget/locks/slot-1.lock"
+output=$(run_quota 3 2>&1); rc=$?
+check "$( [[ $rc == 0 && $(<"$quota_count") == 3 && $(wc -l <"$quota/models") == 2 &&
+    $(sort -u "$quota/models") == gpt-6.2-astra && $(attempt_count) == 2 &&
+    ! -e "$quota/budget/locks/slot-1.lock" ]] &&
+    cmp -s "$quota/args" "$quota/original.args" && echo 1 || echo 0 )" \
+    'freeing the slot resumes the same atom exactly once with identical provider and model arguments'
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]

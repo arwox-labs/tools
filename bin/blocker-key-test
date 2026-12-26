@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec python3 - <<'PYTEST'
+import concurrent.futures, os, subprocess, tempfile
+from pathlib import Path
+cli = '/root/workspaces/tools/bin/blocker-key'
+with tempfile.TemporaryDirectory(prefix='blocker-key-test-') as tmp:
+    state = Path(tmp) / 'keys.tsv'
+    env = dict(os.environ, BLOCKER_KEY_STATE=str(state))
+    def run(*args, rc=0, status=None):
+        p = subprocess.run(['bash', cli, *args], env=env, capture_output=True, text=True)
+        assert p.returncode == rc, (args, p.returncode, p.stderr)
+        if status: assert p.stdout.strip() == 'BLOCKER: ' + status, p.stdout
+        return p.stdout
+    key = ['check', '--operation', 'OP', '--criterion', 'C', '--fact', 'F', '--resume', 'R']
+    run(*key, status='ALLOW'); before = state.read_bytes()
+    run(*key, rc=1, status='REPEAT'); assert state.read_bytes() == before
+    run(*key, '--query', status='REPEAT'); assert state.read_bytes() == before
+    normalized = ['check', '--operation', ' op ', '--criterion', ' c ', '--fact', ' f\t ', '--resume', ' r ']
+    run(*normalized, rc=1, status='REPEAT')
+    for flag in ('--fact', '--resume', '--criterion'):
+        changed = key.copy(); changed[changed.index(flag)+1] += ' new'
+        run(*changed, '--query', status='ALLOW'); assert state.read_bytes() == before
+        run(*changed, status='ALLOW'); run(*key, status='ALLOW'); before = state.read_bytes()
+    for bad in ([], ['check'], key + ['--bogus'], key + ['--fact', ''], key + ['--query', '--reset']):
+        run(*bad, rc=2)
+    run('--reset'); assert state.read_text() == ''
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(lambda _: subprocess.run(['bash', cli, *key], env=env, capture_output=True, text=True), range(12)))
+    assert sorted(p.returncode for p in results) == [0] + [1]*11
+    assert sum(p.stdout == 'BLOCKER: ALLOW\n' for p in results) == 1
+    assert len(state.read_text().splitlines()) == 1
+    run('--query', '--operation', 'op', status='REPEAT')
+    run('--reset', '--operation', 'op'); assert state.read_text() == ''
+print('PASS')
+PYTEST

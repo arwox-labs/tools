@@ -5,6 +5,16 @@ gate_decision() {
     local mode=${GATES_MODE:-warn} reason=check_failed decision=allow
     local script_dir=${BASH_SOURCE[0]%/*}
     [[ $script_dir != "${BASH_SOURCE[0]}" ]] || script_dir=.
+    local mandatory=false entry
+    if [[ -r $script_dir/../config/mandatory-gates ]]; then
+        while IFS= read -r entry || [[ -n $entry ]]; do
+            entry=${entry%%#*}
+            if [[ $entry =~ ^[[:space:]]*([^[:space:]]+)[[:space:]]*$ && ${BASH_REMATCH[1]} == "$gate" ]]; then
+                mandatory=true
+                break
+            fi
+        done < "$script_dir/../config/mandatory-gates"
+    fi
 
     case $mode in
         warn|strict) ;;
@@ -13,12 +23,12 @@ gate_decision() {
 
     if [[ $rc != 0 ]]; then
         decision=reject
-        if [[ $gate_class == B && $mode == warn ]]; then
+        if [[ $gate_class == B && $mode == warn && $mandatory == false ]]; then
             decision=warn
         fi
     fi
 
-    if [[ $decision == warn || $reason == invalid_mode ]]; then
+    if [[ $decision == warn || $reason == invalid_mode || ( $mandatory == true && $decision == reject ) ]]; then
         printf 'GATE[warn] %s rc=%s\n' "$gate" "$rc" >&2
         if ! { printf 'session=%q operation=%q gate=%q reason=%s rc=%s decision=%s\n' \
             "${OPENCODE_SESSION_ID:-${CODEX_THREAD_ID:--}}" "$gate" "$gate" \

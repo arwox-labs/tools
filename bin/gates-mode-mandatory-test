@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)
+scratch=$(mktemp -d /tmp/gates-mode-mandatory.XXXXXX)
+trap '"$root/bin/safe-delete" tmp "$scratch" >/dev/null' EXIT
+mkdir -p "$scratch"/{bin,config,state}
+cp "$root/bin/gates-mode" "$scratch/bin/gates-mode"
+cp "$root/config/mandatory-gates" "$scratch/config/mandatory-gates"
+source "$scratch/bin/gates-mode"
+check() {
+    local mode=$1 gate=$2 input=$3 expected=$4 label=$5 actual=0
+    GATES_MODE=$mode gate_decision B "$gate" "$input" 2>"$scratch/stderr" || actual=$?
+    [[ $actual == "$expected" ]] || { printf 'FAIL %s rc=%s\n' "$label" "$actual"; exit 1; }
+}
+for gate in todo-required atom-gate; do
+    check warn "$gate" 1 1 "$gate mandatory"
+    grep -q "gate=$gate .*rc=1 decision=reject" "$scratch/state/gates.log"
+    grep -q 'GATE\[reject\]' "$scratch/stderr"
+done
+check warn optional-gate 1 0 'optional warning'
+grep -q 'gate=optional-gate .*decision=warn' "$scratch/state/gates.log"
+for mode in warn strict; do
+    for gate in todo-required atom-gate optional-gate; do
+        check "$mode" "$gate" 0 0 'success allows'
+    done
+done
+# Exercise comments, whitespace and a final line without a newline.
+printf '# comment\n  todo-required # required\natom-gate' > "$scratch/config/mandatory-gates"
+check warn todo-required 1 1 'comment parsing'
+check warn atom-gate 1 1 'final line parsing'
+: > "$scratch/config/mandatory-gates"
+check strict optional-gate 1 1 'empty list strict'
+mv "$scratch/config/mandatory-gates" "$scratch/config/saved-list"
+check strict optional-gate 1 1 'unavailable list strict'
+printf 'PASS\n'

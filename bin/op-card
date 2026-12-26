@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Atom 47.8: file-only resume cards; JSON escapes tabs and newlines.
+exec python3 - "$@" <<'PYTHON'
+import argparse, hashlib, json, os, sys
+from pathlib import Path
+parser = argparse.ArgumentParser(description="Save or check an operation resume card")
+sub = parser.add_subparsers(dest="command", required=True)
+for name in ("save", "check"):
+    cmd = sub.add_parser(name)
+    for flag in ("key", "scope", "inputs"):
+        cmd.add_argument("--" + flag, required=True)
+    if name == "save":
+        cmd.add_argument("--status", required=True, choices=("open", "done", "blocked"))
+        cmd.add_argument("--evidence", required=True)
+a = parser.parse_args()
+if any(not value for key, value in vars(a).items()):
+    parser.error("arguments must not be empty")
+root = Path(os.environ.get("OP_CARD_DIR", "/root/workspaces/tools/state/op-cards"))
+card = root / (hashlib.sha256(a.key.encode()).hexdigest() + ".json")
+try:
+    if a.command == "save":
+        root.mkdir(parents=True, exist_ok=True)
+        import tempfile
+        record = dict(key=a.key, scope=a.scope, inputs=a.inputs, status=a.status,
+                      evidence=os.path.abspath(a.evidence))
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, delete=False) as out:
+            json.dump(record, out, ensure_ascii=True)
+            out.write("\n")
+            temporary = out.name
+        os.replace(temporary, card)
+        print("SAVED")
+    else:
+        if not card.exists():
+            print("RESUME: NEW")
+            sys.exit(4)
+        record = json.loads(card.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or any(not isinstance(record.get(k), str) or not record[k]
+                for k in ("key", "scope", "inputs", "status", "evidence")):
+            raise ValueError("invalid card")
+        if record["status"] not in ("open", "blocked", "done"):
+            raise ValueError("invalid status")
+        print("PREVIOUS: " + json.dumps(record, ensure_ascii=True, sort_keys=True))
+        if not Path(record["evidence"]).is_file():
+            raise ValueError("evidence file missing")
+        if any(record[k] != getattr(a, k) for k in ("key", "scope", "inputs")) or record["status"] == "done":
+            print("RESUME: RECHECK")
+            sys.exit(3)
+        print("RESUME: ALLOW")
+except (OSError, ValueError, TypeError) as error:
+    print("op-card: " + str(error), file=sys.stderr)
+    sys.exit(1)
+PYTHON

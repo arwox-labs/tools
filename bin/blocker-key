@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PYCLI'
+import argparse, datetime, fcntl, os, sys
+from pathlib import Path
+p = argparse.ArgumentParser(description='Suppress repeated blocker notifications.')
+p.add_argument('command', nargs='?', choices=['check'])
+modes = p.add_mutually_exclusive_group()
+modes.add_argument('--query', action='store_true')
+modes.add_argument('--reset', action='store_true')
+for field in ('operation', 'criterion', 'fact', 'resume'): p.add_argument('--' + field)
+a = p.parse_args()
+fields = [getattr(a, f) for f in ('operation', 'criterion', 'fact', 'resume')]
+if not (a.command or a.query or a.reset): p.error('check, --query or --reset required')
+if any(v is not None and not v.strip() for v in fields): p.error('empty field')
+if not a.reset and (not fields[0] or (not a.query and any(v is None for v in fields))): p.error('missing key fields')
+if a.query and any(v is not None for v in fields[1:]) and any(v is None for v in fields): p.error('incomplete query key')
+if a.reset and any(v is not None for v in fields[1:]): p.error('reset accepts only --operation')
+key = [' '.join(v.split()).casefold() if v is not None else None for v in fields]
+state = Path(os.environ.get('BLOCKER_KEY_STATE', '/root/workspaces/tools/state/blocker-keys.tsv')).absolute()
+try:
+    state.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(state) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = [line.split('\t') for line in state.read_text().splitlines()] if state.exists() else []
+        if any(len(row) != 5 for row in rows): raise ValueError('invalid state TSV')
+        previous = next((row[:4] for row in rows if row[0] == key[0]), None)
+        repeat = previous is not None and (previous == key or (a.query and key[1] is None))
+        if a.reset or (not a.query and not repeat):
+            rows = [row for row in rows if key[0] is not None and row[0] != key[0]]
+            if not a.reset: rows.append(key + [datetime.datetime.now(datetime.timezone.utc).isoformat()])
+            with state.open('w') as output:
+                output.write(''.join('\t'.join(row) + '\n' for row in rows))
+                output.flush(); os.fsync(output.fileno())
+        print('BLOCKER: RESET' if a.reset else 'BLOCKER: REPEAT' if repeat else 'BLOCKER: ALLOW')
+        sys.exit(1 if repeat and not a.query else 0)
+except (OSError, ValueError) as error:
+    print('blocker-key: ' + str(error), file=sys.stderr)
+    sys.exit(2)
+PYCLI
