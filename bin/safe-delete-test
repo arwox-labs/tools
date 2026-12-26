@@ -10,6 +10,56 @@ export SAFE_DELETE_DEPS_SOURCES="$d/deps-empty"
 outside=$d-outside
 trap 'rm -rf "$d" "$outside"' EXIT
 mkdir -p "$d"
+# Atom 32 exercises deletion and restoration without entering the full suite.
+if [[ ${1:-} == --atom32 ]]; then
+  export SAFE_DELETE_LOCK=${SAFE_DELETE_LOCK:-$d/atom32.lock}
+  failures=0
+  result32(){
+    if [[ $2 == 0 ]]; then echo "PASS $1"; else echo "FAIL $1: $3"; failures=$((failures+1)); fi
+  }
+  sd32=("$bin/safe-delete" --bk "$d/bk32")
+  git init -q --bare "$d/origin.git" || exit 1
+  git init -q -b main "$d/repo32" || exit 1
+  git -C "$d/repo32" config user.email t@t
+  git -C "$d/repo32" config user.name t
+  git -C "$d/repo32" commit -q --allow-empty -m base || exit 1
+  git -C "$d/repo32" remote add origin "$d/origin.git"
+  git -C "$d/repo32" push -q -u origin main || exit 1
+  git -C "$d/repo32" checkout -q -b codex/atom32
+  git -C "$d/repo32" commit -q --allow-empty -m merged || exit 1
+  sha32=$(git -C "$d/repo32" rev-parse HEAD)
+  git -C "$d/repo32" push -q -u origin codex/atom32 || exit 1
+  git -C "$d/repo32" checkout -q main
+  git -C "$d/repo32" merge -q --ff-only codex/atom32 || exit 1
+  git -C "$d/repo32" push -q origin main || exit 1
+  out32=$("${sd32[@]}" branch "$d/repo32" codex/atom32 2>&1); rc32=$?
+  id32=$(sed -n 's/.*восстановить: safe-delete restore \([0-9][0-9]*\)$/\1/p' <<<"$out32" | tail -1)
+  good32=1
+  if [[ $rc32 == 0 && $id32 =~ ^[1-9][0-9]*$ ]] &&
+     ! git -C "$d/repo32" show-ref --verify --quiet refs/heads/codex/atom32 &&
+     [[ -z $(git -C "$d/repo32" ls-remote origin refs/heads/codex/atom32) ]]; then
+    "${sd32[@]}" restore "$id32" >/dev/null 2>&1; restore32=$?
+    remote32=$(git -C "$d/repo32" ls-remote origin refs/heads/codex/atom32 | cut -f1)
+    [[ $restore32 == 0 && $remote32 == "$sha32" ]] && good32=0
+  fi
+  result32 branch_delete_prints_restore_id "$good32" "rc=$rc32 id=$id32 output=$out32"
+  git -C "$d/repo32" worktree add -q -b codex/link32 "$d/wt32" || exit 1
+  echo target >"$d/outside.txt"
+  ln -s "$d/outside.txt" "$d/wt32/link"
+  git -C "$d/wt32" add link
+  git -C "$d/wt32" commit -qm link || exit 1
+  out32=$("${sd32[@]}" worktree "$d/wt32" 2>&1); rc32=$?
+  id32=$(awk -F '\t' '$2=="worktree" && $8=="deleted" {print NR}' "$d/bk32/ledger.tsv" | tail -1)
+  good32=1
+  if [[ $rc32 == 0 && ! -e $d/wt32 && ! -L $d/wt32/link && $(cat "$d/outside.txt") == target && $id32 =~ ^[1-9][0-9]*$ ]]; then
+    "${sd32[@]}" restore "$id32" >/dev/null 2>&1; restore32=$?
+    [[ $restore32 == 0 && -L $d/wt32/link && $(readlink "$d/wt32/link") == "$d/outside.txt" && $(cat "$d/outside.txt") == target ]] && good32=0
+  fi
+  result32 worktree_external_symlink_allowed "$good32" "rc=$rc32 id=$id32 output=$out32"
+  echo "atom32: failures=$failures"
+  [[ $failures == 0 ]]
+  exit $?
+fi
 # Atom 27 runs the requested regressions without entering the full suite.
 if [[ ${1:-} == --atom27 ]]; then
   export SAFE_DELETE_LOCK=${SAFE_DELETE_LOCK:-$d/atom27.lock}

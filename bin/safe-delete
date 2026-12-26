@@ -235,7 +235,7 @@ check_tree(){
     if [[ -L $e ]]; then
       local target
       target=$(realpath -e -- "$e") || refuse PATH "неразрешимая ссылка: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
-      [[ $cmd == dir || $target == "$operation_root" || $target == "$operation_root"/* ]] || refuse PATH "ссылка вне дерева: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      [[ $cmd == dir || $cmd == worktree || $target == "$operation_root" || $target == "$operation_root"/* ]] || refuse PATH "ссылка вне дерева: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       check_protected_components "$target" "$operation_root"
     fi
     if [[ -f $e && ! -L $e && ${e##*/} == *token* ]]; then
@@ -310,6 +310,7 @@ check_resolved(){
   case ${p##*/} in
     .env*) tracked_head_ok "$p" "$operation_root" || refuse PROTECTED "запрещённый файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}";;
     *token*)
+      [[ ( $p == /root/.cache/pdepend/* || $p == /tmp/pdepend/* ) && ${p##*/} == *.tokens && -f $p && ! -L $p ]] && return 0
       tracked_head_ok "$p" "$operation_root" && return 0
       [[ -d $p && ! -L $p ]] && return 0
       if [[ -z ${token_snapshot[$p]:-} ]]; then
@@ -1035,7 +1036,8 @@ case "$cmd" in
     declare -A seen=(); cps=()
     for p in "${rs[@]}"; do
       [[ ${seen[$p]:-} ]] && continue
-      if [[ -f $p && ! -L $p && ${p##*/} == *token* && $p != */.agent-work/* ]]; then
+      if [[ -f $p && ! -L $p && ${p##*/} == *token* && $p != */.agent-work/* &&
+            ! ( ( $p == /root/.cache/pdepend/* || $p == /tmp/pdepend/* ) && ${p##*/} == *.tokens ) ]]; then
         refuse PROTECTED "запрещённый файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       fi
       seen[$p]=1; check_resolved "$p"; is_cache "$p" || refuse CACHE "не кэш: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
@@ -1421,6 +1423,7 @@ case "$cmd" in
       fi
       git -C "$repo" update-ref -d "refs/heads/$br" "$sha" || exit 1
       log branch "$(realpath "$repo"):$br" "$sha" - - - "deleted${ab:+ abandon}" || exit 1
+      echo "удалено: $(realpath "$repo"):$br | основание: git $sha | восстановить: safe-delete restore $log_n"
       exit 0
     fi
     sha=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$br") || sha=$shah
@@ -1454,7 +1457,9 @@ case "$cmd" in
         local_sha=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$br") || local_sha=
         [[ -z $local_sha ]] || git -C "$repo" update-ref -d "refs/heads/$br" "$local_sha" || exit 1
       fi
-      log branch "$obj" "$sha" "$tag" "$backup" "$bsum" "deleted${ab:+ abandon}"; exit 0
+      log branch "$obj" "$sha" "$tag" "$backup" "$bsum" "deleted${ab:+ abandon}" || exit 1
+      echo "удалено: $obj | основание: git $sha | восстановить: safe-delete restore $log_n"
+      exit 0
     fi
     exit 1
     ;;
