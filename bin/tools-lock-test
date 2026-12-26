@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=/root/workspaces/tools
+export TOOLS_LOCK_BIN="$root/bin/tools-lock"
+python3 - <<'PY'
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory(prefix='tools-lock-test-') as scratch:
+    env = dict(os.environ, TOOLS_LOCK_DIR=scratch, TOOLS_LOCK_OWNER='alice')
+    tool = env['TOOLS_LOCK_BIN']
+    path = '/root/workspaces/tools/bin/tools-lock'
+    key = hashlib.sha256(b'bin/tools-lock').hexdigest()[:16]
+    marker = Path(scratch) / (key + '.json')
+
+    def run(code, *args):
+        result = subprocess.run([tool, *args], env=env, text=True, capture_output=True)
+        assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+        return result.stdout
+
+    assert run(0, 'acquire', path, '--atom', '24').startswith('TOOLS_LOCKED ')
+    assert json.loads(marker.read_text())['generation'] == 1
+    assert run(75, 'status', path).startswith('TOOLS_BUSY ')
+    run(75, 'acquire', path, '--owner', 'bob')
+    run(75, 'check', path, '--writer', 'bob')
+    run(75, 'release', path, '--owner', 'bob')
+    run(0, 'release', path)
+    assert not marker.exists() and marker.with_suffix('.lock').exists()
+    run(0, 'acquire', path)
+    run(2, 'acquire', path, '--owner', 'bob', '--force-with-owner', 'alice')
+    run(0, 'acquire', path, '--owner', 'bob', '--force-with-owner', 'alice', '--reason', 'test takeover')
+    assert json.loads((Path(scratch) / 'audit.log').read_text())['previous_owner'] == 'alice'
+    record = json.loads(marker.read_text())
+    record['expires'] = '2000-01-01T00:00:00+00:00'
+    marker.write_text(json.dumps(record))
+    assert run(0, 'status', path).startswith('TOOLS_FREE ')
+    run(0, 'check', path, '--writer', 'alice')
+    print('9 required checks passed')
+
+    run(0, 'acquire', path)
+    old = json.loads(marker.read_text())
+    run(0, 'renew', path, '--ttl', '60')
+    new = json.loads(marker.read_text())
+    assert new['generation'] == old['generation'] + 1 and new['expires'] > old['expires']
+    run(0, 'check', path, '--writer', 'alice')
+    run(75, 'renew', path, '--owner', 'bob')
+    run(0, 'release', path, '--owner', 'bob', '--force-with-owner', 'alice', '--reason', 'test release')
+    run(2, 'acquire', '/tmp/outside-tools')
+    run(2, 'acquire', path, '--ttl', 'nan')
+    run(2, 'acquire', path, '--force-with-owner', 'bob', '--reason', '')
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda n: subprocess.run(
+            [tool, 'acquire', path, '--owner', f'parallel-{n}'], env=env,
+            capture_output=True).returncode, range(8)))
+    assert results.count(0) == 1 and results.count(75) == 7, results
+    print('Additional renew/force/path/TTL/concurrent acquire checks passed')
+print('PASS')
+PY

@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
+import datetime as dt
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) < 2 or args[0] not in ('acquire', 'release', 'renew', 'status', 'check'):
+        raise ValueError('USAGE: tools-lock acquire|release|renew|status|check PATH')
+    command, raw = args[:2]
+    options = {}
+    allowed = {'--owner'}
+    if command == 'acquire':
+        allowed |= {'--atom', '--ttl'}
+    if command == 'renew':
+        allowed.add('--ttl')
+    if command in ('acquire', 'release'):
+        allowed |= {'--force-with-owner', '--reason'}
+    if command == 'check':
+        allowed.add('--writer')
+    rest = args[2:]
+    while rest:
+        if rest[0] not in allowed or len(rest) < 2 or rest[0] in options:
+            raise ValueError('USAGE: неверные параметры')
+        options[rest[0]] = rest[1]
+        rest = rest[2:]
+    owner = options.get('--owner') or os.getenv('TOOLS_LOCK_OWNER') or os.getenv('OPENCODE_SESSION_ID')
+    if command in ('acquire', 'release', 'renew') and not owner:
+        raise ValueError('USAGE: не определён владелец')
+    if command == 'check' and not options.get('--writer'):
+        raise ValueError('USAGE: не определён --writer')
+    force = options.get('--force-with-owner')
+    if '--force-with-owner' in options and (not force or not options.get('--reason', '').strip()):
+        raise ValueError('USAGE: force требует owner и reason')
+    if '--reason' in options and not force:
+        raise ValueError('USAGE: reason требует force')
+    ttl = float(options.get('--ttl', '30'))
+    if not math.isfinite(ttl) or ttl <= 0:
+        raise ValueError('USAGE: ttl должен быть положительным')
+    root = Path('/root/workspaces/tools').resolve()
+    path = Path(raw).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError('PATH: вне tools')
+    relative = str(path.relative_to(root))
+    key = hashlib.sha256(relative.encode()).hexdigest()[:16]
+    directory = Path(os.getenv('TOOLS_LOCK_DIR', str(root / '.tools-lock')))
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / (key + '.json')
+    with (directory / (key + '.lock')).open('a') as lock:
+        subprocess.run(['flock', '-x', '-w', '10', str(lock.fileno())],
+                       pass_fds=(lock.fileno(),), check=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        record = None
+        if marker.exists():
+            record = json.loads(marker.read_text())
+            for field in ('path', 'owner', 'atom', 'since', 'expires', 'generation'):
+                if field not in record:
+                    raise ValueError('DATA: неполный маркер')
+        active = record is not None and dt.datetime.fromisoformat(record['expires']) > now
+
+        def busy():
+            print('TOOLS_BUSY path={} owner={} atom={} since={} expires={} allowed=read,docs,pr'.format(
+                record['path'], record['owner'], record['atom'], record['since'], record['expires']))
+            return 75
+
+        if command in ('status', 'check'):
+            if active and (command == 'status' or record['owner'] != options['--writer']):
+                return busy()
+            print('TOOLS_FREE key=' + key)
+            return 0
+        foreign = record is not None and record['owner'] != owner
+        if force and record is not None and force != record['owner']:
+            return busy()
+        if foreign and (active or command in ('release', 'renew')) and not force:
+            return busy()
+        if force:
+            event = dict(time=now.isoformat(), action=command, path=relative,
+                         owner=owner, previous_owner=record['owner'] if record else None,
+                         force_with_owner=force, reason=options['--reason'])
+            with (directory / 'audit.log').open('a') as audit:
+                audit.write(json.dumps(event, ensure_ascii=False) + '\n')
+        if command == 'release':
+            marker.unlink(missing_ok=True)
+            print('TOOLS_RELEASED key=' + key)
+            return 0
+        if command == 'renew' and record is None:
+            raise ValueError('STATE: маркер отсутствует')
+        expires = (now + dt.timedelta(minutes=ttl)).isoformat()
+        updated = dict(path=relative, owner=owner,
+                       atom=options.get('--atom', record['atom'] if record else ''),
+                       since=record['since'] if record and record['owner'] == owner and active else now.isoformat(),
+                       expires=expires, generation=int(record['generation']) + 1 if record else 1)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix=key + '.', suffix='.tmp', delete=False) as out:
+                temporary = out.name
+                json.dump(updated, out, ensure_ascii=False)
+                out.write('\n')
+            os.replace(temporary, marker)
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+        print(f'TOOLS_LOCKED key={key} owner={owner} expires={expires}')
+        return 0
+
+
+try:
+    sys.exit(main())
+except (ValueError, OSError, KeyError, TypeError, OverflowError, subprocess.SubprocessError) as error:
+    print(str(error), file=sys.stderr)
+    sys.exit(2)
+PY
