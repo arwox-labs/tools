@@ -1317,7 +1317,7 @@ case "$cmd" in
     [[ $miss == 0 ]] || refuse PATH "в оригинале нет $miss объектов копии" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     [[ $(wc -l <<< "$chk") == "$n_ids" ]] || refuse PATH "проверка объектов не полная: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     size=$(stat -c %s -- "$copy") || exit 1
-    rm -f -- "$copy" || exit 1
+    batch_delete "$copy" || exit 1
     log dup "$copy" "$orig" "$n_ids" - - purged-dup || exit 1
     echo "dup: removed $copy ($size bytes, $n_ids ids verified in $orig)"
     exit 0

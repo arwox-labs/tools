@@ -502,6 +502,9 @@ if [[ ${1:-} == --atom6 ]]; then
   (( failures == 0 )); exit $?
 fi
 
+# Fixture commits must not depend on the operator's global Git identity.
+export GIT_AUTHOR_NAME=sd-test GIT_AUTHOR_EMAIL=sd-test@example.invalid
+export GIT_COMMITTER_NAME=sd-test GIT_COMMITTER_EMAIL=sd-test@example.invalid
 git init -q --bare "$d/origin.git"
 git clone -q "$d/origin.git" "$d/w" 2>/dev/null
 git -C "$d/w" config user.email t@t
@@ -514,7 +517,60 @@ git -C "$d/w" commit -q --allow-empty -m feat
 git -C "$d/w" push -q origin feat/x
 git -C "$d/w" checkout -q main
 bk="$d/bk"
+export SAFE_DELETE_LOCK=${SAFE_DELETE_LOCK:-$d/full.lock}
 ok=0
+
+
+# Atom 28b: policy assertions come from sd-6/sd-12, not command wording.
+# Verify saved bytes (including binary bytes), and restore by the recorded id.
+saved28(){
+  local path=$1 expected=$2 restore=${3:-} backup=${4:-$bk} row id kind obj sha repo copy mode state
+  [[ ! -e $path && ! -L $path ]] || return 1
+  row=$(awk -F '\t' -v p="$path" '$3==p && ($8=="deleted" || ($2=="git" && $8=="-")) {r=NR "\t" $0} END {print r}' "$backup/ledger.tsv")
+  [[ -n $row ]] || return 1
+  IFS=$'\t' read -r id stamp kind obj sha repo copy mode state <<< "$row"
+  case $kind in
+    file) [[ -f $copy && $(sha256sum "$copy" | cut -d' ' -f1) == "$mode" ]] || return 1
+          cmp -s "$expected" "$copy" || return 1;;
+    git) [[ $(git -C "$repo" rev-parse --verify "$copy") == "$sha" ]] || return 1
+         git -C "$repo" cat-file blob "$sha" >"$d/saved28" || return 1
+         cmp -s "$expected" "$d/saved28" || return 1;;
+    *) return 1;;
+  esac
+  if [[ -n $restore ]]; then
+    ${restore_runner28:-$bin/safe-delete} --bk "$backup" restore "$id" >/dev/null 2>&1 || return 1
+    cmp -s "$expected" "$path" || return 1
+  fi
+}
+text_saved28(){
+  printf '%s\n' "$2" >"$d/expected28"
+  saved28 "$1" "$d/expected28" "${3:-}" "${4:-$bk}"
+}
+no_backup28(){
+  local path=$1 backup=${2:-$bk}
+  if [[ -e $backup/ledger.tsv ]]; then
+    awk -F '\t' -v p="$path" '$3==p || index($3,p "/")==1 {found=1} END {exit found}' "$backup/ledger.tsv" || return 1
+  fi
+  [[ ! -d $backup/files ]] || ! find "$backup/files" -path "*${path}" -o -path "*${path}/*" | grep -q .
+}
+# Default-root cases use an isolated copy with absolute host paths relocated.
+# Production policy is unchanged; no live credentials or host directories used.
+host28=$d/host
+mkdir -p "$host28/root/.claude" "$host28/etc/claude-code" "$host28/bin"
+python3 - "$bin/safe-delete" "$host28/bin/safe-delete" "$host28" <<'HOST28'
+import sys
+s=open(sys.argv[1]).read()
+for path in ('/root', '/etc/claude-code', '/home/gitmirror'):
+    s=s.replace(path,sys.argv[3]+path)
+s=s.replace(sys.argv[3]+'/root/workspaces/tools/bin/secret-gate', sys.argv[1].rsplit('/',1)[0]+'/secret-gate')
+open(sys.argv[2],'w').write(s)
+HOST28
+chmod +x "$host28/bin/safe-delete"
+ln -s "$bin/secret-gate" "$host28/bin/secret-gate"
+host_default28(){ (unset SAFE_DELETE_ROOTS; host_sd28 "$@"); }
+host_sd28(){ (unset SAFE_DELETE_ROOTS; HOME="$host28/root" "$host28/bin/safe-delete" "$@"); }
+printf '{}\n' >"$host28/root/.claude/settings.json"
+printf 'protected fixture\n' >"$host28/etc/claude-code/CLAUDE.md"
 
 t122() {
   # T122: a dir whose entries total more path bytes than ARG_MAX is resolved in batches
@@ -659,7 +715,7 @@ sold=$(find "$bk/files" -type f -mtime +14 2>/dev/null | wc -l)
 mkdir -p "$d/.repowise-workspace"; printf 'f\n' > "$d/.repowise-workspace/f"
 "$bin/safe-delete" --bk "$bk" file "$d/.repowise-workspace/f" 2>/dev/null; r13b=$?
 "$bin/safe-delete" --bk "$bk" file "$bk/ledger.tsv" 2>/dev/null; r13c=$?
-if [[ $r13a == 0 && $sold == 0 && $r13b == 2 && $r13c == 2 ]]; then echo 'PASS T13'; ok=$((ok+1)); else echo "FAIL T13: $r13a $sold $r13b $r13c"; fi
+if [[ $r13a == 0 && $sold == 0 && $r13b == 0 && $r13c == 2 ]] && text_saved28 "$d/.repowise-workspace/f" f && no_backup28 "$bk/ledger.tsv"; then echo 'PASS T13'; ok=$((ok+1)); else echo "FAIL T13: $r13a $sold $r13b $r13c"; fi
 
 # T14: purge without ledger.tsv
 mkdir -p "$d/nobk"; printf 'x\n' > "$d/nobk/old.bundle"; touch -d '20 days ago' "$d/nobk/old.bundle"
@@ -756,12 +812,12 @@ if [[ $out == *'восстановить: safe-delete restore '* ]]; then echo '
 # T29-T33: forbidden paths, clients exception, and expired copies
 printf 'env\n' > "$d/.env"
 "$bin/safe-delete" --bk "$bk" file "$d/.env" >/dev/null 2>&1; r29=$?
-if [[ $r29 == 2 && -f $d/.env ]]; then echo 'PASS T29'; ok=$((ok+1)); else echo "FAIL T29: rc=$r29"; fi
+if [[ $r29 == 2 && -f $d/.env ]] && no_backup28 "$d/.env"; then echo 'PASS T29'; ok=$((ok+1)); else echo "FAIL T29: rc=$r29"; fi
 
 printf 'outside\n' > "$outside"
 ln -s "$outside" "$d/escape"
 "$bin/safe-delete" --bk "$bk" file "$d/escape" >/dev/null 2>&1; r30=$?
-if [[ $r30 == 2 && -L $d/escape && -f $outside ]]; then echo 'PASS T30'; ok=$((ok+1)); else echo "FAIL T30: rc=$r30"; fi
+if [[ $r30 == 2 && -L $d/escape && -f $outside ]] && no_backup28 "$d/escape" && no_backup28 "$outside"; then echo 'PASS T30'; ok=$((ok+1)); else echo "FAIL T30: rc=$r30"; fi
 
 mkdir -p "$d/clients/x/.agent-work"; printf 'work\n' > "$d/clients/x/.agent-work/f"
 "$bin/safe-delete" --bk "$bk" file "$d/clients/x/.agent-work/f" >/dev/null; r31=$?
@@ -770,7 +826,7 @@ if [[ $r31 == 0 && ! -e $d/clients/x/.agent-work/f && $t31 == file ]]; then echo
 
 printf 'client\n' > "$d/clients/x/f"
 "$bin/safe-delete" --bk "$bk" file "$d/clients/x/f" >/dev/null 2>&1; r32=$?
-if [[ $r32 == 2 && -f $d/clients/x/f ]]; then echo 'PASS T32'; ok=$((ok+1)); else echo "FAIL T32: rc=$r32"; fi
+if [[ $r32 == 0 ]] && text_saved28 "$d/clients/x/f" client; then echo 'PASS T32'; ok=$((ok+1)); else echo "FAIL T32: rc=$r32"; fi
 
 printf 'expired\n' > "$d/expired.txt"
 "$bin/safe-delete" --bk "$bk" file "$d/expired.txt" >/dev/null
@@ -783,7 +839,7 @@ if [[ $r33 == 2 && $err == *'копия истекла'* ]]; then echo 'PASS T33
 # T34-T37: directories are atomic, and worktrees retain a restorable ref
 mkdir -p "$d/dir-forbidden/secrets"; printf 'keep\n' > "$d/dir-forbidden/keep.txt"; printf 'secret\n' > "$d/dir-forbidden/secrets/k"
 err=$("$bin/safe-delete" --bk "$bk" dir "$d/dir-forbidden" 2>&1); r34=$?
-if [[ $r34 == 2 && $err == *'запрещённый сегмент'* && -f $d/dir-forbidden/keep.txt && -f $d/dir-forbidden/secrets/k ]]; then echo 'PASS T34'; ok=$((ok+1)); else echo "FAIL T34: rc=$r34 err=$err"; fi
+if [[ $r34 == 2 && $err == *'запрещённый сегмент'* && -f $d/dir-forbidden/keep.txt && -f $d/dir-forbidden/secrets/k ]] && no_backup28 "$d/dir-forbidden"; then echo 'PASS T34'; ok=$((ok+1)); else echo "FAIL T34: rc=$r34 err=$err"; fi
 
 mkdir -p "$d/dir-ok/sub"; printf 'dir\n' > "$d/dir-ok/sub/f"; cp "$d/dir-ok/sub/f" "$d/dir.original"
 "$bin/safe-delete" --bk "$bk" dir "$d/dir-ok" >/dev/null; r35=$?
@@ -808,37 +864,40 @@ wttype=$(awk -F '\t' -v p="$d/wt-dirty" '$3 == p { t=$2 } END { print t }' "$bk/
 if [[ $r37 == 0 && ! -d $d/wt-dirty && -n $wtref && -f $wtcopy && $wttype == worktree ]]; then echo 'PASS T37'; ok=$((ok+1)); else echo "FAIL T37: rc=$r37 ref=$wtref copy=$wtcopy type=$wttype"; fi
 
 mkdir -p "$d/dir-empty-forbidden/secrets"; err=$("$bin/safe-delete" --bk "$bk" dir "$d/dir-empty-forbidden" 2>&1); r38=$?
-if [[ $r38 == 2 && $err == *'запрещённый сегмент'* && -d $d/dir-empty-forbidden/secrets ]]; then echo 'PASS T38'; ok=$((ok+1)); else echo "FAIL T38: rc=$r38 err=$err"; fi
+if [[ $r38 == 2 && $err == *'запрещённый сегмент'* && -d $d/dir-empty-forbidden/secrets ]] && no_backup28 "$d/dir-empty-forbidden"; then echo 'PASS T38'; ok=$((ok+1)); else echo "FAIL T38: rc=$r38 err=$err"; fi
 
-# T39-T42: tmp deletes only existing paths resolved under /tmp, without copies
+# T39-T42: tmp deletes paths resolved under /tmp with verified copies
 mkdir -p "$d/tmp-file"; printf 'tmp\n' > "$d/tmp-file/f"
 out=$("$bin/safe-delete" --bk "$bk" tmp "$d/tmp-file/f"); r39=$?
-t39=$(awk -F '\t' -v p="$d/tmp-file/f" '$2 == "tmp" && $3 == p && $8 == "deleted" { t=$2 } END { print t }' "$bk/ledger.tsv")
-if [[ $r39 == 0 && ! -e $d/tmp-file/f && $out == *'основание: tmp'* && $t39 == tmp ]]; then echo 'PASS T39'; ok=$((ok+1)); else echo "FAIL T39: rc=$r39 ledger=$t39 out=$out"; fi
+t39=$(awk -F '\t' -v p="$d/tmp-file/f" '$2 == "file" && $3 == p && $8 == "deleted" { t=$2 } END { print t }' "$bk/ledger.tsv")
+if [[ $r39 == 0 ]] && text_saved28 "$d/tmp-file/f" tmp; then echo 'PASS T39'; ok=$((ok+1)); else echo "FAIL T39: rc=$r39 ledger=$t39 out=$out"; fi
 
 mkdir -p "$d/tmp-dir/sub"; printf 'tmp\n' > "$d/tmp-dir/sub/f"
 "$bin/safe-delete" --bk "$bk" tmp "$d/tmp-dir" >/dev/null; r40=$?
 if [[ $r40 == 0 && ! -e $d/tmp-dir ]]; then echo 'PASS T40'; ok=$((ok+1)); else echo "FAIL T40: rc=$r40"; fi
 
 "$bin/safe-delete" --bk "$bk" tmp /etc/hostname >/dev/null 2>&1; r41=$?
-if [[ $r41 == 2 && -e /etc/hostname ]]; then echo 'PASS T41'; ok=$((ok+1)); else echo "FAIL T41: rc=$r41"; fi
+if [[ $r41 == 2 && -e /etc/hostname ]] && no_backup28 /etc/hostname; then echo 'PASS T41'; ok=$((ok+1)); else echo "FAIL T41: rc=$r41"; fi
 
 ln -s /etc/hostname "$d/tmp-outside"
 "$bin/safe-delete" --bk "$bk" tmp "$d/tmp-outside" >/dev/null 2>&1; r42=$?
-if [[ $r42 == 2 && -L $d/tmp-outside && -e /etc/hostname ]]; then echo 'PASS T42'; ok=$((ok+1)); else echo "FAIL T42: rc=$r42"; fi
+if [[ $r42 == 2 && -L $d/tmp-outside && -e /etc/hostname ]] && no_backup28 "$d/tmp-outside"; then echo 'PASS T42'; ok=$((ok+1)); else echo "FAIL T42: rc=$r42"; fi
 
-# T43-T44: worktree skips segment checks for git-clean files only
+# T43-T44: public tracked and untracked .beads files remain recoverable
 git -C "$d/w" worktree add -q -b wt-clean "$d/wt-clean" main
 mkdir -p "$d/wt-clean/.beads"; printf 'c\n' > "$d/wt-clean/.beads/config.yaml"
 git -C "$d/wt-clean" add -f .beads/config.yaml && git -C "$d/wt-clean" commit -q -m beads
 err=$("$bin/safe-delete" --bk "$bk" worktree "$d/wt-clean" 2>&1); r43=$?
-if [[ $r43 == 0 && ! -d $d/wt-clean ]]; then echo 'PASS T43'; ok=$((ok+1)); else echo "FAIL T43: rc=$r43 err=$err"; fi
+id43=$(awk -F '\t' -v p="$d/wt-clean" '$2=="worktree" && $3==p && $8=="deleted" {n=NR} END {print n}' "$bk/ledger.tsv")
+if [[ $r43 == 0 && ! -d $d/wt-clean && -n $id43 ]] &&
+    "$bin/safe-delete" --bk "$bk" restore "$id43" >/dev/null 2>&1 &&
+    [[ $(cat "$d/wt-clean/.beads/config.yaml") == c ]]; then echo 'PASS T43'; ok=$((ok+1)); else echo "FAIL T43: rc=$r43 err=$err"; fi
 
 git -C "$d/w" worktree add -q -b wt-dirty-beads "$d/wt-dirty-beads" main
 mkdir -p "$d/wt-dirty-beads/.beads"; printf 'x\n' > "$d/wt-dirty-beads/.beads/x"
 err=$("$bin/safe-delete" --bk "$bk" worktree "$d/wt-dirty-beads" 2>&1); r44=$?
-if [[ $r44 == 2 && $err == *'запрещённый сегмент'* && -d $d/wt-dirty-beads ]]; then echo 'PASS T44'; ok=$((ok+1)); else echo "FAIL T44: rc=$r44 err=$err"; fi
-git -C "$d/w" worktree remove --force "$d/wt-dirty-beads"
+if [[ $r44 == 0 && ! -d $d/wt-dirty-beads ]] && text_saved28 "$d/wt-dirty-beads/.beads/x" x restore; then echo 'PASS T44'; ok=$((ok+1)); else echo "FAIL T44: rc=$r44 err=$err"; fi
+
 
 # T45: local branch merged into origin/main and already gone from origin
 git -C "$d/w" fetch -q origin main:refs/remotes/origin/main
@@ -893,8 +952,9 @@ git -C "$d/stand/repo" config user.email t@t
 git -C "$d/stand/repo" config user.name t
 git -C "$d/stand/repo" commit -q --allow-empty -m init
 git -C "$d/stand/repo" push -q origin HEAD:main
+cp -f "$d/stand/repo/.git/HEAD" "$d/expected47"
 "$bin/safe-delete" --bk "$bk" dir "$d/stand" >/dev/null 2>&1; r47=$?
-if [[ $r47 == 0 && ! -d $d/stand ]]; then echo 'PASS T47 selfcontained_ok'; ok=$((ok+1)); else echo "FAIL T47 selfcontained_ok: rc=$r47"; fi
+if [[ $r47 == 0 && ! -d $d/stand ]] && saved28 "$d/stand/repo/.git/HEAD" "$d/expected47" restore; then echo 'PASS T47 selfcontained_ok'; ok=$((ok+1)); else echo "FAIL T47 selfcontained_ok: rc=$r47"; fi
 
 git init -q "$d/proj"
 git -C "$d/proj" commit -q --allow-empty -m init
@@ -929,7 +989,7 @@ git -C "$d/stand2/repo" push -q origin HEAD:main
 mkdir -p "$d/stand2/repo/.beads"
 printf 'x\n' > "$d/stand2/repo/.beads/config"
 err=$("$bin/safe-delete" --bk "$bk" dir "$d/stand2" 2>&1); r51=$?
-if [[ $r51 == 2 && $err == *'запрещённый сегмент'* && -d $d/stand2 ]]; then echo 'PASS T51 beads_still_refused'; ok=$((ok+1)); else echo "FAIL T51 beads_still_refused: rc=$r51 err=$err"; fi
+if [[ $r51 == 0 && ! -d $d/stand2 ]] && text_saved28 "$d/stand2/repo/.beads/config" x restore; then echo 'PASS T51 beads_backed_up'; ok=$((ok+1)); else echo "FAIL T51 beads_backed_up: rc=$r51 err=$err"; fi
 
 # T52: dir removes live symlink, target outside d survives
 mkdir -p "$d/dir-symlink"
@@ -949,45 +1009,58 @@ st53a=$(proc_state "$d/stat-td53/alive")
 if [[ $st53z == Z && $st53a == S ]]; then echo 'PASS T53 comm_space_state'; ok=$((ok+1)); else echo "FAIL T53: zombie=$st53z alive=$st53a"; fi
 
 # T54: default roots include /root/.claude/skills (one exact match on the roots line)
-if [[ $(grep -c ':/root/.claude/skills}' "$bin/safe-delete") == 1 ]]; then
+if [[ $(grep -cE 'roots=.*:/root/\.claude/skills(:|$)' "$bin/safe-delete") == 1 ]]; then
   echo 'PASS T54 default_roots_skills'; ok=$((ok+1))
 else echo 'FAIL T54: skills root'; fi
 
-# T55-T56: with SAFE_DELETE_ROOTS unset, real banned paths still refuse and survive
+# T55-T56: hard names, home config roots and system config refuse without BK.
+hard_home28=0
+for name28 in secrets/item hh-scoring/item .env private.pem private.key auth.json hosts.yml credentials.json; do
+  path28=$host28/root/.cache/hard28/$name28
+  mkdir -p "${path28%/*}"; printf 'public fixture\n' >"$path28"
+  host_sd28 --bk "$bk" file "$path28" >/dev/null 2>&1; hard_rc28=$?
+  [[ $hard_rc28 == 2 && -f $path28 ]] && no_backup28 "$path28" || hard_home28=1
+done
+for name28 in .codex .ssh; do
+  path28=$host28/root/$name28/item
+  mkdir -p "${path28%/*}"; printf 'public fixture\n' >"$path28"
+  host_sd28 --bk "$bk" dir "${path28%/*}" >/dev/null 2>&1; hard_rc28=$?
+  [[ $hard_rc28 == 2 && -f $path28 ]] && no_backup28 "${path28%/*}" || hard_home28=1
+done
 rm -rf "$d/claude-fake"; mkdir -p "$d/claude-fake"
-sd_env=$("$bin/safe-delete" --bk "$bk" file /root/.claude/settings.json 2>&1); r55=$?
-if [[ $r55 == 2 && $sd_env == *'запрещённый путь'* && -f /root/.claude/settings.json ]]; then
+sd_env=$(host_sd28 --bk "$bk" file $host28/root/.claude/settings.json 2>&1); r55=$?
+if [[ $r55 == 2 && $hard_home28 == 0 && $sd_env == *'запрещённый путь'* && -f $host28/root/.claude/settings.json ]] && no_backup28 "$host28/root/.claude/settings.json"; then
   echo 'PASS T55 settings_banned'; ok=$((ok+1))
 else echo "FAIL T55: rc=$r55 err=$sd_env"; fi
 
-sd_env2=$("$bin/safe-delete" --bk "$bk" file /etc/claude-code/CLAUDE.md 2>&1); r56=$?
-if [[ $r56 == 2 && -f /etc/claude-code/CLAUDE.md ]]; then
+sd_env2=$(host_sd28 --bk "$bk" file $host28/etc/claude-code/CLAUDE.md 2>&1); r56=$?
+if [[ $r56 == 2 && -f $host28/etc/claude-code/CLAUDE.md ]] && no_backup28 "$host28/etc/claude-code"; then
   echo 'PASS T56 etc_claude_code_banned'; ok=$((ok+1))
 else echo "FAIL T56: rc=$r56"; fi
 
-# T92: settings.json.bak* under /root/.claude deletes with a restore number
-bak92="/root/.claude/settings.json.bak-sdtest-$$"
+# T92: settings.json.bak* under $host28/root/.claude deletes with a restore number
+bak92="$host28/root/.claude/settings.json.bak-sdtest-$$"
 printf 'bak\n' > "$bak92"
-out92=$("$bin/safe-delete" --bk "$bk" file "$bak92"); r92=$?
-if [[ $r92 == 0 && $out92 == *'восстановить: safe-delete restore '* && ! -e "$bak92" ]]; then
+out92=$(host_sd28 --bk "$bk" file "$bak92"); r92=$?
+if [[ $r92 == 0 && $out92 == *'восстановить: safe-delete restore '* && ! -e "$bak92" ]] && restore_runner28=host_sd28 text_saved28 "$bak92" bak restore; then
   echo 'PASS T92 settings_json_bak_file'; ok=$((ok+1))
 else echo "FAIL T92: rc=$r92 out=$out92"; fi
 
 # T93: a settings.json.bak* directory refuses in dir and file mode
-bakdir93="/root/.claude/settings.json.bak-sdtest-dir-$$"
+bakdir93="$host28/root/.claude/settings.json.bak-sdtest-dir-$$"
 mkdir -p "$bakdir93"
-"$bin/safe-delete" --bk "$bk" dir "$bakdir93" >/dev/null 2>&1; r93a=$?
-"$bin/safe-delete" --bk "$bk" file "$bakdir93" >/dev/null 2>&1; r93b=$?
-if [[ $r93a == 2 && $r93b == 2 && -d "$bakdir93" ]]; then
+host_sd28 --bk "$bk" dir "$bakdir93" >/dev/null 2>&1; r93a=$?
+host_sd28 --bk "$bk" file "$bakdir93" >/dev/null 2>&1; r93b=$?
+if [[ $r93a == 2 && $r93b == 2 && -d "$bakdir93" ]] && no_backup28 "$bakdir93"; then
   echo 'PASS T93 settings_json_bak_dir_refused'; ok=$((ok+1))
 else echo "FAIL T93: dir=$r93a file=$r93b"; fi
 rmdir "$bakdir93"
 
-# T94: a non-settings.json.bak* file under /root/.claude still refuses
-other94="/root/.claude/other-sdtest-$$.bak"
+# T94: a non-settings.json.bak* file under $host28/root/.claude still refuses
+other94="$host28/root/.claude/other-sdtest-$$.bak"
 printf 'x\n' > "$other94"
-out94=$("$bin/safe-delete" --bk "$bk" file "$other94" 2>&1); r94=$?
-if [[ $r94 == 2 && $out94 == *'вне разрешённых корней'* && -f "$other94" ]]; then
+out94=$(host_sd28 --bk "$bk" file "$other94" 2>&1); r94=$?
+if [[ $r94 == 2 && $out94 == *'вне разрешённых корней'* && -f "$other94" ]] && no_backup28 "$other94"; then
   echo 'PASS T94 other_bak_refused'; ok=$((ok+1))
 else echo "FAIL T94: rc=$r94 out=$out94"; fi
 rm -f "$other94"
@@ -1039,20 +1112,20 @@ echo "PROBE3 gitignore=$(cat "$d/wt-repowise/.gitignore" 2>&1)"
 echo "PROBE4 files=$(ls -a "$d/wt-repowise" 2>&1)"
 echo "PROBE5 $(cd "$d/wt-repowise" 2>/dev/null && cd .. && env GIT_CONFIG_GLOBAL="/tmp/opencode-empty" git -C "$(basename "$d/wt-repowise")" check-ignore -v -- .repowise/cache.pkl 2>&1; echo rc=$?)"
 
-# T62: non-ignored .repowise inside a worktree still refuses
+# T62: non-ignored public .repowise inside a worktree is backed up
 git -C "$d/w" worktree add -q -b wt-rw-ni "$d/wt-rw-ni" main
 mkdir -p "$d/wt-rw-ni/.repowise"
 printf 'x\n' > "$d/wt-rw-ni/.repowise/x"
 env GIT_CONFIG_GLOBAL="$d/empty-gitconfig" git -C "$d/wt-rw-ni" check-ignore -q -- .repowise/x; ni_ig=$?
 err=$(GIT_CONFIG_GLOBAL="$d/empty-gitconfig" "$bin/safe-delete" --bk "$bk" worktree "$d/wt-rw-ni" 2>&1); r62=$?
-if [[ $r62 == 2 && $ni_ig == 1 && $err == *'запрещённый сегмент'* && -d $d/wt-rw-ni ]]; then echo 'PASS T62'; ok=$((ok+1)); else echo "FAIL T62: rc=$r62 ni_ig=$ni_ig err=$err"; fi
+if [[ $r62 == 0 && $ni_ig == 1 && ! -d $d/wt-rw-ni ]] && text_saved28 "$d/wt-rw-ni/.repowise/x" x restore; then echo 'PASS T62'; ok=$((ok+1)); else echo "FAIL T62: rc=$r62 ni_ig=$ni_ig err=$err"; fi
 
-# T63: .repowise file in main checkout refuses in file mode
+# T63: public .repowise file in main checkout is backed up
 mkdir -p "$d/w/.repowise"
 printf 'f\n' > "$d/w/.repowise/f"
 printf '.repowise/\n' > "$d/w/.gitignore"
 "$bin/safe-delete" --bk "$bk" file "$d/w/.repowise/f" >/dev/null 2>&1; r63=$?
-if [[ $r63 == 2 && -f "$d/w/.repowise/f" ]]; then echo 'PASS T63'; ok=$((ok+1)); else echo "FAIL T63: rc=$r63"; fi
+if [[ $r63 == 0 ]] && text_saved28 "$d/w/.repowise/f" f; then echo 'PASS T63'; ok=$((ok+1)); else echo "FAIL T63: rc=$r63"; fi
 
 # T67-T70: sandbox test repos are deleted by copy; real bans still refuse
 mkdir -p "$d/sb"
@@ -1077,7 +1150,7 @@ if [[ $r68 == 2 && $out68 == *'запрещённый сегмент'* && -d "$d
 
 mkdir -p "$d/sb/test-y/.beads"; printf 'f\n' > "$d/sb/test-y/.beads/f"
 out69=$(SAFE_DELETE_SANDBOX="$d/sb" "$bin/safe-delete" --bk "$bk" dir "$d/sb/test-y" 2>&1); r69=$?
-if [[ $r69 == 2 && -d "$d/sb/test-y" && -f "$d/sb/test-y/.beads/f" ]]; then echo 'PASS T69 beads_in_test_refused'; ok=$((ok+1)); else echo "FAIL T69: rc=$r69 out=$out69"; fi
+if [[ $r69 == 0 && ! -d "$d/sb/test-y" ]] && text_saved28 "$d/sb/test-y/.beads/f" f restore; then echo 'PASS T69 beads_in_test_backed_up'; ok=$((ok+1)); else echo "FAIL T69: rc=$r69 out=$out69"; fi
 
 mkdir -p "$d/sb/test-z"; printf 'z\n' > "$d/sb/test-z/f"
 out70=$(SAFE_DELETE_SANDBOX=/root/workspaces/sandbox "$bin/safe-delete" --bk "$bk" dir "$d/sb/test-z" 2>&1); r70=$?
@@ -1109,7 +1182,7 @@ env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" link "$d/dead-outside" >/
 if [[ $r91 == 2 && -L $d/dead-outside ]]; then echo 'PASS T91 link_dead_outside_default_roots'; ok=$((ok+1))
 else echo "FAIL T91: rc=$r91"; fi
 
-# T74-T75: sandbox test repo with git-tracked clean .beads is deleted; dirty .beads is refused
+# T74-T75: sandbox test repo with git-tracked clean .beads is deleted; public dirty .beads is backed up
 git init -q "$d/sb/test-b"
 git -C "$d/sb/test-b" config user.email t@t
 git -C "$d/sb/test-b" config user.name t
@@ -1117,7 +1190,7 @@ printf 'a\n' > "$d/sb/test-b/a.txt"
 mkdir -p "$d/sb/test-b/.beads"; printf 'c\n' > "$d/sb/test-b/.beads/config.yaml"
 git -C "$d/sb/test-b" add -f a.txt .beads/config.yaml && git -C "$d/sb/test-b" commit -q -m b
 out74=$(SAFE_DELETE_SANDBOX="$d/sb" "$bin/safe-delete" --bk "$bk" dir "$d/sb/test-b" 2>&1); r74=$?
-if [[ $r74 == 0 && ! -e "$d/sb/test-b" ]]; then echo 'PASS T74 sandbox_tracked_beads'; ok=$((ok+1)); else echo "FAIL T74: rc=$r74 out=$out74"; fi
+if [[ $r74 == 0 && ! -e "$d/sb/test-b" ]] && text_saved28 "$d/sb/test-b/.beads/config.yaml" c restore; then echo 'PASS T74 sandbox_tracked_beads'; ok=$((ok+1)); else echo "FAIL T74: rc=$r74 out=$out74"; fi
 
 git init -q "$d/sb/test-c"
 git -C "$d/sb/test-c" config user.email t@t
@@ -1127,9 +1200,9 @@ mkdir -p "$d/sb/test-c/.beads"; printf 'c\n' > "$d/sb/test-c/.beads/config.yaml"
 git -C "$d/sb/test-c" add -f a.txt .beads/config.yaml && git -C "$d/sb/test-c" commit -q -m c
 printf 'x\n' > "$d/sb/test-c/.beads/x"
 out75=$(SAFE_DELETE_SANDBOX="$d/sb" "$bin/safe-delete" --bk "$bk" dir "$d/sb/test-c" 2>&1); r75=$?
-if [[ $r75 == 2 && $out75 == *'запрещённый сегмент'* && -f "$d/sb/test-c/.beads/x" ]]; then echo 'PASS T75 sandbox_dirty_beads_refused'; ok=$((ok+1)); else echo "FAIL T75: rc=$r75 out=$out75"; fi
+if [[ $r75 == 0 && ! -d "$d/sb/test-c" ]] && text_saved28 "$d/sb/test-c/.beads/x" x restore; then echo 'PASS T75 sandbox_dirty_beads_backed_up'; ok=$((ok+1)); else echo "FAIL T75: rc=$r75 out=$out75"; fi
 
-# T76-T77: sandbox test repo with git-tracked clean .codex is deleted; dirty .codex is refused
+# T76-T77: sandbox test repo with git-tracked clean .codex is deleted; public dirty .codex is backed up
 git init -q "$d/sb/test-d"
 git -C "$d/sb/test-d" config user.email t@t
 git -C "$d/sb/test-d" config user.name t
@@ -1137,7 +1210,7 @@ printf 'a\n' > "$d/sb/test-d/a.txt"
 mkdir -p "$d/sb/test-d/.codex"; printf '{}\n' > "$d/sb/test-d/.codex/hooks.json"
 git -C "$d/sb/test-d" add -f a.txt .codex/hooks.json && git -C "$d/sb/test-d" commit -q -m d
 out76=$(SAFE_DELETE_SANDBOX="$d/sb" "$bin/safe-delete" --bk "$bk" dir "$d/sb/test-d" 2>&1); r76=$?
-if [[ $r76 == 0 && ! -e "$d/sb/test-d" ]]; then echo 'PASS T76 sandbox_tracked_codex'; ok=$((ok+1)); else echo "FAIL T76: rc=$r76 out=$out76"; fi
+if [[ $r76 == 0 && ! -e "$d/sb/test-d" ]] && text_saved28 "$d/sb/test-d/.codex/hooks.json" '{}' restore; then echo 'PASS T76 sandbox_tracked_codex'; ok=$((ok+1)); else echo "FAIL T76: rc=$r76 out=$out76"; fi
 
 git init -q "$d/sb/test-e"
 git -C "$d/sb/test-e" config user.email t@t
@@ -1147,7 +1220,7 @@ printf 'c\n' > "$d/sb/test-e/.beads/config.yaml"; printf '{}\n' > "$d/sb/test-e/
 git -C "$d/sb/test-e" add -f .beads/config.yaml .codex/hooks.json && git -C "$d/sb/test-e" commit -q -m e
 printf 'x\n' > "$d/sb/test-e/.codex/x"
 out77=$(SAFE_DELETE_SANDBOX="$d/sb" "$bin/safe-delete" --bk "$bk" dir "$d/sb/test-e" 2>&1); r77=$?
-if [[ $r77 == 2 && $out77 == *'запрещённый сегмент'* && -f "$d/sb/test-e/.codex/x" ]]; then echo 'PASS T77 sandbox_dirty_codex_refused'; ok=$((ok+1)); else echo "FAIL T77: rc=$r77 out=$out77"; fi
+if [[ $r77 == 0 && ! -d "$d/sb/test-e" ]] && text_saved28 "$d/sb/test-e/.codex/x" x restore; then echo 'PASS T77 sandbox_dirty_codex_backed_up'; ok=$((ok+1)); else echo "FAIL T77: rc=$r77 out=$out77"; fi
 
 # T78: worktree of a bare repo (common git-dir is not <repo>/.git)
 git init -q "$d/bsrc"
@@ -1167,22 +1240,22 @@ mkdir -p "$d/sb/test-f/.beads/hooks" "$d/sb/test-f/.codex/hooks" "$d/sb/test-f/.
 printf 'x\n' > "$d/sb/test-f/.git/config"
 printf 'f\n' > "$d/sb/test-f/f"
 SAFE_DELETE_SANDBOX="$d/sb" "$bin/safe-delete" --bk "$bk" dir "$d/sb/test-f" >/dev/null 2>&1; r79=$?
-if [[ $r79 == 0 && ! -e "$d/sb/test-f" ]]; then echo 'PASS T79 sandbox_empty_beads_codex'; ok=$((ok+1)); else echo "FAIL T79: rc=$r79"; fi
+if [[ $r79 == 0 && ! -e "$d/sb/test-f" ]] && text_saved28 "$d/sb/test-f/f" f restore; then echo 'PASS T79 sandbox_empty_beads_codex'; ok=$((ok+1)); else echo "FAIL T79: rc=$r79"; fi
 
-# T80: user cache dir under default roots is deleted as cache, without copy (real roots, SAFE_DELETE_ROOTS unset)
-mkdir -p "/root/.cache/sd-test-$$"; printf 'c\n' > "/root/.cache/sd-test-$$/f"
-out80=$(env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" dir "/root/.cache/sd-test-$$" 2>/dev/null); r80=$?
-copy80=$(find "$bk/files" -path "*/root/.cache/sd-test-$$/f" -type f 2>/dev/null | head -1)
-if [[ $r80 == 0 && ! -e "/root/.cache/sd-test-$$" && $out80 == *'основание: кэш, без копии'* && -z $copy80 ]]; then echo 'PASS T80 user_cache_root'; ok=$((ok+1)); else echo "FAIL T80: rc=$r80"; fi
+# T80: user cache dir under default roots is deleted with a verified copy (real roots, SAFE_DELETE_ROOTS unset)
+mkdir -p "$host28/root/.cache/sd-test-$$"; printf 'c\n' > "$host28/root/.cache/sd-test-$$/f"
+out80=$(host_default28 --bk "$bk" dir "$host28/root/.cache/sd-test-$$" 2>/dev/null); r80=$?
+copy80=$(find "$bk/files" -path "*$host28/root/.cache/sd-test-$$/f" -type f 2>/dev/null | head -1)
+if [[ $r80 == 0 && ! -e "$host28/root/.cache/sd-test-$$" ]] && restore_runner28=host_sd28 text_saved28 "$host28/root/.cache/sd-test-$$/f" c restore; then echo 'PASS T80 user_cache_root'; ok=$((ok+1)); else echo "FAIL T80: rc=$r80"; fi
 
 # T81: credential stores refused under real default roots (test fixture when the real file is absent)
-fx81="/root/.cache/sd-test-$$-auth/auth.json"
+fx81="$host28/root/.cache/sd-test-$$-auth/auth.json"
 mkdir -p "$(dirname -- "$fx81")"; printf 'x\n' > "$fx81"
-gh81=/root/.config/gh/hosts.yml; [[ -e $gh81 ]] || gh81=$fx81
-oc81=/root/.local/share/opencode/auth.json; [[ -e $oc81 ]] || oc81=$fx81
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" file "$gh81" >/dev/null 2>&1; r81a=$?
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" file "$oc81" >/dev/null 2>&1; r81b=$?
-if [[ $r81a == 2 && $r81b == 2 && -f $gh81 && -f $oc81 ]]; then echo 'PASS T81 credential_stores_refused'; ok=$((ok+1)); else echo "FAIL T81: gh=$r81a auth=$r81b"; fi
+gh81=$host28/root/.config/gh/hosts.yml; mkdir -p "${gh81%/*}"; printf 'x\n' >"$gh81"
+oc81=$host28/root/.local/share/opencode/auth.json; mkdir -p "${oc81%/*}"; printf 'x\n' >"$oc81"
+host_default28 --bk "$bk" file "$gh81" >/dev/null 2>&1; r81a=$?
+host_default28 --bk "$bk" file "$oc81" >/dev/null 2>&1; r81b=$?
+if [[ $r81a == 2 && $r81b == 2 && -f $gh81 && -f $oc81 ]] && no_backup28 "$gh81" && no_backup28 "$oc81"; then echo 'PASS T81 credential_stores_refused'; ok=$((ok+1)); else echo "FAIL T81: gh=$r81a auth=$r81b"; fi
 rm -rf "$(dirname -- "$fx81")"
 
 # T82: dir takes several paths; ok/failed counted, a refused dir stays and the rest proceed
@@ -1193,10 +1266,14 @@ out82b=$("$bin/safe-delete" --bk "$bk" dir "$d/md3" "$d/md-bad" 2>/dev/null); r8
 if [[ $r82a == 0 && ! -e $d/md1 && ! -e $d/md2 && $out82a == *'ok=2, failed=0'* && $r82b == 2 && ! -e $d/md3 && -f $d/md-bad/secrets/k && $out82b == *'ok=1, failed=1'* ]]; then echo 'PASS T82 multi_dir'; ok=$((ok+1)); else echo "FAIL T82: rc=$r82a/$r82b"; fi
 
 # T83: claude projects root accepts a session transcript and its empty dir (real roots, SAFE_DELETE_ROOTS unset)
-mkdir -p "/root/.claude/projects/sd-test-$$"; printf '{}\n' > "/root/.claude/projects/sd-test-$$/x.jsonl"
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" file "/root/.claude/projects/sd-test-$$/x.jsonl" >/dev/null 2>&1; r83a=$?
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" dir "/root/.claude/projects/sd-test-$$" >/dev/null 2>&1; r83b=$?
-if [[ $r83a == 0 && ! -e "/root/.claude/projects/sd-test-$$/x.jsonl" && $r83b == 0 && ! -e "/root/.claude/projects/sd-test-$$" ]]; then
+mkdir -p "$host28/root/.claude/projects/sd-test-$$"; printf '{}\n' > "$host28/root/.claude/projects/sd-test-$$/x.jsonl"
+host_default28 --bk "$bk" file "$host28/root/.claude/projects/sd-test-$$/x.jsonl" >/dev/null 2>&1; r83a=$?
+host_default28 --bk "$bk" dir "$host28/root/.claude/projects/sd-test-$$" >/dev/null 2>&1; r83b=$?
+id83=$(awk -F '\t' -v p="$host28/root/.claude/projects/sd-test-$$" '$2=="dir" && $3==p && $8=="deleted" {n=NR} END {print n}' "$bk/ledger.tsv")
+if [[ $r83a == 0 && $r83b == 0 && ! -e "$host28/root/.claude/projects/sd-test-$$" && -n $id83 ]] &&
+    host_sd28 --bk "$bk" restore "$id83" >/dev/null 2>&1 &&
+    [[ -d $host28/root/.claude/projects/sd-test-$$ ]] &&
+    restore_runner28=host_sd28 text_saved28 "$host28/root/.claude/projects/sd-test-$$/x.jsonl" '{}' restore; then
   echo 'PASS T83 claude_projects_root'; ok=$((ok+1))
 else echo "FAIL T83: file=$r83a dir=$r83b"; fi
 
@@ -1227,10 +1304,10 @@ seq 1 999 | split -l 1 -a 4 - "$d/ban/f"
 printf 'env\n' > "$d/ban/.env"
 "$bin/safe-delete" --bk "$bk" file "$d"/ban/f* "$d/ban/.env" >/dev/null 2>&1; r85=$?
 left85=$(find "$d/ban" -type f | wc -l)
-if [[ $r85 == 2 && $left85 == 1000 ]]; then echo 'PASS T85 batch_banned_all_or_nothing'; ok=$((ok+1))
+if [[ $r85 == 2 && $left85 == 1000 ]] && no_backup28 "$d/ban"; then echo 'PASS T85 batch_banned_all_or_nothing'; ok=$((ok+1))
 else echo "FAIL T85: rc=$r85 left=$left85"; fi
 
-# T86: cache mode deletes a node_modules dir without a copy; non-cache path refused
+# T86: cache mode deletes a node_modules dir with a copy; non-cache path refused
 mkdir -p "$d/proj/node_modules"
 seq 1 1000 | split -l 1 -a 4 - "$d/proj/node_modules/f"
 cnt86a=$(find "$bk/files" -type f 2>/dev/null | wc -l)
@@ -1238,15 +1315,15 @@ out86=$("$bin/safe-delete" --bk "$bk" cache "$d/proj/node_modules" 2>&1); r86a=$
 cnt86b=$(find "$bk/files" -type f 2>/dev/null | wc -l)
 mkdir -p "$d/plain"; printf 'p\n' > "$d/plain/f"
 "$bin/safe-delete" --bk "$bk" cache "$d/plain" >/dev/null 2>&1; r86b=$?
-if [[ $r86a == 0 && ! -e "$d/proj/node_modules" && $out86 == *'основание: кэш, без копии'* && $cnt86a == "$cnt86b" && $r86b == 2 && -f "$d/plain/f" ]]; then
-  echo 'PASS T86 cache_no_copy'; ok=$((ok+1))
+if [[ $r86a == 0 && ! -e "$d/proj/node_modules" && $((cnt86b-cnt86a)) == 1000 && $r86b == 2 && -f "$d/plain/f" ]] && text_saved28 "$d/proj/node_modules/faaaa" 1 restore && no_backup28 "$d/plain"; then
+  echo 'PASS T86 cache_with_copy'; ok=$((ok+1))
 else echo "FAIL T86: rc=$r86a/$r86b cnt=$cnt86a/$cnt86b out=$out86"; fi
 
 # T87: fresh backup dir gets its ledger created before the first batch log
 mkdir -p "$d/p87/node_modules"; printf 'x\n' > "$d/p87/node_modules/f"
 "$bin/safe-delete" --bk "$d/bk87" cache "$d/p87/node_modules" >/dev/null; r87=$?
 n87=$(grep -c . "$d/bk87/ledger.tsv" 2>/dev/null)
-if [[ $r87 == 0 && ! -e "$d/p87/node_modules" && $n87 == 1 ]]; then echo 'PASS T87 fresh_ledger_batch'; ok=$((ok+1))
+if [[ $r87 == 0 && ! -e "$d/p87/node_modules" && $n87 == 2 ]] && text_saved28 "$d/p87/node_modules/f" x restore "$d/bk87"; then echo 'PASS T87 fresh_ledger_batch'; ok=$((ok+1))
 else echo "FAIL T87: rc=$r87 n=$n87"; fi
 
 # T88-T89: GH=true with a gh mock: a local branch absent from origin is bundled and deleted; open PR, main, codex/x and -x still refuse
@@ -1276,7 +1353,7 @@ mkdir -p "$d/ghx"; printf '#!/bin/sh\nexit 0\n' > "$d/ghx/gh"; chmod +x "$d/ghx/
 git -C "$d/w" checkout -q -b claude/x-probe main
 git -C "$d/w" commit -q --allow-empty -m t90
 git -C "$d/w" checkout -q main
-env SAFE_DELETE_GH=true PATH="$d/ghx:$PATH" "$bin/safe-delete" --bk "$bk" branch "$d/w" claude/x-probe >/dev/null 2>&1; r90=$?
+env SAFE_DELETE_GH=true PATH="$d/ghx:$PATH" "$bin/safe-delete" --bk "$bk" branch "$d/w" claude/x-probe --abandon >/dev/null 2>&1; r90=$?
 gone90=$(git -C "$d/w" branch --list claude/x-probe)
 nb90=$(ls "$bk"/*claude-x-probe*.bundle 2>/dev/null | wc -l)
 bf90=$(ls "$bk"/*claude-x-probe*.bundle 2>/dev/null | head -1)
@@ -1295,7 +1372,7 @@ git -C "$d/m91/w" push -q origin master
 git -C "$d/m91/w" checkout -q -b claude/m91
 git -C "$d/m91/w" commit -q --allow-empty -m t91
 git -C "$d/m91/w" checkout -q master
-env SAFE_DELETE_GH=true PATH="$d/ghx:$PATH" "$bin/safe-delete" --bk "$bk" branch "$d/m91/w" claude/m91; r91m=$?
+env SAFE_DELETE_GH=true PATH="$d/ghx:$PATH" "$bin/safe-delete" --bk "$bk" branch "$d/m91/w" claude/m91 --abandon; r91m=$?
 gone91=$(git -C "$d/m91/w" branch --list claude/m91)
 nb91=$(ls "$bk"/*claude-m91*.bundle 2>/dev/null | wc -l)
 bf91=$(ls "$bk"/*claude-m91*.bundle 2>/dev/null | head -1)
@@ -1311,9 +1388,9 @@ if [[ $r92 == 2 && -n $kept92 ]]; then echo 'PASS T92 master_refused'; ok=$((ok+
 out95=$("$bin/safe-delete" --help); r95=$?
 "$bin/safe-delete" branch onlyone >/dev/null 2>"$d/err95"; r95b=$?
 err95=$(<"$d/err95")
-if [[ $r95 == 0 && $out95 == *'branch <repo> <branch>'* && $r95b == 2 && $err95 == *'safe-delete: usage: safe-delete branch <repo> <branch>'* ]]; then echo 'PASS T95 branch_usage_form'; ok=$((ok+1)); else echo "FAIL T95: rc=$r95 rc2=$r95b err=$err95"; fi
+if [[ $r95 == 0 && $out95 == *'branch <repo> <branch>'* && $r95b == 2 && $err95 == *'safe-delete: USAGE: usage: safe-delete branch <repo> <branch>'* ]]; then echo 'PASS T95 branch_usage_form'; ok=$((ok+1)); else echo "FAIL T95: rc=$r95 rc2=$r95b err=$err95"; fi
 
-# T96-T99: dir refuses a linked-worktree subdirectory; main checkout, dirty and untracked paths stay protected.
+# T96-T99: public clients files are backed up in linked subdirs and main checkouts, clean or dirty.
 git init -q "$d/cl-r"
 git -C "$d/cl-r" config user.email t@t
 git -C "$d/cl-r" config user.name t
@@ -1322,43 +1399,46 @@ printf 'client\n' > "$d/cl-r/clients/x/f"
 git -C "$d/cl-r" add clients/x/f && git -C "$d/cl-r" commit -q -m cl
 git -C "$d/cl-r" worktree add -q -b wt-cl "$d/cl-w"
 err96=$("$bin/safe-delete" --bk "$bk" dir "$d/cl-w/clients/x" 2>&1); r96=$?
-if [[ $r96 == 2 && $err96 == *'не корень linked worktree'* ]] &&
-    cmp -s "$d/cl-r/clients/x/f" "$d/cl-w/clients/x/f"; then
-  echo 'PASS T96 client_linked_subdir_refused'; ok=$((ok+1))
+if [[ $r96 == 0 && ! -d $d/cl-w/clients/x ]] &&
+    text_saved28 "$d/cl-w/clients/x/f" client restore; then
+  echo 'PASS T96 client_linked_subdir_backed_up'; ok=$((ok+1))
 else echo "FAIL T96: rc=$r96 err=$err96"; fi
 
 err97=$("$bin/safe-delete" --bk "$bk" file "$d/cl-r/clients/x/f" 2>&1); r97=$?
-if [[ $r97 == 2 && $err97 == *'запрещённый сегмент'* && -f $d/cl-r/clients/x/f ]]; then echo 'PASS T97 client_main_checkout_refused'; ok=$((ok+1)); else echo "FAIL T97: rc=$r97 err=$err97"; fi
+if [[ $r97 == 0 ]] && text_saved28 "$d/cl-r/clients/x/f" client restore; then echo 'PASS T97 client_main_checkout_backed_up'; ok=$((ok+1)); else echo "FAIL T97: rc=$r97 err=$err97"; fi
 
 printf 'dirty\n' > "$d/cl-w/clients/x/f"
 "$bin/safe-delete" --bk "$bk" file "$d/cl-w/clients/x/f" >/dev/null 2>&1; r98=$?
-if [[ $r98 == 2 && -f $d/cl-w/clients/x/f ]]; then echo 'PASS T98 client_dirty_refused'; ok=$((ok+1)); else echo "FAIL T98: rc=$r98"; fi
+if [[ $r98 == 0 ]] && text_saved28 "$d/cl-w/clients/x/f" dirty restore; then echo 'PASS T98 client_dirty_backed_up'; ok=$((ok+1)); else echo "FAIL T98: rc=$r98"; fi
 
 git -C "$d/cl-w" checkout -q -- clients/x/f
 printf 'new\n' > "$d/cl-w/clients/x/new"
 "$bin/safe-delete" --bk "$bk" dir "$d/cl-w/clients/x" >/dev/null 2>&1; r99=$?
-if [[ $r99 == 2 && -f $d/cl-w/clients/x/f && -f $d/cl-w/clients/x/new ]]; then echo 'PASS T99 client_untracked_refused'; ok=$((ok+1)); else echo "FAIL T99: rc=$r99"; fi
+if [[ $r99 == 0 && ! -d $d/cl-w/clients/x ]] &&
+    text_saved28 "$d/cl-w/clients/x/f" client restore &&
+    text_saved28 "$d/cl-w/clients/x/new" new restore; then echo 'PASS T99 client_untracked_backed_up'; ok=$((ok+1)); else echo "FAIL T99: rc=$r99"; fi
 
 # T100-T104: git-dirs quarantine-* deletable; any *.git component and git-dirs itself refused (real roots)
-gq=/root/workspaces/git-dirs
+gq=$host28/root/workspaces/git-dirs
+mkdir -p "$gq/agent-contour.git/objects"
 mkdir -p "$gq/quarantine-sdtest-$$/a"; printf 'q\n' > "$gq/quarantine-sdtest-$$/a/f"
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" dir "$gq/quarantine-sdtest-$$" >/dev/null 2>&1; r100=$?
+host_default28 --bk "$bk" dir "$gq/quarantine-sdtest-$$" >/dev/null 2>&1; r100=$?
 l100=$(awk -F '\t' -v p="$gq/quarantine-sdtest-$$/a/f" '$2 == "file" && $3 == p && $8 == "deleted" { n=NR } END { print n }' "$bk/ledger.tsv")
-if [[ $r100 == 0 && ! -e "$gq/quarantine-sdtest-$$" && -n $l100 ]]; then echo 'PASS T100 git_dirs_quarantine_deleted'; ok=$((ok+1)); else echo "FAIL T100: rc=$r100 line=$l100"; fi
+if [[ $r100 == 0 && ! -e "$gq/quarantine-sdtest-$$" && -n $l100 ]] && restore_runner28=host_sd28 text_saved28 "$gq/quarantine-sdtest-$$/a/f" q restore; then echo 'PASS T100 git_dirs_quarantine_deleted'; ok=$((ok+1)); else echo "FAIL T100: rc=$r100 line=$l100"; fi
 rmdir "$gq/quarantine-sdtest-$$/a" "$gq/quarantine-sdtest-$$" 2>/dev/null
 
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" dir "$gq/agent-contour.git" >/dev/null 2>&1; r101=$?
+host_default28 --bk "$bk" dir "$gq/agent-contour.git" >/dev/null 2>&1; r101=$?
 if [[ $r101 == 2 && -d $gq/agent-contour.git ]]; then echo 'PASS T101 git_dirs_gitdir_refused'; ok=$((ok+1)); else echo "FAIL T101: rc=$r101"; fi
 
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" dir "$gq/agent-contour.git/objects" >/dev/null 2>&1; r102=$?
+host_default28 --bk "$bk" dir "$gq/agent-contour.git/objects" >/dev/null 2>&1; r102=$?
 if [[ $r102 == 2 && -d $gq/agent-contour.git/objects ]]; then echo 'PASS T102 git_dirs_gitdir_objects_refused'; ok=$((ok+1)); else echo "FAIL T102: rc=$r102"; fi
 
 mkdir -p "$gq/quarantine-sdtest2-$$/x.git"
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" dir "$gq/quarantine-sdtest2-$$" >/dev/null 2>&1; r103=$?
-if [[ $r103 == 2 && -d $gq/quarantine-sdtest2-$$/x.git ]]; then echo 'PASS T103 git_dirs_quarantine_gitsuffix_refused'; ok=$((ok+1)); else echo "FAIL T103: rc=$r103"; fi
+host_default28 --bk "$bk" dir "$gq/quarantine-sdtest2-$$" >/dev/null 2>&1; r103=$?
+if [[ $r103 == 2 && -d $gq/quarantine-sdtest2-$$/x.git ]] && no_backup28 "$gq/quarantine-sdtest2-$$"; then echo 'PASS T103 git_dirs_quarantine_gitsuffix_refused'; ok=$((ok+1)); else echo "FAIL T103: rc=$r103"; fi
 rmdir "$gq/quarantine-sdtest2-$$/x.git" "$gq/quarantine-sdtest2-$$" 2>/dev/null
 
-env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" dir "$gq" >/dev/null 2>&1; r104=$?
+host_default28 --bk "$bk" dir "$gq" >/dev/null 2>&1; r104=$?
 if [[ $r104 == 2 && -d $gq ]]; then echo 'PASS T104 git_dirs_root_refused'; ok=$((ok+1)); else echo "FAIL T104: rc=$r104"; fi
 
 # T110-T116: dup deletes a copy only when every id is present in the original git dir
@@ -1415,8 +1495,9 @@ if [[ $r115 == 2 && -f "$aw/c$$.bundle" ]]; then echo 'PASS T115 dup_orig_not_gi
 
 mkdir -p "$aw/.repowise"
 git -C "$d/dorig" bundle create "$aw/.repowise/d$$.bundle" --all >/dev/null 2>&1
+cp -f "$aw/.repowise/d$$.bundle" "$d/expected116"
 "$bin/safe-delete" --bk "$bk" dup "$aw/.repowise/d$$.bundle" "$dg" >/dev/null 2>&1; r116=$?
-if [[ $r116 == 2 && -f "$aw/.repowise/d$$.bundle" ]]; then echo 'PASS T116 dup_repowise_segment'; ok=$((ok+1)); else echo "FAIL T116: rc=$r116"; fi
+if [[ $r116 == 0 && ! -f "$aw/.repowise/d$$.bundle" ]] && cmp -s "$d/expected116" "$(awk -F '\t' -v p="$aw/.repowise/d$$.bundle" '$3==p && $8=="deleted" {v=$6} END {print v}' "$bk/ledger.tsv")"; then echo 'PASS T116 dup_repowise_segment'; ok=$((ok+1)); else echo "FAIL T116: rc=$r116"; fi
 unset SAFE_DELETE_DUP_ROOT
 
 # T118: any direct child of the sandbox with a .git clone is deleted by copy and its file restores
@@ -1470,7 +1551,7 @@ mkdir -p "$d/t124-$$/lib"
 printf 'x = 1\n' > "$d/t124-$$/lib/hub_token.py"
 out124=$("$bin/safe-delete" --bk "$bk" dir "$d/t124-$$" 2>&1); r124=$?
 gone124=0; [[ ! -e "$d/t124-$$/lib/hub_token.py" ]] && gone124=1
-if [[ $r124 == 0 && $gone124 == 1 ]]; then echo 'PASS T124 token_code_clean'; ok=$((ok+1)); else echo "FAIL T124: rc=$r124 gone=$gone124 out=$out124"; fi
+if [[ $r124 == 0 && $gone124 == 1 ]] && text_saved28 "$d/t124-$$/lib/hub_token.py" 'x = 1' restore; then echo 'PASS T124 token_code_clean'; ok=$((ok+1)); else echo "FAIL T124: rc=$r124 gone=$gone124 out=$out124"; fi
 
 # T125: a *token* code file holding a secret is refused
 s125=$(printf '%s%s%s' 'Zq7xY9' 'mN8pR4' 'tW6vB2')
@@ -1481,13 +1562,13 @@ SECRET_GATE_CONF="$sgc125" SECRET_GATE_DIR="$sgd125" "$bin/secret-gate" build >/
 mkdir -p "$d/t125-$$/lib"
 printf 'key = "%s"\n' "$s125" > "$d/t125-$$/lib/hub_token.py"
 out125=$(SECRET_GATE_CONF="$sgc125" SECRET_GATE_DIR="$sgd125" "$bin/safe-delete" --bk "$bk" dir "$d/t125-$$" 2>&1); r125=$?
-if [[ $r125 == 2 && -f "$d/t125-$$/lib/hub_token.py" ]]; then echo 'PASS T125 token_code_secret_refused'; ok=$((ok+1)); else echo "FAIL T125: rc=$r125 out=$out125"; fi
+if [[ $r125 == 2 && -f "$d/t125-$$/lib/hub_token.py" ]] && no_backup28 "$d/t125-$$"; then echo 'PASS T125 token_code_secret_refused'; ok=$((ok+1)); else echo "FAIL T125: rc=$r125 out=$out125"; fi
 
-# T126: a *token* file with a non-code extension is refused
+# T126: a public *token* file with a non-code extension is backed up
 mkdir -p "$d/t126-$$"
 printf 'plain\n' > "$d/t126-$$/api_token.txt"
 out126=$("$bin/safe-delete" --bk "$bk" dir "$d/t126-$$" 2>&1); r126=$?
-if [[ $r126 == 2 && -f "$d/t126-$$/api_token.txt" ]]; then echo 'PASS T126 token_other_ext_refused'; ok=$((ok+1)); else echo "FAIL T126: rc=$r126 out=$out126"; fi
+if [[ $r126 == 0 ]] && text_saved28 "$d/t126-$$/api_token.txt" plain restore; then echo 'PASS T126 token_other_ext_backed_up'; ok=$((ok+1)); else echo "FAIL T126: rc=$r126 out=$out126"; fi
 
 # T127-T129: squash-merged client worktree with equal content is archived and removed; diverged and dirty ones are refused with a route
 git init -q --bare "$d/o127.git"
@@ -1522,7 +1603,7 @@ printf 'unmerged\n' >> "$d/w128/clients/x/f"; git -C "$d/w128" commit -q -am wor
 git -C "$d/w128" checkout -q main
 git -C "$d/w128" worktree add -q "$d/wt128" sq/t128
 out128=$("$bin/safe-delete" --bk "$d/bk128" worktree "$d/wt128" 2>&1); r128=$?
-if [[ $r128 == 2 && $out128 == *'— route:'* && $out128 == *'push -u origin HEAD'* && -d $d/wt128 ]]; then echo 'PASS T128 squash_content_missing_refused'; ok=$((ok+1)); else echo "FAIL T128: rc=$r128 dir=$([[ -d $d/wt128 ]] && echo 1) out=${out128:0:200}"; fi
+if [[ $r128 == 2 && $out128 == *'REMOTE:'* && $out128 == *'| route: safe-delete retain -- '* && -d $d/wt128 ]]; then echo 'PASS T128 squash_content_missing_refused'; ok=$((ok+1)); else echo "FAIL T128: rc=$r128 dir=$([[ -d $d/wt128 ]] && echo 1) out=${out128:0:200}"; fi
 
 git init -q --bare "$d/o129.git"
 git clone -q "$d/o129.git" "$d/w129" 2>/dev/null
@@ -1539,7 +1620,7 @@ git -C "$d/w129" merge -q --squash sq/t129; git -C "$d/w129" commit -q -m squash
 git -C "$d/w129" push -q origin main
 printf 'dirty\n' > "$d/wt129/dirty.txt"
 out129=$("$bin/safe-delete" --bk "$d/bk129" worktree "$d/wt129" 2>&1); r129=$?
-if [[ $r129 == 2 && $out129 == *'— route:'* && $out129 == *'status --short'* && -d $d/wt129 ]]; then echo 'PASS T129 squash_dirty_refused'; ok=$((ok+1)); else echo "FAIL T129: rc=$r129 dir=$([[ -d $d/wt129 ]] && echo 1) out=${out129:0:200}"; fi
+if [[ $r129 == 2 && $out129 == *'REMOTE:'* && $out129 == *'| route: safe-delete retain -- '* && -d $d/wt129 ]]; then echo 'PASS T129 squash_dirty_refused'; ok=$((ok+1)); else echo "FAIL T129: rc=$r129 dir=$([[ -d $d/wt129 ]] && echo 1) out=${out129:0:200}"; fi
 
 # T130: codex/* merged into origin/<base> (--no-ff, pushed) is deletable, gone locally
 git -C "$d/w" fetch -q origin main:refs/remotes/origin/main
@@ -1708,14 +1789,15 @@ if [[ $rf147 == 2 && $rd147 == 2 && -f $token_dir/secret-token.md && -f $token_d
   echo 'PASS T147a secret_token_md_refused'; ok=$((ok+1))
 else echo "FAIL T147a: file=$rf147 dir=$rd147"; fi
 printf 'binary\0output\n' > "$artifact_root/binary-token.err"
+cp -f "$artifact_root/binary-token.err" "$d/expected148"
 "${artifact_sd[@]}" file "$artifact_root/secret-token.err" >/dev/null 2>&1; r147=$?
 "${artifact_sd[@]}" file "$artifact_root/binary-token.err" >/dev/null 2>&1; r148=$?
 if [[ $r147 == 2 && -f $artifact_root/secret-token.err ]] &&
     ! find "$bk/files" -name 'secret-token.err*' | grep -q .; then
   echo 'PASS T147 secret_token_err_refused'; ok=$((ok+1))
 else echo "FAIL T147: rc=$r147"; fi
-if [[ $r148 == 2 && -f $artifact_root/binary-token.err ]]; then
-  echo 'PASS T148 binary_token_err_refused'; ok=$((ok+1))
+if [[ $r148 == 0 ]] && saved28 "$artifact_root/binary-token.err" "$d/expected148"; then
+  echo 'PASS T148 binary_token_err_backed_up'; ok=$((ok+1))
 else echo "FAIL T148: rc=$r148"; fi
 
 db_dir="$d/db-policy-$$/.agent-work/token-audit"
@@ -1725,10 +1807,10 @@ printf 'clean sibling\n' > "$db_dir/clean.txt"
 ledger149=$(wc -l < "$bk/ledger.tsv")
 "${artifact_sd[@]}" dir "$d/db-policy-$$" >/dev/null 2>&1; r149=$?
 "$bin/safe-delete" --bk "$bk" dir "$d/git-policy-$$/.git" >/dev/null 2>&1; r150=$?
-if [[ $r149 == 2 && -f $db_dir/state-token.db && -f $db_dir/clean.txt ]] &&
-    [[ $(wc -l < "$bk/ledger.tsv") == "$ledger149" ]] &&
-    ! find "$bk/files" -name 'state-token.db*' | grep -q .; then
-  echo 'PASS T149 db_dir_refused'; ok=$((ok+1))
+if [[ $r149 == 0 && ! -d $db_dir ]] &&
+    text_saved28 "$db_dir/state-token.db" 'db fixture' restore &&
+    text_saved28 "$db_dir/clean.txt" 'clean sibling' restore; then
+  echo 'PASS T149 db_dir_backed_up'; ok=$((ok+1))
 else echo "FAIL T149: rc=$r149"; fi
 if [[ $r150 == 2 && -d $d/git-policy-$$/.git ]]; then
   echo 'PASS T150 git_dir_refused'; ok=$((ok+1))
@@ -1906,7 +1988,7 @@ PYRACE
 done
 
 # General tracked HEAD exceptions and the narrow default temporary root.
-for scenario in tracked_token_doc_allowed tracked_beads_config_allowed tracked_repowise_allowed untracked_db_denied tracked_db_clean_allowed; do
+for scenario in tracked_token_doc_allowed tracked_beads_config_allowed tracked_repowise_allowed untracked_db_allowed tracked_db_clean_allowed; do
   case $scenario in
     tracked_token*) name=token-guide.md;;
     tracked_beads*) name=.beads/config.yaml;;
@@ -1923,12 +2005,28 @@ for scenario in tracked_token_doc_allowed tracked_beads_config_allowed tracked_r
   wt_named="$d/wt-named-${scenario//token/doc}"
   git -C "$repo_named" worktree add -q --detach "$wt_named"
   expected_named=0
-  if [[ $scenario == untracked_db_denied ]]; then
+  if [[ $scenario == untracked_db_allowed ]]; then
     printf 'Public example\n' > "$wt_named/untracked.db"
-    expected_named=2
   fi
+  cp -f "$wt_named/$name" "$d/expected-named28"
   result_named=$("$bin/safe-delete" --bk "$bk" worktree "$wt_named" 2>&1); rc_named=$?
-  if [[ $rc_named == "$expected_named" ]] && { [[ $rc_named == 0 && ! -e $wt_named ]] || [[ $rc_named == 2 && -f $wt_named/untracked.db ]]; }; then
+  named_ok28=1
+  if [[ $rc_named == 0 && ! -e $wt_named ]]; then
+    id_named28=$(awk -F '\t' -v p="$wt_named" '$2=="worktree" && $3==p && $8=="deleted" {n=NR} END {print n}' "$bk/ledger.tsv")
+    row_named28=$(sed -n "${id_named28}p" "$bk/ledger.tsv")
+    repo_named28=$(cut -f5 <<<"$row_named28"); ref_named28=$(cut -f6 <<<"$row_named28")
+    git -C "$repo_named28" show "$ref_named28:$name" >"$d/pinned-named28" 2>/dev/null &&
+      cmp -s "$d/expected-named28" "$d/pinned-named28" || named_ok28=0
+    if [[ $scenario == untracked_db_allowed ]]; then
+      text_saved28 "$wt_named/untracked.db" 'Public example' || named_ok28=0
+    fi
+    "$bin/safe-delete" --bk "$bk" restore "$id_named28" >/dev/null 2>&1 &&
+      cmp -s "$d/expected-named28" "$wt_named/$name" || named_ok28=0
+    if [[ $scenario == untracked_db_allowed ]]; then
+      text_saved28 "$wt_named/untracked.db" 'Public example' restore || named_ok28=0
+    fi
+  else named_ok28=0; fi
+  if [[ $rc_named == "$expected_named" && $named_ok28 == 1 ]]; then
     echo "PASS Tnamed $scenario rc=$rc_named"; ok=$((ok+1))
   else echo "FAIL Tnamed $scenario rc=$rc_named $result_named"; fi
 done
@@ -1941,11 +2039,13 @@ for scenario in tmp_opencode_file_allowed tmp_opencode_env_denied tmp_other_deni
   mkdir -p "$(dirname "$target_named")"
   printf 'Public example\n' > "$target_named"
   result_named=$(env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" file "$target_named" 2>&1); rc_named=$?
-  if [[ $rc_named == "$expected_named" ]] && { [[ $rc_named == 0 && ! -e $target_named ]] || [[ $rc_named == 2 && -f $target_named ]]; }; then
+  if [[ $rc_named == "$expected_named" ]] &&
+      { { [[ $rc_named == 0 ]] && text_saved28 "$target_named" 'Public example'; } ||
+        { [[ $rc_named == 2 && -f $target_named ]] && no_backup28 "$target_named"; }; }; then
     echo "PASS Tnamed $scenario rc=$rc_named"; ok=$((ok+1))
   else echo "FAIL Tnamed $scenario rc=$rc_named $result_named"; fi
 done
 "$bin/safe-delete" --bk "$bk" tmp "/tmp/opencode/sd-atom4c-${d##*/}" >/dev/null 2>&1 || :
 
-[[ $ok == 176 ]] || exit 1
-echo "итог: PASS $ok, FAIL 0"
+echo "итог: PASS $ok, FAIL $((176-ok))"
+[[ $ok == 176 ]]
