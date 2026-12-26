@@ -1419,6 +1419,8 @@ module.exports = {
       instances: 1,
       autorestart: true,
       env: {
+        SSO_ENV_FILE: '/root/workspaces/secrets/services/yandex-sso.env',
+        SSO_CALLBACK_MODE: 'portal',
         SSO_LISTEN_HOST: '172.17.0.1',
         SSO_LISTEN_PORT: '8790',
         SSO_PUBLIC_BASE_URL: 'https://sso.b244.ru',
