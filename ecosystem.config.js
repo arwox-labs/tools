@@ -1345,6 +1345,7 @@ module.exports = {
       env: {
         ...kintDemoEnv,
         KINT_SSO_SERVICE_ID: 'kint-prod',
+        SSO_ENV_FILE: '/root/workspaces/secrets/services/yandex-sso.env',
         KINT_SSO_DATA_DIR: '/root/workspaces/projects/clients/sanatory-avto/.deploy/kint-b24/prod-data',
         PHP_CLI_SERVER_WORKERS: '2',
         SYNC_FROM_DATE: '2026-11-26'
@@ -1363,7 +1364,7 @@ module.exports = {
       exec_mode: 'fork_mode',
       instances: 1,
       autorestart: true,
-      env: { ...kintDemoEnv, PHP_CLI_SERVER_WORKERS: '2' },
+      env: { ...kintDemoEnv, SSO_ENV_FILE: '/root/workspaces/secrets/services/yandex-sso.env', PHP_CLI_SERVER_WORKERS: '2' },
       error_file: '/root/.pm2/logs/kint-b24-dev-error.log',
       out_file: '/root/.pm2/logs/kint-b24-dev-out.log'
     },
