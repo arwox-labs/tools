@@ -10,6 +10,111 @@ export SAFE_DELETE_DEPS_SOURCES="$d/deps-empty"
 outside=$d-outside
 trap 'rm -rf "$d" "$outside"' EXIT
 mkdir -p "$d"
+# Atom 27 runs the requested regressions without entering the full suite.
+if [[ ${1:-} == --atom27 ]]; then
+  export SAFE_DELETE_LOCK=${SAFE_DELETE_LOCK:-$d/atom27.lock}
+  bk=$d/bk; failures=0; ok=0
+  result27(){
+    if [[ $2 == 0 ]]; then echo "PASS $1"; else echo "FAIL $1: $3"; failures=$((failures+1)); fi
+  }
+  mkdir -p "$d/stand"
+  git init -q --bare "$d/stand/origin.git"
+  git clone -q "$d/stand/origin.git" "$d/stand/repo" 2>/dev/null
+  git -C "$d/stand/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  git -C "$d/stand/repo" push -q origin HEAD:main
+  "$bin/safe-delete" --bk "$bk" dir "$d/stand" >"$d/out47" 2>"$d/err47"; rc=$?
+  [[ $rc == 0 && ! -d $d/stand ]] ; result27 'T47 selfcontained_ok' "$?" "rc=$rc $(cat "$d/err47")"
+  # Restore an actual nested .git file from the copied bytes.
+  id=$(awk -F '\t' '$2=="file" && $3 ~ /repo\/\.git\/HEAD$/ && $8=="deleted" {print NR}' "$bk/ledger.tsv")
+  "$bin/safe-delete" --bk "$bk" restore "$id" >/dev/null 2>&1
+  [[ $? == 0 && -f $d/stand/repo/.git/HEAD ]]; result27 nested_git_restore "$?" "id=$id"
+  mkdir "$d/dir-symlink"
+  echo target >"$d/dir-symlink-target"
+  ln -s "$d/dir-symlink-target" "$d/dir-symlink/l"
+  "$bin/safe-delete" --bk "$bk" dir "$d/dir-symlink" >"$d/out52" 2>&1; rc=$?
+  [[ $rc == 0 && ! -d $d/dir-symlink && $(cat "$d/dir-symlink-target") == target ]]; result27 'T52 dir_symlink_removed' "$?" "rc=$rc"
+  id=$(awk -F '\t' '$2=="link" && $3 ~ /dir-symlink\/l$/ {print NR}' "$bk/ledger.tsv")
+  "$bin/safe-delete" --bk "$bk" restore "$id" >/dev/null 2>&1
+  [[ $? == 0 && -L $d/dir-symlink/l && $(readlink "$d/dir-symlink/l") == "$d/dir-symlink-target" ]]; result27 external_link_restore "$?" "id=$id"
+  git init -q "$d/repo27"
+  echo public >"$d/repo27/base"
+  git -C "$d/repo27" add base
+  git -C "$d/repo27" -c user.email=t@t -c user.name=t commit -qm base
+  git -C "$d/repo27" worktree add -q -b sub27 "$d/wt27"
+  mkdir "$d/wt27/public"
+  printf 'APP_MODE=example\n' >"$d/wt27/public/.env.example"
+  git -C "$d/wt27" add -f public
+  git -C "$d/wt27" -c user.email=t@t -c user.name=t commit -qm template
+  "$bin/safe-delete" --bk "$bk" dir "$d/wt27/public" >"$d/outenv" 2>&1; rc=$?
+  [[ $rc == 0 && -d $d/wt27 && ! -d $d/wt27/public && -f $d/wt27/.git ]]; result27 'Tenv template_subtree_allowed' "$?" "rc=$rc $(cat "$d/outenv")"
+# T84: one call deletes 1000 files; restore ids from lines 1, 500, 1000 bring back their content
+mkdir -p "$d/bench"
+seq 1 1000 | split -d -l 1 -a 4 - "$d/bench/f"
+t84s=$(date +%s%N)
+out84=$("$bin/safe-delete" --bk "$bk" dir "$d/bench" 2>/dev/null); r84=$?
+t84e=$(date +%s%N)
+ms84=$(( (t84e - t84s) / 1000000 ))
+n84=$(grep -c '^удалено: .*bench/f' <<< "$out84")
+left84=0; [[ ! -d $d/bench ]] || left84=$(find "$d/bench" -type f | wc -l)
+rr84=0; good84=0
+while IFS= read -r line; do
+  p84=$(sed 's/^удалено: //; s/ |.*//' <<< "$line")
+  id84=$(awk '{print $NF}' <<< "$line")
+  exp84=$(( 10#${p84##*/f} + 1 ))
+  "$bin/safe-delete" --bk "$bk" restore "$id84" >/dev/null 2>&1 || rr84=1
+  [[ -f $p84 && $(cat "$p84") == "$exp84" ]] && good84=$((good84+1))
+done < <(sed -n '1p;500p;1000p' <<< "$out84")
+if [[ $r84 == 0 && $n84 == 1000 && $left84 == 0 && $ms84 -le 5000 && $rr84 == 0 && $good84 == 3 ]]; then
+  echo "PASS T84 batch_1000 n=$n84 left=$left84 ms=$ms84 restore=$good84"; ok=$((ok+1))
+else failures=$((failures+1)); echo "FAIL T84: rc=$r84 n=$n84 left=$left84 ms=$ms84 rr=$rr84 good=$good84"; fi
+
+
+  # Fast route must still refuse protected paths before deleting anything.
+  for banned in secrets hh-scoring credentials .env private.pem private.key auth.json hosts.yml; do
+    tree=$d/guard-${banned//./x}; mkdir -p "$tree"
+    for i in {1..100}; do echo public >"$tree/f$i"; done
+    echo blocked >"$tree/$banned"
+    "$bin/safe-delete" --bk "$bk" dir "$tree" >/dev/null 2>&1; rc=$?
+    [[ $rc == 2 && -f $tree/f1 && -f $tree/$banned ]]; result27 "protected_$banned" "$?" "rc=$rc"
+  done
+  mkdir -p "$d/git-link/repo" "$d/git-outside"
+  ln -s "$d/git-outside" "$d/git-link/repo/.git"
+  "$bin/safe-delete" --bk "$bk" dir "$d/git-link" >/dev/null 2>&1; rc=$?
+  [[ $rc == 2 && -L $d/git-link/repo/.git ]]; result27 nested_git_symlink_refused "$?" "rc=$rc"
+  for protected in .ssh .codex; do
+    mkdir -p "$d/mock-home/$protected"
+    echo public >"$d/mock-home/$protected/item"
+    HOME="$d/mock-home" "$bin/safe-delete" --bk "$bk" dir "$d/mock-home/$protected" >/dev/null 2>&1; rc=$?
+    [[ $rc == 2 && -f $d/mock-home/$protected/item ]]; result27 "home_$protected" "$?" "rc=$rc"
+  done
+  # Registered synthetic secret: bulk scanning must refuse the entire tree.
+  mkdir -p "$d/gate-source" "$d/gate-conf" "$d/scan-tree"
+  fake27='FixtureSecret27AbCd987654321'
+  printf 'DUMMY=%s\n' "$fake27" >"$d/gate-source/fake.env"
+  SECRET_GATE_CONF="$d/gate-conf" SECRET_GATE_DIR="$d/gate-source" SECRET_GATE_LOCK="$d/gate.lock" "$bin/secret-gate" build >/dev/null 2>&1 || exit 1
+  for i in {1..100}; do echo public >"$d/scan-tree/f$i"; done
+  echo "$fake27" >"$d/scan-tree/f50"
+  SECRET_GATE_CONF="$d/gate-conf" SECRET_GATE_DIR="$d/gate-source" SECRET_GATE_LOCK="$d/gate.lock" "$bin/safe-delete" --bk "$d/gate-bk" dir "$d/scan-tree" >"$d/gate-out" 2>&1; rc=$?
+  [[ $rc == 2 && $(find "$d/scan-tree" -type f | wc -l) == 100 && ! -d $d/gate-bk/files ]]; result27 bulk_secret_all_or_nothing "$?" "rc=$rc"
+  # Instrument the actual bulk post-scan boundary; no source may be removed.
+  mkdir -p "$d/race-runner" "$d/race-tree"
+  cp -f "$bin/secret-gate" "$d/race-runner/secret-gate"
+  python3 - "$bin/safe-delete" "$d/race-runner/safe-delete" <<'PY27'
+import sys
+s = open(sys.argv[1]).read()
+needle = '    aggregate.close()\n'
+assert needle in s
+s = s.replace(needle, needle + "    with open(paths[0], 'ab') as changed:\n        changed.write(b'changed after scan\\n')\n", 1)
+open(sys.argv[2], 'w').write(s)
+PY27
+  chmod +x "$d/race-runner/safe-delete"
+  for i in {1..100}; do echo public >"$d/race-tree/f$i"; done
+  SECRET_GATE_CONF="$d/gate-conf" SECRET_GATE_DIR="$d/gate-source" SECRET_GATE_LOCK="$d/gate.lock" "$d/race-runner/safe-delete" --bk "$d/race-bk" dir "$d/race-tree" >"$d/race-out" 2>&1; rc=$?
+  [[ $rc == 2 && $(find "$d/race-tree" -type f | wc -l) == 100 && $(cat "$d/race-out") == *'source changed'* ]]; result27 bulk_changed_after_scan_refused "$?" "rc=$rc"
+  echo "atom27: failures=$failures"
+  [[ $failures == 0 ]]; exit $?
+fi
+
 # Atom 21 exercises only dependency scan latency, never the full suite.
 if [[ ${1:-} == --atom21 ]]; then
   export SAFE_DELETE_LOCK="$d/atom21.lock"
@@ -1099,11 +1204,11 @@ else echo "FAIL T83: file=$r83a dir=$r83b"; fi
 mkdir -p "$d/bench"
 seq 1 1000 | split -d -l 1 -a 4 - "$d/bench/f"
 t84s=$(date +%s%N)
-out84=$("$bin/safe-delete" --bk "$bk" file "$d"/bench/f* 2>/dev/null); r84=$?
+out84=$("$bin/safe-delete" --bk "$bk" dir "$d/bench" 2>/dev/null); r84=$?
 t84e=$(date +%s%N)
 ms84=$(( (t84e - t84s) / 1000000 ))
-n84=$(grep -c '^удалено: ' <<< "$out84")
-left84=$(find "$d/bench" -type f | wc -l)
+n84=$(grep -c '^удалено: .*bench/f' <<< "$out84")
+left84=0; [[ ! -d $d/bench ]] || left84=$(find "$d/bench" -type f | wc -l)
 rr84=0; good84=0
 while IFS= read -r line; do
   p84=$(sed 's/^удалено: //; s/ |.*//' <<< "$line")

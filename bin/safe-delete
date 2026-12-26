@@ -174,10 +174,27 @@ named_path_ok(){
   done <"$list"
   [[ $found ]]
 }
+# Only real nested metadata inside an approved dir tree may be copied.
+nested_git_ok(){
+  local path=$1 root=$2 rel prefix part
+  [[ $cmd == dir && -n $root && $path == "$root"/* && /$root/ != */.git/* ]] || return 1
+  rel=${path#"$root"/}; prefix=$root
+  while [[ $rel == */* || $rel == .git ]]; do
+    part=${rel%%/*}; prefix+=/$part
+    if [[ $part == .git ]]; then
+      [[ $prefix != "$root/.git" && -d $prefix && ! -L $prefix ]] || return 1
+      return 0
+    fi
+    [[ $rel == */* ]] || break
+    rel=${rel#*/}
+  done
+  return 1
+}
 check_protected_components(){
   local p=$1 operation_root=$2
   [[ $p != "$BK" && $p != "$BK"/* && $p != "$default_bk" && $p != "$default_bk"/* ]] || refuse PROTECTED "файл под BK: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   if [[ /$p/ == */.git/* ]]; then
+    nested_git_ok "$p" "$operation_root" ||
     [[ -n $allow_git_under && ( $p == "$allow_git_under/.git" || $p == "$allow_git_under/.git/"* ) ]] ||
       [[ $cmd == worktree && $p == "$operation_root/.git" && -f $p && ! -L $p ]] || refuse PROTECTED "служебный .git: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   fi
@@ -216,7 +233,7 @@ check_tree(){
     if [[ -L $e ]]; then
       local target
       target=$(realpath -e -- "$e") || refuse PATH "неразрешимая ссылка: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
-      [[ $target == "$operation_root" || $target == "$operation_root"/* ]] || refuse PATH "ссылка вне дерева: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      [[ $cmd == dir || $target == "$operation_root" || $target == "$operation_root"/* ]] || refuse PATH "ссылка вне дерева: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       check_protected_components "$target" "$operation_root"
     fi
     if [[ -f $e && ! -L $e && ${e##*/} == *token* ]]; then
@@ -255,6 +272,7 @@ check_resolved(){
   fi
   for seg in secrets hh-scoring .git; do
     [[ $seg == .codex ]] && codex_release_ok "$p" && continue
+    [[ $seg == .git ]] && nested_git_ok "$p" "$operation_root" && continue
     [[ $seg == .git && -n ${allow_git_under:-} && ( $p == "$allow_git_under" || $p == "$allow_git_under"/* ) ]] && continue
     [[ -n ${allow_tracked_under:-} && " $allow_tracked_segs " == *" $seg "* && ( $p == "$allow_tracked_under/$seg" || $p == "$allow_tracked_under/$seg"/* ) ]] && continue
     [[ $p == */"$seg" || $p == */"$seg"/* ]] && refuse PROTECTED "запрещённый сегмент: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
@@ -512,11 +530,122 @@ token_recheck_tree(){
     fi
   done <"$tf"
 }
+# Large plain dir batches avoid per-file processes. The normal policy walk
+# still runs first; special names and Git pins keep their existing route.
+plain_dir_batch(){
+  local path list
+  [[ $cmd == dir && $# -ge 100 ]] || return 1
+  for path in "$@"; do
+    [[ -z ${gblob[$path]:-} && -z ${token_snapshot[$path]:-} && $path != *$'\n'* && $path != *$'\t'* ]] || return 1
+    case $path in *.env*|*token*|*/.beads/*|*/.repowise*/*|*.db) return 1;; esac
+  done
+  mkt || exit 1; list=$tf
+  printf '%s\0' "$@" >"$list" || exit 1
+  python3 - "$list" "$BK" "$self" "$tmpd" "${deps_note:-}" <<'PYBATCH'
+import datetime, fcntl, hashlib, os, shutil, stat, subprocess, sys, tempfile
+listing, bk, command, scratch, note = sys.argv[1:]
+paths = [os.fsdecode(p) for p in open(listing, 'rb').read().split(b'\0') if p]
+records = []
+def fingerprint(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+def read_regular(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError('not a regular file')
+        data = stream.read()
+        if fingerprint(before) != fingerprint(os.fstat(stream.fileno())):
+            raise ValueError('file changed while reading')
+    return before, data
+try:
+    # Scan exactly the private snapshots later copied into BK. Newlines keep
+    # each input line separate, as in secret-gate text's per-line predicate.
+    aggregate = tempfile.TemporaryFile()
+    for i, path in enumerate(paths):
+        before, data = read_regular(path)
+        snapshot = os.path.join(scratch, 'plain-%d' % i)
+        with open(snapshot, 'xb') as stream:
+            stream.write(data)
+        os.chmod(snapshot, stat.S_IMODE(before.st_mode))
+        os.utime(snapshot, ns=(before.st_atime_ns, before.st_mtime_ns))
+        records.append([path, before, snapshot, hashlib.sha256(data).hexdigest(), None])
+    # Use the same C-locale grep binary classification as the scalar route,
+    # with 1 process for the batch, including files with a late NUL byte.
+    classified = subprocess.run(['grep', '-IlZ', '.', '--'] + [r[2] for r in records],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=dict(os.environ, LC_ALL='C'))
+    if classified.returncode not in (0, 1):
+        raise ValueError('text classification failed')
+    text_paths = set(classified.stdout.split(b'\0'))
+    for path, before, snapshot, digest, backup in records:
+        if os.fsencode(snapshot) in text_paths or before.st_size == 0:
+            with open(snapshot, 'rb') as stream:
+                shutil.copyfileobj(stream, aggregate)
+            aggregate.write(b'\n')
+    aggregate.seek(0)
+    gate = os.path.join(os.path.dirname(command), 'secret-gate')
+    if subprocess.run([gate, 'text', '-'], stdin=aggregate, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        raise ValueError('secret-gate refused batch')
+    aggregate.close()
+    today = datetime.datetime.now().strftime('%Y%m%d')
+    for record in records:
+        path, before, snapshot, digest, _ = record
+        backup = os.path.join(bk, 'files', today, path.lstrip('/'))
+        os.makedirs(os.path.dirname(backup), exist_ok=True)
+        # Never overwrite an earlier backup or retain a hardlink to the source.
+        if os.path.lexists(backup):
+            fd, backup = tempfile.mkstemp(prefix=os.path.basename(backup) + '.', dir=os.path.dirname(backup))
+            os.close(fd)
+        shutil.copy2(snapshot, backup)
+        _, copied = read_regular(backup)
+        if hashlib.sha256(copied).hexdigest() != digest:
+            raise ValueError('backup mismatch')
+        record[4] = backup
+    # Recheck the whole batch before the first unlink.
+    for path, before, snapshot, digest, backup in records:
+        current, data = read_regular(path)
+        if fingerprint(current) != fingerprint(before) or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('source changed')
+    ledger = os.path.join(bk, 'ledger.tsv')
+    stamp = datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+    def append(state):
+        with open(ledger + '.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open(ledger, 'a+') as stream:
+                stream.seek(0)
+                start = sum(1 for _ in stream) + 1
+                for path, before, snapshot, digest, backup in records:
+                    row = [stamp, 'file', path, '-', '-', backup, digest, state]
+                    if note:
+                        row.append(note)
+                    stream.write('\t'.join(row) + '\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+        return start
+    append('backup-ok')
+    for path, before, snapshot, digest, backup in records:
+        if fingerprint(os.lstat(path)) != fingerprint(before):
+            raise ValueError('source changed before unlink')
+        os.unlink(path)
+    start = append('deleted')
+    for i, record in enumerate(records):
+        print('удалено: %s | основание: копия %s | восстановить: safe-delete restore %d' % (record[0], record[4], start + i))
+except (OSError, ValueError) as error:
+    print('safe-delete: plain batch refused: %s' % error, file=sys.stderr)
+    sys.exit(2)
+PYBATCH
+  local rc=$?
+  [[ $rc == 0 ]] || exit "$rc"
+  return 0
+}
 batch_delete(){
   local gate_rc must_copy p c d k i=0 gi=0 ci=0 gstart=0 dstart=0 a b same ref repo rec stamp lts cdir
   local -a pins=() cps=() fresh=() devs=() ss=() ds=() bs=() hs=() hd=() bl=()
   local -A upd=() gref=() copy=() out=()
   (($#)) || return 0
+  plain_dir_batch "$@" && return 0
   # All text copy candidates pass the gate before any backup mutation.
   for p in "$@"; do
     check_protected_components "$p" "${tracked_operation_root:-$p}"
@@ -808,14 +937,18 @@ if [[ $cmd == dir ]]; then
   git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || git_dir=
   git_common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || git_common=
   if [[ -n $git_dir && -n $git_common && $git_dir != "$git_common" ]]; then
-    [[ -f $dir/.git && ! -L $dir/.git && $(git -C "$dir" rev-parse --show-toplevel) == "$dir" ]] ||
-      refuse ROOT "не корень linked worktree: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
-    mkt || exit 1
-    git -C "$dir" worktree list --porcelain -z >"$tf" || refuse WT "не получен список worktree: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
-    grep -zFxq -- "worktree $dir" "$tf" || refuse WT "worktree не зарегистрирован: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
-    worktree_from_dir=1
-    cmd=worktree
-    set -- "$dir"
+    worktree_top=$(git -C "$dir" rev-parse --show-toplevel) || exit 1
+    [[ $dir == "$worktree_top" || $dir == "$worktree_top"/* ]] ||
+      refuse ROOT "вне linked worktree: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    if [[ $dir == "$worktree_top" ]]; then
+      [[ -f $dir/.git && ! -L $dir/.git ]] || exit 2
+      mkt || exit 1
+      git -C "$dir" worktree list --porcelain -z >"$tf" || refuse WT "не получен список worktree: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      grep -zFxq -- "worktree $dir" "$tf" || refuse WT "worktree не зарегистрирован: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      worktree_from_dir=1
+      cmd=worktree
+      set -- "$dir"
+    fi
   elif [[ -L $dir/.git || -f $dir/.git || $(git -C "$dir" rev-parse --is-bare-repository 2>/dev/null) == true ]]; then
     refuse PROTECTED "запрещённый сегмент: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   fi
@@ -943,12 +1076,15 @@ case "$cmd" in
         if [[ -d $dir/$s && -z $(find "$dir/$s" ! -type d -print -quit) ]]; then allow_tracked_segs+=" $s"; allow_tracked_under=$dir; fi
       done
     elif [[ $dir == "$sandbox"/* && ${dir#"$sandbox"/} != */* && -d $dir/.git ]] && self_contained "$dir"; then allow_git_under=$dir; force_copy=1
-    elif [[ ! -d $dir/.git ]] && self_contained "$dir"; then allow_git_under=$dir; else allow_git_under=; fi
+    elif [[ ! -d $dir/.git ]] && self_contained "$dir"; then allow_git_under=$dir; force_copy=1; else allow_git_under=; fi
     mkt || exit 1
     find "$dir" -depth -print0 >"$tf" || refuse PATH "неполный обход: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     mapfile -d '' entries <"$tf"; files=(); links=()
     for entry in "${entries[@]}"; do
+      # Nested repository contents must enter BK, never rely on Git pins.
+      if [[ $entry != "$dir" && -d $entry && ! -L $entry && ${entry##*/} == *.git ]]; then force_copy=1; fi
       if [[ -L $entry ]]; then
+        [[ /$entry/ != */.git/* && $entry != *.git ]] || refuse PROTECTED "служебный .git: $entry" -- safe-delete retain -- "$entry"
         check_resolved "$entry" link
         links+=("$entry")
       else
