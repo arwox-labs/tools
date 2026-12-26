@@ -750,12 +750,18 @@ if [[ ( $cmd == dir || $cmd == worktree ) && $# -gt 1 ]]; then
 fi
 
 # The multi-path dispatcher above owns no lock: each child acquires it once.
-# Use the canonical backup root unless an explicit lock path is supplied.
+# Keep independent targets concurrent, sharing locks across backup roots.
 case "$cmd" in file|dir|worktree|tmp|cache|link|restore|purge|branch)
-  lock_path=${SAFE_DELETE_LOCK:-$default_bk/.safe-delete.lock}
-  mkdir -p -- "$(dirname -- "$lock_path")" || exit 1
+  lock_base=${SAFE_DELETE_LOCK:-$default_bk/.safe-delete.lock}
+  case "$cmd" in
+    restore|purge) abs_target=ledger ;;
+    *) abs_target=$(realpath -m -- "${1:-.}") || exit 1 ;;
+  esac
+  lock_dir=$(dirname -- "$lock_base")/locks
+  lock_path=$lock_dir/$(printf '%s' "$abs_target" | sha256sum | cut -c1-16).lock
+  mkdir -p -- "$lock_dir" || exit 1
   exec {operation_lock}>>"$lock_path" || exit 1
-  flock -x -w 600 "$operation_lock" || refuse PATH 'занято другим запуском' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  flock -x -w 60 "$operation_lock" || refuse PATH 'занято другим запуском' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
 esac
 if [[ $cmd != check ]]; then mkdir -p -- "$BK" || exit 1; fi
 

@@ -25,7 +25,7 @@ if [[ ${1:-} == --atom17b ]]; then
   n17b=$(awk -F '\t' -v p="$link17b" '$2=="link" && $3==p && $8=="deleted" {print NR}' "$d/bk17b/ledger.tsv")
   good17b=1
   [[ $rc17b == 0 && $n17b =~ ^[1-9][0-9]*$ && ! -L $link17b &&
-     -f $SAFE_DELETE_LOCK &&
+     -f $(dirname -- "$SAFE_DELETE_LOCK")/locks/$(printf '%s' "$d/tree" | sha256sum | cut -c1-16).lock &&
      $out17b == *"удалено: $link17b -> $d/tree | основание: симлинк внутри dir, цель не тронута | восстановить: safe-delete restore $n17b"* ]] && good17b=0
   result17b dir_symlink_prints_restore_id "$good17b"
 
@@ -52,6 +52,49 @@ if [[ ${1:-} == --atom17b ]]; then
   echo "atom17b: failures=$failures"
   [[ $failures == 0 ]]
   exit $?
+fi
+
+# Atom 19 never enters the full suite. Hold a target lock to make overlap deterministic.
+if [[ ${1:-} == --atom19 ]]; then
+  export SAFE_DELETE_LOCK=${SAFE_DELETE_LOCK:-$d/atom19.lock}
+  failures=0
+  result19(){
+    if [[ $2 == 0 ]]; then echo "PASS $1"; else echo "FAIL $1"; failures=$((failures+1)); fi
+  }
+  sd19=("$bin/safe-delete" --bk "$d/bk19")
+  mkdir -p "$d/independent-a" "$d/independent-b" "$(dirname -- "$SAFE_DELETE_LOCK")/locks"
+  lock19=$(dirname -- "$SAFE_DELETE_LOCK")/locks/$(printf '%s' "$d/independent-a" | sha256sum | cut -c1-16).lock
+  exec {held19}>>"$lock19"
+  flock -x "$held19"
+  start19=$SECONDS
+  (exec {held19}>&-; timeout 19 "${sd19[@]}" dir "$d/independent-a") >"$d/a19.out" 2>&1 & first19=$!
+  (exec {held19}>&-; timeout 10 "${sd19[@]}" dir "$d/independent-b") >"$d/b19.out" 2>&1 & second19=$!
+  wait "$second19"; secondrc19=$?
+  good19=1
+  [[ $secondrc19 == 0 && ! -e $d/independent-b && -d $d/independent-a ]] && good19=0
+  flock -u "$held19"; exec {held19}>&-
+  wait "$first19"; firstrc19=$?
+  [[ $firstrc19 == 0 && ! -e $d/independent-a && $((SECONDS-start19)) -le 20 ]] || good19=1
+  result19 path_locks_are_independent "$good19"
+
+  mkdir -p "$d/same-path"
+  lock19=$(dirname -- "$SAFE_DELETE_LOCK")/locks/$(printf '%s' "$d/same-path" | sha256sum | cut -c1-16).lock
+  exec {held19}>>"$lock19"
+  flock -x "$held19"
+  (exec {held19}>&-; timeout 19 "${sd19[@]}" dir "$d/same-path") >"$d/same1.out" 2>&1 & first19=$!
+  (exec {held19}>&-; timeout 19 "${sd19[@]}" dir "$d/same-path") >"$d/same2.out" 2>&1 & second19=$!
+  sleep 0.2
+  good19=1
+  if kill -0 "$first19" 2>/dev/null && kill -0 "$second19" 2>/dev/null && [[ -d $d/same-path ]]; then good19=0; fi
+  flock -u "$held19"; exec {held19}>&-
+  wait "$first19"; firstrc19=$?
+  wait "$second19"; secondrc19=$?
+  [[ $firstrc19 == 0 && $secondrc19 == 0 && ! -e $d/same-path ]] || good19=1
+  [[ $(grep -hFx "уже удалено: $d/same-path" "$d/same1.out" "$d/same2.out" | wc -l) == 1 ]] || good19=1
+  [[ $(awk -F '\t' -v p="$d/same-path" '$2=="dir" && $3==p && $8=="deleted" {n++} END {print n+0}' "$d/bk19/ledger.tsv") == 1 ]] || good19=1
+  result19 same_path_waits_serialized "$good19"
+  echo "atom19: failures=$failures"
+  ((failures == 0)); exit $?
 fi
 
 # Atom 12 runs only its focused acceptance cases.
@@ -134,8 +177,9 @@ PY12
   exit 0
 fi
 
-# Atom 10 is isolated from the full suite and uses the real global mutex.
+# Atom 10 is isolated from the full suite and uses a target mutex.
 if [[ ${1:-} == --atom10 ]]; then
+  export SAFE_DELETE_LOCK=${SAFE_DELETE_LOCK:-$d/atom10.lock}
   failures=0
   result10(){
     if [[ $2 == 0 ]]; then echo "PASS $1"; else echo "FAIL $1"; failures=$((failures+1)); fi
@@ -159,7 +203,10 @@ if [[ ${1:-} == --atom10 ]]; then
       ! grep -Eq 'safe-delete:|No such file' "$d/concurrent1.out" "$d/concurrent2.out"; then good10=0; fi
   result10 concurrent_dir_delete_both_ok "$good10"
 
-  lock10=/root/workspaces/projects/.agent-work/backup/.safe-delete.lock
+  lock_base10=${SAFE_DELETE_LOCK:-$d/atom10.lock}
+  export SAFE_DELETE_LOCK=$lock_base10
+  lock10=$(dirname -- "$lock_base10")/locks/$(printf '%s' "$d/wait-a.txt" | sha256sum | cut -c1-16).lock
+  mkdir -p -- "$(dirname -- "$lock10")"
   mkfifo "$d/release10"
   (
     exec {held10}>>"$lock10" || exit 1
@@ -178,8 +225,8 @@ if [[ ${1:-} == --atom10 ]]; then
     printf 'Public fixture A\n' >"$d/wait-a.txt"
     printf 'Public fixture B\n' >"$d/wait-b.txt"
     "$bin/safe-delete" --bk "$bk10" file "$d/wait-a.txt" >"$d/wait-a.out" 2>&1 & first10=$!
-    "$bin/safe-delete" --bk "$d/other-bk10" file "$d/wait-b.txt" >"$d/wait-b.out" 2>&1 & second10=$!
-    # check/help must finish while both mutations are queued on the mutex.
+    "$bin/safe-delete" --bk "$d/other-bk10" file "$d/wait-a.txt" >"$d/wait-b.out" 2>&1 & second10=$!
+    # check/help must finish while both mutations wait on the same target.
     timeout 2 "$bin/safe-delete" --bk "$bk10" check "$d/wait-a.txt" >"$d/check10.out" 2>&1; check10=$?
     timeout 2 "$bin/safe-delete" --help >"$d/help10.out" 2>&1; help10=$?
     sleep 0.2
@@ -191,7 +238,7 @@ if [[ ${1:-} == --atom10 ]]; then
     wait "$second10"; rc_second10=$?
     good10=1
     if [[ $blocked10 == 0 && $holder_rc10 == 0 && $rc_first10 == 0 && $rc_second10 == 0 &&
-          $check10 == 0 && $help10 == 0 && ! -e $d/wait-a.txt && ! -e $d/wait-b.txt ]]; then good10=0; fi
+          $check10 == 0 && $help10 == 0 && ! -e $d/wait-a.txt && -f $d/wait-b.txt ]]; then good10=0; fi
     result10 lock_waits_then_proceeds "$good10"
   fi
   echo "atom10: failures=$failures"
