@@ -118,45 +118,92 @@ codex_release_ok(){
   [[ $cur == /root/.codex/packages/standalone/releases/$ver ]] && return 1
   return 0
 }
-check_protected_components(){
-  local p=$1
-  case "/$p/" in
-    */.codex/*) codex_release_ok "$p" || refuse "запрещённый путь: $p";;
-    */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*|*/.beads/*) refuse "запрещённый путь: $p";;
+tracked_head_ok(){
+  local p=$1 operation_root=${2:-} top rel rec mode type blob actual prefix rest part
+  local -a indexed=() visible=()
+  case ${p##*/} in .env.example|.env.sample|.env.template|.env.dist) ;; .env*) return 1;; esac
+  [[ -f $p && ! -L $p && $p != *$'\n'* ]] || return 1
+  /root/workspaces/tools/bin/secret-gate text - <"$p" >/dev/null 2>&1 || return 1
+  top=$(git -C "$(dirname -- "$p")" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [[ -n $operation_root ]] || return 1
+  prefix=/
+  [[ $(realpath -e -- "$prefix") == "$prefix" ]] || return 1
+  [[ $p == "$operation_root" || $p == "$operation_root"/* ]] || return 1
+  rest=${p#/}
+  while [[ -n $rest ]]; do
+    part=${rest%%/*}; prefix=${prefix%/}/$part
+    [[ $(realpath -e -- "$prefix") == "$prefix" ]] || return 1
+    [[ $rest == */* ]] || break
+    rest=${rest#*/}
+  done
+  case /${p%/*}/ in
+    */.env*/*|*/*.pem/*|*/*.key/*|*/secrets/*|*/.git/*|*/hh-scoring/*|*/credentials*/*|*/auth.json/*|*/hosts.yml/*) return 1;;
   esac
+  rel=${p#"$top"/}; [[ $rel != "$p" ]] || return 1
+  rec=$(git -C "$top" --literal-pathspecs ls-tree HEAD -- "$rel") || return 1
+  read -r mode type blob <<< "${rec%%$'\t'*}"
+  [[ $type == blob && ( $mode == 100644 || $mode == 100755 ) ]] || return 1
+  mkt || return 1
+  git -C "$top" --literal-pathspecs ls-files -s -v -z -- "$rel" >"$tf" || return 1
+  mapfile -d '' indexed <"$tf"
+  [[ ${#indexed[@]} == 1 && ${indexed[0]} == "H $mode $blob 0"$'\t'"$rel" ]] || return 1
+  git -C "$top" --literal-pathspecs ls-files -v -z -- "$rel" >"$tf" || return 1
+  mapfile -d '' visible <"$tf"
+  [[ ${#visible[@]} == 1 && ${visible[0]} == "H $rel" ]] || return 1
+  actual=$(git -C "$top" hash-object --no-filters -- "$p") || return 1
+  [[ $actual == "$blob" ]]
+}
+# Directories have no Git blob: admit them only when every leaf passes the
+# same file predicate. Never grant an exception to a symlink or an empty tree.
+named_path_ok(){
+  local path=$1 root=$2 leaf list found=
+  if [[ -f $path && ! -L $path ]]; then tracked_head_ok "$path" "$root"; return; fi
+  [[ -d $path && ! -L $path ]] || return 1
+  mkt || return 1; list=$tf
+  find "$path" ! -type d -print0 >"$list" || return 1
+  while IFS= read -r -d '' leaf; do
+    tracked_head_ok "$leaf" "$root" || return 1
+    found=1
+  done <"$list"
+  [[ $found ]]
+}
+check_protected_components(){
+  local p=$1 operation_root=$2
+  case "/$p/" in
+    */*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*) refuse "запрещённый путь: $p";;
+  esac
+  if [[ /$p/ == */.env*/* ]]; then
+    [[ /${p%/*}/ != */.env*/* ]] && tracked_head_ok "$p" "$operation_root" || refuse "запрещённый путь: $p"
+  fi
+  # Repository metadata names are ordinary data; global credentials stay hard.
+  if [[ $p == "$HOME/.codex" || $p == "$HOME/.codex/"* ]]; then
+    codex_release_ok "$p" || refuse "запрещённый сегмент: $p"
+  fi
 }
 check_tree(){
-  local t=$1 e p tf
+  local t=$1 operation_root=${2:-${tracked_operation_root:-$1}} e p tf
   [[ -d $t && ! -L $t ]] || return 0
   mkt || exit 1
   find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
   while IFS= read -r -d '' e; do
-    [[ $e/ != */*.db/* ]] || refuse "запрещённый путь: $e"
-    case "/$e/" in
-      */.codex/*) codex_release_ok "$e" || refuse "запрещённый сегмент: $e";;
-      */.beads/*) refuse "запрещённый сегмент: $e";;
-    esac
-    if [[ /$e/ == */.repowise*/* && -z ${ok_repowise[$e]:-} ]]; then
-      refuse "запрещённый сегмент: $e"
-    fi
-    check_protected_components "$e"
+    check_protected_components "$e" "$operation_root"
     if [[ -f $e && ! -L $e && ${e##*/} == *token* ]]; then
-      [[ $e == */.agent-work/* ]] || refuse "запрещённый файл: $e"
-      check_resolved "$e"
+      if tracked_head_ok "$e" "$operation_root"; then continue; fi
+      check_resolved "$e" "" "$e" "$operation_root"
     fi
   done <"$tf"
 }
 check_resolved(){
   p=$1
-  local file_policy= roots r okr seg raw=${3:-$1}
+  local file_policy= roots r okr seg raw=${3:-$1} operation_root=${4:-${tracked_operation_root:-$1}}
   local -a rts
   [[ $cmd == file || $cmd == check ]] && file_policy=1
-  [[ $p == /etc/claude-code/* || $p == "$HOME"/.ssh/* || $p == "$HOME"/.claude/settings*.json ]] && refuse "запрещённый путь: $p"
+  [[ $p == /etc/claude-code || $p == /etc/claude-code/* || $p == "$HOME"/.ssh || $p == "$HOME"/.ssh/* || $p == "$HOME"/.claude/settings*.json ]] && refuse "запрещённый путь: $p"
   local gdirs=/root/workspaces/git-dirs
   [[ $p == "$gdirs"/* && ${p#"$gdirs"/}/ == *.git/* ]] && refuse "запрещённый сегмент: $p"
   # The tmp route already requires its entire tree to be under /tmp.
   if [[ ${2:-} != link && ! ( $cmd == tmp && $p == /tmp/* ) ]]; then
-    roots=/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills:/root/.codex/packages/standalone/releases
+    roots=/tmp/opencode:/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills:/root/.codex/packages/standalone/releases
     [[ $file_policy ]] && roots=/root/workspaces:$roots
     roots=${SAFE_DELETE_ROOTS:-$roots}
     IFS=: read -ra rts <<< "$roots"
@@ -174,29 +221,18 @@ check_resolved(){
     [[ $p == "$gdirs"/quarantine-* ]] && okr=1
     [[ $okr ]] || refuse "вне разрешённых корней: $p"
   fi
-  for seg in secrets hh-scoring .codex .git .beads; do
+  for seg in secrets hh-scoring .git; do
     [[ $seg == .codex ]] && codex_release_ok "$p" && continue
     [[ $seg == .git && -n ${allow_git_under:-} && ( $p == "$allow_git_under" || $p == "$allow_git_under"/* ) ]] && continue
     [[ -n ${allow_tracked_under:-} && " $allow_tracked_segs " == *" $seg "* && ( $p == "$allow_tracked_under/$seg" || $p == "$allow_tracked_under/$seg"/* ) ]] && continue
     [[ $p == */"$seg" || $p == */"$seg"/* ]] && refuse "запрещённый сегмент: $p"
   done
-  if [[ $p == */clients/* && $p != */clients/*/.agent-work/* ]]; then
-    local cdir lw
-    cdir=$p; [[ -d $p ]] || cdir=${p%/*}
-    lw=$(cd "$cdir" 2>/dev/null && gd=$(realpath -e -- "$(git rev-parse --git-dir)") && gc=$(realpath -e -- "$(git rev-parse --git-common-dir)") && [[ $gd != "$gc" ]] && echo 1)
-    [[ -n $allow_client_wt && ${2:-} != link && $lw == 1 ]] || { [[ -n $allow_client_tracked && ${2:-} != link ]] && client_tracked_ok "$p"; } || refuse "запрещённый сегмент: $p"
-    client_pins+=("$p")
-  fi
-  if [[ /$p/ == */.repowise*/* && -z ${ok_repowise[$p]:-} ]]; then
-    refuse "запрещённый сегмент: $p"
-  fi
   [[ $p == "$BK" || $p == "$BK"/* ]] && refuse "файл под $BK: $p"
   if [[ $file_policy ]]; then
     [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse "файл под $default_bk: $p"
   fi
   [[ $p == "$self" ]] && refuse "запрещённый файл: $p"
-  [[ $p/ != */*.db/* ]] || refuse "запрещённый путь: $p"
-  check_protected_components "$p"
+  check_protected_components "$p" "$operation_root"
   case $p in "$HOME"/.config/gh|"$HOME"/.config/gh/*|"$HOME"/.config/yandex-cloud|"$HOME"/.config/yandex-cloud/*|"$HOME"/.config/gcloud|"$HOME"/.config/gcloud/*) refuse "запрещённый сегмент: $p";; esac
   if [[ $raw != "$p" && ( ${raw##*/} == *token* || ${p##*/} == *token* || $raw == */ ) ]]; then
     local lexical
@@ -207,33 +243,32 @@ check_resolved(){
       refuse "запрещённый симлинк: $raw"
     fi
   fi
+  case ${raw##*/} in
+    .env*) [[ ! -L $raw ]] || refuse "запрещённый симлинк: $raw";;
+  esac
   case ${p##*/} in
+    .env*) tracked_head_ok "$p" "$operation_root" || refuse "запрещённый файл: $p";;
     *token*)
-      if [[ $p == */.agent-work/* ]]; then
-        [[ -d $p && ! -L $p ]] && return 0
-        if [[ -z ${token_snapshot[$p]:-} ]]; then
-          mkt || exit 1
-          inventory token "$p" "$tf" || refuse "запрещённый файл: $p"
-          token_snapshot[$p]=$tf
-        fi
-        return 0
-      fi
-      local sg=${self%/*}/secret-gate
-      if [[ $cmd == tmp || $cmd == cache || ${recheck_tokens:-} == 1 ]]; then
-        [[ ! -L $p && -f $p && ${p##*.} =~ ^(js|mjs|cjs|ts|tsx|jsx|py|sh|md|map)$ ]] || refuse "запрещённый файл: $p"
-        if [[ -z ${token_snapshot[$p]:-} ]]; then
-          mkt || exit 1
-          inventory token "$p" "$tf" code || refuse "запрещённый файл: $p"
-          token_snapshot[$p]=$tf
-        fi
-        return 0
-      fi
-      if [[ -f $p && ! -L $p && ${p##*.} =~ ^(js|mjs|cjs|ts|tsx|jsx|py|sh|md|map)$ && -x $sg ]] && "$sg" text - <"$p" >/dev/null 2>&1; then :; else refuse "запрещённый файл: $p"; fi;;
+      tracked_head_ok "$p" "$operation_root" && return 0
+      [[ -d $p && ! -L $p ]] && return 0
+      if [[ -z ${token_snapshot[$p]:-} ]]; then
+        mkt || exit 1
+        inventory token "$p" "$tf" code || refuse "запрещённый файл: $p"
+        token_snapshot[$p]=$tf
+      fi;;
   esac
 }
 client_pinned(){ local p; for p in "${client_pins[@]}"; do [[ -d $p || -n ${gblob[$p]:-} ]] || refuse "запрещённый сегмент: $p"; done; }
 inventory(){
-  python3 - "$BK" "$self" "$HOME" "$@" <<'PY'
+  local template_paths= candidate root
+  # Rebuild the allowlist for each inventory call; never trust caller-provided env.
+  if [[ $1 == full || $1 == fast ]]; then
+    root=${@: -1}
+    while IFS= read -r -d '' candidate; do
+      if tracked_head_ok "$candidate" "$root"; then template_paths+="$candidate"$'\n'; fi
+    done < <(find "$root" -type f \( -name '.env*' -o -name '*token*' -o -name '.beads' -o -name '.codex' -o -name '.repowise*' -o -path '*/.beads/*' -o -path '*/.codex/*' -o -path '*/.repowise*/*' -o -name '*.db' \) -print0 2>/dev/null)
+  fi
+  SD_TEMPLATE_OK="$template_paths" python3 - "$BK" "$self" "$HOME" "$@" <<'PY'
 import fnmatch, glob, hashlib, json, os, stat, subprocess, sys, tempfile, time
 bk, command, home, mode, *args = sys.argv[1:]
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -269,26 +304,38 @@ def scan_token(path, snapshot=None, code=None):
 if mode == 'token':
     sys.exit(0 if scan_token(*args) else 2)
 
+template_ok = set(os.environ.get('SD_TEMPLATE_OK', '').splitlines())
+def tracked_directory(path):
+    if not os.path.isdir(path) or os.path.islink(path):
+        return False
+    found = False
+    for root, dirs, files in os.walk(path, followlinks=False):
+        if any(os.path.islink(os.path.join(root, d)) for d in dirs):
+            return False
+        for name in files:
+            if os.path.join(root, name) not in template_ok:
+                return False
+            found = True
+    return found
+
 def blocked(path):
     parts = path.split('/')
     name = parts[-1]
     under_artifacts = '.agent-work' in parts[:-1]
-    if (any(p in {'secrets', 'hh-scoring', '.codex', '.git', '.beads'} or p.startswith('.repowise') for p in parts)
-            or ('clients' in parts and not under_artifacts)
+    if (any(p in {'secrets', 'hh-scoring', '.git'} for p in parts)
             or any(fnmatch.fnmatchcase(part, pattern) for part in parts
-                   for pattern in ('.env*', '*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*'))
-            or any(p.endswith('.db') for p in parts)
+                   for pattern in ('*.pem', '*.key', 'auth.json', 'hosts.yml', 'credentials*'))
+            or any(fnmatch.fnmatchcase(part, '.env*') for part in parts[:-1])
+            or (name.startswith('.env') and path not in template_ok)
             or path == command or path == bk or path.startswith(bk + '/')
             or any(path == p or path.startswith(p + '/') for p in
-                   ('/etc/claude-code', home + '/.ssh', home + '/.config/gh', home + '/.config/yandex-cloud', home + '/.config/gcloud'))
+                   (home + '/.codex', '/etc/claude-code', home + '/.ssh', home + '/.config/gh', home + '/.config/yandex-cloud', home + '/.config/gcloud'))
             or (path.startswith(home + '/.claude/') and fnmatch.fnmatchcase(name, 'settings*.json'))
             or (path.startswith('/root/workspaces/git-dirs/') and any(p.endswith('.git') for p in parts))):
         return True
-    if 'token' not in name:
+    if path in template_ok or 'token' not in name:
         return False
-    if not under_artifacts:
-        return True
-    return not (stat.S_ISDIR(os.lstat(path).st_mode) or scan_token(path))
+    return not (stat.S_ISDIR(os.lstat(path).st_mode) or scan_token(path, code=True))
 
 def load(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -413,14 +460,14 @@ token_unchanged(){
 token_recheck_tree(){
   local t=$1 e tf
   if [[ -n ${token_snapshot[$t]:-} || ( -f $t && ! -L $t && ${t##*/} == *token* ) ]]; then
-    token_unchanged "$t"
+    tracked_head_ok "$t" "${tracked_operation_root:-$t}" || token_unchanged "$t"
   fi
   [[ -d $t && ! -L $t ]] || return 0
   mkt || exit 1
   find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
   while IFS= read -r -d '' e; do
     if [[ -n ${token_snapshot[$e]:-} || ( -f $e && ! -L $e && ${e##*/} == *token* ) ]]; then
-      token_unchanged "$e"
+      tracked_head_ok "$e" "${tracked_operation_root:-$t}" || token_unchanged "$e"
     fi
   done <"$tf"
 }
@@ -476,6 +523,8 @@ batch_delete(){
     log_batch "${bl[@]}" || return 1; bl=()
   fi
   for p in "$@"; do
+    check_protected_components "$p" "${tracked_operation_root:-$p}"
+    if [[ ${p##*/} == .env* || ${p##*/} == *token* ]]; then check_resolved "$p" "" "$p" "${tracked_operation_root:-$p}"; fi
     if [[ -n ${token_snapshot[$p]:-} ]]; then token_unchanged "$p"; fi
     if [[ -n ${client_override_blob[$p]:-} ]]; then
       repo=$allow_client_tracked_top; rel=${p#"$repo"/}
@@ -560,7 +609,9 @@ deps_guard(){
     printf '%s' "$line" >&2
     return 0
   fi
-  refuse "отказ по правилу: $t используется: $sub"$'\n'"$line"
+  echo "deps: $t используется: $sub" >&2
+  printf '%s' "$line" >&2
+  return 0
 }
 is_cache(){
   local p=$1 s; local -a segs
@@ -619,11 +670,17 @@ case "$cmd" in file|dir|worktree|cache|tmp|link|dup)
   if compgen -G "$BK/inventory-*.json" >/dev/null; then inventory advise "$@" || echo 'safe-delete: inventory advisory unavailable; manual refresh: safe-delete init <root>' >&2; fi
 esac
 worktree_from_dir=
+tracked_operation_root=
+if [[ $cmd == file && $# -eq 1 && -d $1 && ! -L $1 ]]; then
+  cmd=dir
+  echo 'маршрут: dir'
+fi
 if [[ $cmd == dir ]]; then
   [[ $# -eq 1 ]] || refuse 'usage'
   allow_client_wt=1
   check_path "$1"
   dir=$p
+  tracked_operation_root=$dir
   [[ -d $dir ]] || refuse "не каталог: $dir"
   deps_guard "$dir"
   git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || git_dir=
@@ -702,16 +759,8 @@ case "$cmd" in
     declare -A seen=(); paths=(); i=0
     for raw in "$@"; do
       p=${rs[i]}; i=$((i+1))
-      check_resolved "$p" "" "$raw"
-      if [[ $p == */clients/* && -n $(git -C "${p%/*}" ls-files -- "$p" 2>/dev/null) ]]; then
-        top=$(git -C "$(dirname -- "$p")" rev-parse --show-toplevel 2>/dev/null) || top=
-        rel=${p#"$top"/}
-        if [[ -n $allow_client_tracked_top && $top == "$allow_client_tracked_top" && ! -L $p && ! -L $raw ]] &&
-          [[ -n $(git -C "$top" ls-tree -r --name-only HEAD -- "$rel") ]] &&
-          git -C "$top" diff --quiet HEAD -- "$rel"; then
-          client_override_blob[$p]=$(git -C "$top" rev-parse "HEAD:$rel") || refuse "не удалось определить blob: $p"
-        else refuse "клиентский файл под git: $p"; fi
-      fi
+      tracked_operation_root=$(git -C "${p%/*}" rev-parse --show-toplevel 2>/dev/null) || tracked_operation_root=${p%/*}
+      check_resolved "$p" "" "$raw" "$tracked_operation_root"
       [[ -f $p ]] || refuse "не обычный файл: $p"
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p"); [[ -L $raw ]] && nolink[$p]=1
@@ -754,10 +803,9 @@ case "$cmd" in
       fi
       p=$(realpath -e -- "$raw") || refuse "нет пути: $raw"
       [[ $p == /tmp/* && $p != /tmp ]] || refuse "вне /tmp: $p"
-      [[ $p/ != */*.db/* ]] || refuse "запрещённый путь: $p"
-      check_protected_components "$p"
+      check_protected_components "$p" "$p"
       if [[ -f $p && ! -L $p && ${p##*/} == *token* ]]; then
-        [[ $p == */.agent-work/* ]] || refuse "запрещённый файл: $p"
+        [[ $p == */.agent-work/* ]] || tracked_head_ok "$p" "$p" || refuse "запрещённый файл: $p"
         check_resolved "$p"
       fi
       [[ ${seen[$p]:-} ]] && continue
@@ -773,7 +821,6 @@ case "$cmd" in
     exit 0
     ;;
   dir)
-    if ((${#client_pins[@]} == 0)) && [[ $dir/ != */.agent-work/* ]] && is_cache "$dir" && ! tracked_in "$dir"; then cache_del "$dir" || exit 1; exit 0; fi
     if [[ $dir == "$sandbox"/test-* && ${dir#"$sandbox"/} != */* ]]; then allow_git_under=$dir; force_copy=1
       for s in .beads .codex; do
         if [[ -e $dir/.git && -e $dir/$s && -n $(git -C "$dir" ls-files -- "$s") && -z $(git -C "$dir" status --porcelain --ignored -- "$s") ]]; then allow_tracked_segs+=" $s"; allow_tracked_under=$dir; fi
@@ -790,15 +837,13 @@ case "$cmd" in
         links+=("$entry")
       else
         [[ -e $entry ]] || refuse "неполный обход: $dir"
-        if [[ -f $entry && ! -L $entry && ${entry##*/} == *token* && $entry != */.agent-work/* ]]; then
-          refuse "запрещённый файл: $entry"
-        fi
         check_resolved "$entry"
         if [[ -f $entry ]]; then files+=("$entry"); fi
       fi
     done
     git_batch "${files[@]}" || exit 1
     client_pinned
+    check_tree "$dir"
     batch_delete "${files[@]}" || exit 1
     for link in "${links[@]}"; do
       [[ $link == "$dir" || $link == "$dir"/* ]] || refuse "ссылка вне dir: $link"
@@ -811,7 +856,7 @@ case "$cmd" in
     exit 0
     ;;
   worktree)
-    [[ $# -eq 1 ]] || refuse 'usage'; allow_client_tracked=1; check_path "$1"; wt=$p; [[ -d $wt ]] || refuse "не каталог: $wt"
+    [[ $# -eq 1 ]] || refuse 'usage'; allow_client_tracked=1; check_path "$1"; wt=$p; tracked_operation_root=$wt; [[ -d $wt ]] || refuse "не каталог: $wt"
     common=$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null) || refuse "не worktree: $wt"; [[ $common != .git ]] || refuse "не linked worktree: $wt"
     common=$(realpath -e "$common") || exit 1
     for cwd in /proc/[0-9]*/cwd; do pid=${cwd#/proc/}; pid=${pid%/cwd}; if ! used=$(readlink -- "$cwd"); then [[ ! -d /proc/$pid || $(proc_state "/proc/$pid/stat" 2>/dev/null) == Z ]] && continue; refuse "нечитаемый cwd процесса: $pid"; fi; [[ $used == "$wt" || $used == "$wt"/* ]] && refuse "процесс использует worktree: $pid"; done
@@ -826,9 +871,6 @@ case "$cmd" in
       { [[ -z $sha ]] || git -C "$wt" diff -z --name-only --cached HEAD; }; } >"$tf" || exit 1
     mapfile -d '' rels <"$tf"
     if [[ $worktree_from_dir && ${#rels[@]} -ne 0 ]]; then refuse "worktree содержит изменения: $wt"; fi
-    for rel in "${rels[@]}"; do
-      [[ /$rel/ != */*.db/* ]] || refuse "запрещённый путь: $wt/$rel"
-    done
     mkt || exit 1; ff=$tf
     for rel in "${rels[@]}"; do f=$wt/$rel; [[ -f $f && ! -L $f ]] && printf '%s\0' "$f"; done | sort -zu >"$ff"
     mapfile -d '' files <"$ff"
@@ -890,6 +932,7 @@ case "$cmd" in
       git -C "$wt" bundle verify "$f" >/dev/null 2>&1 || exit 1
     fi
     batch_delete "${copies[@]}" || exit 1
+    check_tree "$wt"
     if [[ $worktree_from_dir ]]; then
       require_clean_worktree
       [[ $(git -C "$wt" rev-parse --verify HEAD) == "$sha" ]] || refuse "HEAD worktree изменился: $wt"

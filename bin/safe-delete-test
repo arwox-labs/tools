@@ -3,11 +3,86 @@ set -u
 export GIT_CONFIG_NOSYSTEM=1
 export SAFE_DELETE_GH=false
 bin=$(cd -- "$(dirname -- "$0")" && pwd)
-d=/tmp/safe-delete-test-$$
+d=$(mktemp -d /tmp/safe-delete-test-XXXXXXXX) || exit 1
 export SAFE_DELETE_ROOTS="$d"
-outside=/tmp/safe-delete-outside-$$
+# Dependencies are tested separately; fixture names are not live consumers.
+export SAFE_DELETE_DEPS_SOURCES="$d/deps-empty"
+outside=$d-outside
 trap 'rm -rf "$d" "$outside"' EXIT
 mkdir -p "$d"
+# Atom 6 has an explicit isolated entry point: never start the full suite.
+if [[ ${1:-} == --atom6 ]]; then
+  failures=0
+  verdict(){
+    if "$@"; then echo "PASS $case6"; else echo "FAIL $case6 rc=$rc6"; failures=$((failures+1)); fi
+  }
+  backed6(){
+    local copy6
+    copy6=$(awk -F '\t' -v p="$target6" '$2=="file" && $3==p && $8=="deleted" {print $6}' "$bk6/ledger.tsv")
+    [[ -n $copy6 && -f $copy6 ]] && cmp -s "$copy6" "$d/expected6"
+  }
+  export SECRET_GATE_CONF="$d/gate-conf" SECRET_GATE_DIR="$d/gate-source"
+  mkdir -p "$SECRET_GATE_CONF" "$SECRET_GATE_DIR"
+  fake6=$(printf '%s%s%s' 'Zq7xY9' 'mN8pR4' 'tW6vB2')
+  printf 'DUMMY=%s\n' "$fake6" > "$SECRET_GATE_DIR/fake.env"
+  "$bin/secret-gate" build >/dev/null 2>&1 || exit 1
+  for case6 in file_on_dir_routes_to_dir file_tracked_codex_ok file_tracked_db_ok untracked_token_clean_allowed untracked_token_secret_denied untracked_db_backed_up_allowed deps_warn_not_block clients_plain_file_allowed; do
+    root6="$d/$case6"; bk6="$d/bk-$case6"
+    mkdir -p "$root6"
+    name6=public.txt
+    case $case6 in
+      file_on_dir*) name6=tree/public.txt;;
+      file_tracked_codex*) name6=.codex/config.toml;;
+      file_tracked_db*|untracked_db*) name6=state.db;;
+      untracked_token*) name6=.agent-work/task-token.err;;
+      clients*) name6=clients/example/public.txt;;
+    esac
+    target6="$root6/$name6"
+    mkdir -p "${target6%/*}"
+    printf 'Public fixture\n' > "$target6"
+    [[ $case6 != untracked_token_secret_denied ]] || printf 'key = "%s"\n' "$fake6" > "$target6"
+    cp -f "$target6" "$d/expected6"
+    if [[ $case6 == file_tracked* ]]; then
+      git init -q "$root6"
+      git -C "$root6" add -f .
+      git -C "$root6" -c user.email=t@t -c user.name=t commit -qm fixture
+    fi
+    export SAFE_DELETE_DEPS_SOURCES="$d/deps-empty"
+    if [[ $case6 == deps_warn_not_block ]]; then
+      printf 'command = "%s"\n' "$target6" > "$d/consumer6"
+      export SAFE_DELETE_DEPS_SOURCES="$d/consumer6"
+    fi
+    arg6=$target6
+    [[ $case6 != file_on_dir_routes_to_dir ]] || arg6=${target6%/*}
+    out6=$("$bin/safe-delete" --bk "$bk6" file "$arg6" 2>&1); rc6=$?
+    if [[ $case6 == untracked_token_secret_denied ]]; then
+      verdict test "$rc6" = 2
+      [[ -f $target6 && $out6 == *'запрещённый файл'* ]] && ! find "$bk6" -mindepth 1 -type f -name '*token*' | grep -q . || failures=$((failures+1))
+    else
+      verdict test "$rc6" = 0
+      [[ ! -e $arg6 ]] || failures=$((failures+1))
+      if [[ $case6 != file_tracked* ]]; then backed6 || failures=$((failures+1)); fi
+      [[ $case6 != file_on_dir_routes_to_dir || $out6 == *'маршрут: dir'* ]] || failures=$((failures+1))
+      [[ $case6 != deps_warn_not_block || $out6 == *'deps: '* ]] || failures=$((failures+1))
+    fi
+  done
+  # Hard classes: every refusal must preserve its object.
+  for name6 in secrets/item hh-scoring/item .env .env.private private.pem private.key auth.json hosts.yml credentials.json .git/item; do
+    case6="hard_denied:$name6"; target6="$d/hard/$name6"
+    mkdir -p "${target6%/*}"; printf 'Public fixture\n' > "$target6"
+    out6=$("$bin/safe-delete" --bk "$d/bk-hard" file "$target6" 2>&1); rc6=$?
+    verdict test "$rc6" = 2
+    [[ -f $target6 ]] || failures=$((failures+1))
+  done
+  case6=backup_root_denied; target6="$d/bk-hard/keep"
+  printf 'Public fixture\n' > "$target6"
+  out6=$("$bin/safe-delete" --bk "$d/bk-hard" file "$target6" 2>&1); rc6=$?
+  verdict test "$rc6" = 2
+  [[ -f $target6 ]] || failures=$((failures+1))
+  echo "atom6: failures=$failures"
+  (( failures == 0 )); exit $?
+fi
+
 git init -q --bare "$d/origin.git"
 git clone -q "$d/origin.git" "$d/w" 2>/dev/null
 git -C "$d/w" config user.email t@t
@@ -1285,5 +1360,173 @@ if [[ $r154 == 2 && $err154 == *'запрещённый путь'* && -d $protec
   echo 'PASS T154 token_directory_protected_ancestor_refused'; ok=$((ok+1))
 else echo "FAIL T154: rc=$r154 err=$err154"; fi
 
-[[ $ok == 155 ]] || exit 1
+# T155..T160: only clean, tracked, scanned public env templates are allowed.
+env_repo="$d/env-repo"
+git init -q "$env_repo"
+git -C "$env_repo" config user.email t@t
+git -C "$env_repo" config user.name t
+for name in .env.example .env.sample .env.template .env.dist .env; do
+  printf 'APP_MODE=example\n' > "$env_repo/$name"
+done
+git -C "$env_repo" add -f .env.example .env.sample .env.template .env.dist .env
+git -C "$env_repo" commit -qm templates
+for scenario in tracked_allowed dirty_denied untracked_denied real_env_tracked_denied symlink_denied; do
+  wt_env="$d/env-wt-$scenario"
+  git -C "$env_repo" worktree add -q --detach "$wt_env"
+  case $scenario in
+    real_env_tracked_denied) ;;
+    *) git -C "$wt_env" rm -q .env; git -C "$wt_env" -c user.email=t@t -c user.name=t commit -qm public-only;;
+  esac
+  case $scenario in
+    dirty_denied) printf 'APP_MODE=changed\n' > "$wt_env/.env.example";;
+    untracked_denied) git -C "$wt_env" rm -q --cached .env.example; git -C "$wt_env" -c user.email=t@t -c user.name=t commit -qm untrack;;
+    symlink_denied) rm -f "$wt_env/.env.example"; ln -s .env.sample "$wt_env/.env.example";;
+  esac
+  expected=2; [[ $scenario == tracked_allowed ]] && expected=0
+  err_env=$("$bin/safe-delete" --bk "$bk" worktree "$wt_env" 2>&1); rc_env=$?
+  label="wt_env_example_$scenario"
+  [[ $scenario == real_env_tracked_denied ]] && label=wt_real_env_tracked_denied
+  if [[ $rc_env == "$expected" ]] && { [[ $expected == 0 && ! -e $wt_env ]] || [[ $expected == 2 && -d $wt_env ]]; }; then
+    echo "PASS Tenv $label rc=$rc_env"; ok=$((ok+1))
+  else echo "FAIL Tenv $label rc=$rc_env expected=$expected $err_env"; fi
+done
+# All 4 public names in dir mode at the linked worktree operation root.
+public_repo="$d/env-public"
+git init -q "$public_repo"
+for name in .env.example .env.sample .env.template .env.dist; do
+  printf 'APP_MODE=example\n' > "$public_repo/$name"
+done
+git -C "$public_repo" add -f .
+git -C "$public_repo" -c user.email=t@t -c user.name=t commit -qm public
+public_wt="$d/env-public-wt"
+git -C "$public_repo" worktree add -q --detach "$public_wt"
+err_env=$("$bin/safe-delete" --bk "$bk" dir "$public_wt" 2>&1); rc_env=$?
+if [[ $rc_env == 0 && ! -e $public_wt ]]; then
+  echo 'PASS Tenv dir_env_example_tracked_allowed rc=0'; ok=$((ok+1))
+else echo "FAIL Tenv dir_env_example_tracked_allowed rc=$rc_env $err_env"; fi
+
+template_predicate_probe(){
+  bash -c '
+    eval "$(sed -n "/^tracked_head_ok(){/,/^check_protected_components(){/p" "$1" | sed "\$d")"
+    tmpd=$4
+    mkt(){ tf=$(mktemp "$tmpd/predicate.XXXXXXXX"); }
+    tracked_head_ok "$2" "$3"
+  ' _ "$bin/safe-delete" "$1" "$2" "$d"
+}
+
+for scenario in index_differs subtree_allowed symlink_component protected_ancestor hidden_index new_entry_before_delete filters_not_run; do
+  root_env="$d/template-$scenario"
+  git -C "$public_repo" worktree add -q --detach "$root_env"
+  target_env=$root_env
+  runner_env="$bin/safe-delete"
+  prefix_rc_env=0
+  filter_probe_env=1
+  case $scenario in
+    index_differs)
+      printf 'APP_MODE=staged\n' > "$root_env/.env.example"
+      git -C "$root_env" add .env.example
+      printf 'APP_MODE=example\n' > "$root_env/.env.example";;
+    subtree_allowed)
+      mkdir "$root_env/public"
+      printf 'APP_MODE=example\n' > "$root_env/public/.env.example"
+      git -C "$root_env" add -f public
+      git -C "$root_env" -c user.email=t@t -c user.name=t commit -qm external
+      target_env=$root_env/public;;
+    symlink_component)
+      mkdir "$root_env/real"
+      printf 'APP_MODE=example\n' > "$root_env/real/.env.example"
+      git -C "$root_env" add -f real
+      git -C "$root_env" -c user.email=t@t -c user.name=t commit -qm component
+      mv "$root_env/real" "$root_env/component-real"
+      ln -s component-real "$root_env/real"
+      # HEAD/index/content match this lexical name; only the symlink check rejects it.
+      template_predicate_probe "$root_env/real/.env.example" "$root_env" >/dev/null 2>&1
+      [[ $? == 1 ]] || prefix_rc_env=1;;
+    protected_ancestor)
+      mkdir "$root_env/secrets"
+      printf 'APP_MODE=example\n' > "$root_env/secrets/.env.example"
+      git -C "$root_env" add -f secrets
+      git -C "$root_env" -c user.email=t@t -c user.name=t commit -qm ancestor;;
+    hidden_index) git -C "$root_env" update-index --assume-unchanged .env.example;;
+    new_entry_before_delete)
+      # Instrument a private executable copy at the actual second tree check.
+      runner_env="$d/safe-delete-race"
+      python3 - "$bin/safe-delete" "$runner_env" <<'PYRACE'
+import sys
+s = open(sys.argv[1]).read()
+s = s.replace('    batch_delete "${copies[@]}" || exit 1\n    check_tree "$wt"',
+              '    batch_delete "${copies[@]}" || exit 1\n    printf "PRIVATE=example\\n" > "$wt/.env.private"\n    check_tree "$wt"')
+open(sys.argv[2], 'w').write(s)
+PYRACE
+      chmod +x "$runner_env";;
+    filters_not_run)
+      # Test the predicate itself: unrelated Git status/diff may legitimately filter.
+      git -C "$root_env" config filter.probe.clean "touch '$d/filter-ran'; cat"
+      printf '.env.example filter=probe\n' > "$root_env/.gitattributes"
+      ;;
+  esac
+  expected_env=2
+  [[ $scenario == subtree_allowed ]] && expected_env=0
+  if [[ $scenario == filters_not_run ]]; then
+    expected_env=0
+    err_env=$(template_predicate_probe "$root_env/.env.example" "$root_env" 2>&1); rc_env=$?
+    [[ ! -e $d/filter-ran ]] || filter_probe_env=0
+    # Positive control proves this configured filter is active without --no-filters.
+    git -C "$root_env" hash-object --path=.env.example -- "$root_env/.env.example" >/dev/null 2>&1
+    [[ $? == 0 && -e $d/filter-ran ]] || filter_probe_env=0
+  else
+    operation_env=worktree
+    [[ $scenario == subtree_allowed ]] && operation_env=dir
+    err_env=$("$runner_env" --bk "$bk" "$operation_env" "$target_env" 2>&1); rc_env=$?
+  fi
+  if [[ $prefix_rc_env == 0 && $rc_env == "$expected_env" && -d $root_env && -f $root_env/.env.example ]] &&
+      { [[ $scenario != new_entry_before_delete ]] || [[ -f $root_env/.env.private ]]; } &&
+      [[ $filter_probe_env == 1 ]]; then
+    echo "PASS Tenv template_$([[ $scenario == filters_not_run || $scenario == subtree_allowed ]] && echo "$scenario" || echo "${scenario}_denied") rc=$rc_env"; ok=$((ok+1))
+  else echo "FAIL Tenv template_$scenario rc=$rc_env expected=$expected_env $err_env"; fi
+done
+
+# General tracked HEAD exceptions and the narrow default temporary root.
+for scenario in tracked_token_doc_allowed tracked_beads_config_allowed tracked_repowise_allowed untracked_db_denied tracked_db_clean_allowed; do
+  case $scenario in
+    tracked_token*) name=token-guide.md;;
+    tracked_beads*) name=.beads/config.yaml;;
+    tracked_repowise*) name=.repowise/config.yaml;;
+    *) name=example.db;;
+  esac
+  repo_named="$d/named-$scenario"
+  git init -q "$repo_named"
+  mkdir -p "$(dirname "$repo_named/$name")"
+  printf 'Public example documentation\n' > "$repo_named/$name"
+  [[ $scenario != tracked_beads_config_allowed ]] || printf 'Public token guide\n' > "$repo_named/token-guide.md"
+  git -C "$repo_named" add -f .
+  git -C "$repo_named" -c user.email=t@t -c user.name=t commit -qm example
+  wt_named="$d/wt-named-${scenario//token/doc}"
+  git -C "$repo_named" worktree add -q --detach "$wt_named"
+  expected_named=0
+  if [[ $scenario == untracked_db_denied ]]; then
+    printf 'Public example\n' > "$wt_named/untracked.db"
+    expected_named=2
+  fi
+  result_named=$("$bin/safe-delete" --bk "$bk" worktree "$wt_named" 2>&1); rc_named=$?
+  if [[ $rc_named == "$expected_named" ]] && { [[ $rc_named == 0 && ! -e $wt_named ]] || [[ $rc_named == 2 && -f $wt_named/untracked.db ]]; }; then
+    echo "PASS Tnamed $scenario rc=$rc_named"; ok=$((ok+1))
+  else echo "FAIL Tnamed $scenario rc=$rc_named $result_named"; fi
+done
+for scenario in tmp_opencode_file_allowed tmp_opencode_env_denied tmp_other_denied; do
+  case $scenario in
+    tmp_opencode_file_allowed) target_named="/tmp/opencode/sd-atom4c-${d##*/}/public.txt"; expected_named=0;;
+    tmp_opencode_env_denied) target_named="/tmp/opencode/sd-atom4c-${d##*/}/.env"; expected_named=2;;
+    tmp_other_denied) target_named="$d/tmp-other.txt"; expected_named=2;;
+  esac
+  mkdir -p "$(dirname "$target_named")"
+  printf 'Public example\n' > "$target_named"
+  result_named=$(env -u SAFE_DELETE_ROOTS "$bin/safe-delete" --bk "$bk" file "$target_named" 2>&1); rc_named=$?
+  if [[ $rc_named == "$expected_named" ]] && { [[ $rc_named == 0 && ! -e $target_named ]] || [[ $rc_named == 2 && -f $target_named ]]; }; then
+    echo "PASS Tnamed $scenario rc=$rc_named"; ok=$((ok+1))
+  else echo "FAIL Tnamed $scenario rc=$rc_named $result_named"; fi
+done
+"$bin/safe-delete" --bk "$bk" tmp "/tmp/opencode/sd-atom4c-${d##*/}" >/dev/null 2>&1 || :
+
+[[ $ok == 176 ]] || exit 1
 echo "итог: PASS $ok, FAIL 0"
