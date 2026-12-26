@@ -750,10 +750,11 @@ if [[ ( $cmd == dir || $cmd == worktree ) && $# -gt 1 ]]; then
 fi
 
 # The multi-path dispatcher above owns no lock: each child acquires it once.
-# Use the canonical backup root even when --bk selects a different ledger.
+# Use the canonical backup root unless an explicit lock path is supplied.
 case "$cmd" in file|dir|worktree|tmp|cache|link|restore|purge|branch)
-  mkdir -p -- "$default_bk" || exit 1
-  exec {operation_lock}>>"$default_bk/.safe-delete.lock" || exit 1
+  lock_path=${SAFE_DELETE_LOCK:-$default_bk/.safe-delete.lock}
+  mkdir -p -- "$(dirname -- "$lock_path")" || exit 1
+  exec {operation_lock}>>"$lock_path" || exit 1
   flock -x -w 600 "$operation_lock" || refuse PATH 'занято другим запуском' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
 esac
 if [[ $cmd != check ]]; then mkdir -p -- "$BK" || exit 1; fi
@@ -957,9 +958,15 @@ case "$cmd" in
       t=$(readlink -- "$link") || exit 1
       log link "$link" - - "$t" - deleted || exit 1
       rm -- "$link" || exit 1
-      echo "удалено: $link -> $t | основание: симлинк внутри dir, цель не тронута"
+      echo "удалено: $link -> $t | основание: симлинк внутри dir, цель не тронута | восстановить: safe-delete restore $log_n"
     done
-    find "$dir" -depth -type d -empty -exec rmdir -- {} \;
+    for entry in "${entries[@]}"; do
+      [[ -d $entry && ! -L $entry ]] || continue
+      [[ -n $(find "$entry" -maxdepth 0 -type d -empty -print) ]] || continue
+      log dir "$entry" - - - - deleted || exit 1
+      rmdir -- "$entry" || exit 1
+      echo "удалено: $entry | основание: пустой каталог | восстановить: safe-delete restore $log_n"
+    done
     exit 0
     ;;
   worktree)
@@ -1118,9 +1125,14 @@ case "$cmd" in
       if [[ $mode == 100755 ]]; then chmod 755 "$restore_tmp"; else chmod 644 "$restore_tmp"; fi
       ln -- "$restore_tmp" "$obj" || refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       log git "$obj" "$blob" "$repo" "$ref" - restored
+    elif [[ $typ == dir ]]; then
+      [[ -e $obj || -L $obj ]] && refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      mkdir -p -- "$obj" || exit 1
+      log dir "$obj" - - - - restored || exit 1
     elif [[ $typ == link ]]; then
       t=$(cut -f6 <<< "$line")
       [[ -e $obj || -L $obj ]] && refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      mkdir -p "$(dirname -- "$obj")" || exit 1
       ln -s -- "$t" "$obj" || exit 1
       log link "$obj" - - "$t" - restored || exit 1
     elif [[ $typ == worktree ]]; then
