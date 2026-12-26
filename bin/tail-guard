@@ -118,12 +118,14 @@ else:
     heading = lines[last].strip()
     following = lines[last + 1:]
     if heading == "**Дальше**":
-        print("next" if any(re.match(r"^[0-9]+\. ", line) for line in following) else "next empty")
+        content = [line.strip() for line in following if line.strip()]
+        valid = len(content) == 1 and not re.match(r"^(?:[0-9]+[.)]|[-*+])\s", content[0])
+        print("next" if valid else "next empty")
     else:
         print("final" if any(line.startswith("- ") for line in following) else "final empty")
 ' <<< "$text")
   case $heading in
-    'next empty') reason='Дальше requires a numbered line' ;;
+    'next empty') reason='Дальше requires a single owner-decision line without a list' ;;
     'final empty') reason='Финализация requires a bullet line' ;;
   esac
   if [[ -n $reason ]]; then
