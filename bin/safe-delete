@@ -255,10 +255,10 @@ check_resolved(){
   # The tmp route already requires its entire tree to be under /tmp.
   if [[ ${2:-} != link && ! ( $cmd == tmp && $p == /tmp/* ) ]]; then
     roots=/tmp/opencode:/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills:/root/.codex/packages/standalone/releases
-    # Allow only matching first components under /tmp, including their subtrees.
+    # Allow only matching top-level roots under /tmp.
     local tmp_component=${p#/tmp/}
     tmp_component=${tmp_component%%/*}
-    if [[ $p == /tmp/* && ( $tmp_component == safe-delete-test-* || $tmp_component == safe-delete.* ) && $p != */.claude && $p != */.claude/* && $p != */claude-code && $p != */claude-code/* ]]; then
+    if [[ $p == "/tmp/$tmp_component" && ( $tmp_component == safe-delete-test-* || $tmp_component == safe-delete.* ) && $p != */.claude && $p != */.claude/* && $p != */claude-code && $p != */claude-code/* ]]; then
       roots=/tmp/$tmp_component:$roots
     fi
     [[ $file_policy ]] && roots=/root/workspaces:$roots
@@ -273,6 +273,10 @@ check_resolved(){
       done
     fi
     okr=; for r in "${rts[@]}"; do [[ $p == "$r" || $p == "$r"/* ]] && { okr=1; break; }; done
+    # Descendants inherit only an already checked top-level dir operation.
+    if [[ -z ${SAFE_DELETE_ROOTS:-} && $cmd == dir && ${tracked_operation_root:-} == "/tmp/$tmp_component" && $p == "$tracked_operation_root"/* && ( $tmp_component == safe-delete-test-* || $tmp_component == safe-delete.* ) && $p != */.claude && $p != */.claude/* && $p != */claude-code && $p != */claude-code/* ]]; then
+      okr=1
+    fi
     # бэкапы настроек пользователя: 14-дневная копия в BK сохраняет их восстановимыми
     [[ $p == "$HOME"/.claude/settings.json.bak* && $p != "$HOME"/.claude/*/* && -f $p && ! -L $p ]] && okr=1
     [[ $p == "$gdirs"/quarantine-* ]] && okr=1
