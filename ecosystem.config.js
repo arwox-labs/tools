@@ -155,7 +155,7 @@ module.exports = {
       script: '/usr/bin/php',
       args: [
         '-S',
-        '0.0.0.0:20080',
+        '127.0.0.1:20080',
         '-t',
         'public'
       ],
@@ -320,6 +320,7 @@ module.exports = {
       min_uptime: 10000,
       max_restarts: 10,
       exp_backoff_restart_delay: 1000,
+      env: { HOST: '172.17.0.1' },
       error_file: '/root/.pm2/logs/service-dashboard-error.log',
       out_file: '/root/.pm2/logs/service-dashboard-out.log'
     },
@@ -690,7 +691,7 @@ module.exports = {
         'http.server',
         '20081',
         '--bind',
-        '0.0.0.0',
+        '127.0.0.1',
         '--directory',
         '/root/workspaces/projects/support-mvp-landing/dist'
       ],
@@ -742,7 +743,7 @@ module.exports = {
       merge_logs: true,
       script: '/usr/bin/bash',
       interpreter: 'none',
-      args: ['-c', 'PATH=/root/.nvm/versions/node/v24.22.1/bin:$PATH exec npx vite preview --host 0.0.0.0 --port 20333'],
+      args: ['-c', 'PATH=/root/.nvm/versions/node/v24.22.1/bin:$PATH exec npx vite preview --host 172.17.0.1 --port 20333'],
       cwd: '/root/workspaces/projects/arwox-b24-apps/margin-calc',
       exec_mode: 'fork_mode',
       instances: 1,
@@ -817,6 +818,7 @@ module.exports = {
       min_uptime: 10000,
       max_restarts: 10,
       exp_backoff_restart_delay: 1000,
+      env: { HOST: '127.0.0.1' },
       error_file: '/root/.pm2/logs/pdf-decoder-error.log',
       out_file: '/root/.pm2/logs/pdf-decoder-out.log'
     },
@@ -1417,6 +1419,7 @@ module.exports = {
       instances: 1,
       autorestart: true,
       env: {
+        SSO_LISTEN_HOST: '172.17.0.1',
         SSO_LISTEN_PORT: '8790',
         SSO_PUBLIC_BASE_URL: 'https://sso.b244.ru',
         YANDEX_REDIRECT_URI: 'https://sso.b244.ru/callback',
