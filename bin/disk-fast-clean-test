@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+script=/root/workspaces/tools/scripts/disk-rotate.sh
+scratch=$(mktemp -d /tmp/disk-fast-clean.XXXXXX)
+# Retain the isolated fixture for verifier inspection; never delete live caches.
+export SCRATCH="$scratch" SCRIPT="$script"
+python3 - <<'PY'
+import os
+from pathlib import Path
+s = Path(os.environ['SCRIPT']).read_text()
+root = Path(os.environ['SCRATCH'])
+functions = s[s.index('journal_row() {'):s.index('\nbounded_command()')]
+functions += '\n' + s[s.index('fast_cache_clean() {'):s.index('\ncleanup_cache()')]
+for live, name in [('/root/.cache/pdepend', 'pdepend'), ('/tmp/pdepend', 'tmp-pdepend'), ('/root/.npm/_npx', 'npx')]:
+    functions = functions.replace(live, str(root / name))
+(root / 'functions').write_text(functions)
+PY
+source "$scratch/functions"
+RUN_ID=test JOURNAL_MODE=shadow FIXED_COUNT=0 FIXED_MB=0 DEFERRED_COUNT=0
+DENY_LIST=() NEVER_LIST=()
+export DR_DELETIONS_LOG="$scratch/deletions.tsv"
+mkdir -p "$scratch/pdepend/sub" "$scratch/reserve" "$scratch/protected"
+dd if=/dev/zero of="$scratch/pdepend/sub/payload" bs=1M count=8 status=none
+before=$(du -s "$scratch/pdepend" | cut -f1)
+reserve=$(du -s "$scratch/reserve" | cut -f1)
+fast_cache_clean "$scratch/pdepend"
+[ "$(du -s "$scratch/pdepend" | cut -f1)" -lt "$before" ]
+[ "$(du -s "$scratch/reserve" | cut -f1)" = "$reserve" ]
+awk -F '\t' 'NF==10 && $3=="shadow" && $5=="deleted" && $10=="fast-clean" {n++} END {exit n!=1}' "$DR_DELETIONS_LOG"
+rows=$(wc -l < "$DR_DELETIONS_LOG")
+fast_cache_clean "$scratch/pdepend"
+[ "$(wc -l < "$DR_DELETIONS_LOG")" = "$rows" ]
+printf keep > "$scratch/protected/payload"
+ln -s "$scratch/protected" "$scratch/tmp-pdepend"
+if fast_cache_clean "$scratch/tmp-pdepend"; then exit 1; fi
+if fast_cache_clean "$scratch/protected"; then exit 1; fi
+[ -f "$scratch/protected/payload" ]
+printf keep > "$scratch/pdepend/keep"
+DENY_LIST=("$scratch/pdepend/keep")
+if fast_cache_clean "$scratch/pdepend"; then exit 1; fi
+[ -f "$scratch/pdepend/keep" ]
+DENY_LIST=()
+DR_DELETIONS_LOG="$scratch/missing/journal"
+if fast_cache_clean "$scratch/pdepend" 2>/dev/null; then exit 1; fi
+[ -f "$scratch/pdepend/keep" ]
+DR_DELETIONS_LOG="$scratch/deletions.tsv"
+exec 7<"$scratch/pdepend/keep"
+if fast_cache_clean "$scratch/pdepend"; then exit 1; fi
+exec 7<&-
+[ -f "$scratch/pdepend/keep" ]
+printf 'fixture=%s\nPASS\n' "$scratch"
