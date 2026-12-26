@@ -665,17 +665,19 @@ deps_scan(){
   printf '%s\n' "${out[@]:0:5}"
 }
 deps_guard(){
-  local t=$1 line h sub
-  deps=$(deps_scan "$t") || deps=
+  [[ ${ignore_deps:-} == 1 ]] && return 0
+  local t=$1 line= h sub scan_rc=0
+  # Bound the entire advisory scan, including external commands and children.
+  # Pass only its helpers/state; the child must not run deletion or parent traps.
+  deps=$(timeout --kill-after=1 5 bash -c "$(declare -f mkt deps_scan)"$'\n''tmpd=$2; self=$3; deps_scan "$1"' bash "$t" "$tmpd" "$self") || scan_rc=$?
+  if [[ $scan_rc == 124 || $scan_rc == 137 ]]; then
+    echo 'deps: скан прерван по времени' >&2
+    return 0
+  fi
+  [[ $scan_rc == 0 ]] || return 0
   [[ -n $deps ]] || return 0
   sub=${deps%%$'\n'*}; deps=${deps#*$'\n'}
   while IFS= read -r h; do line+="  $h"$'\n'; done <<< "$deps"
-  if [[ -n $ignore_deps ]]; then
-    deps_note=$(sed 's/^/зависимость: /' <<< "$deps" | paste -sd ';')
-    echo "safe-delete: --ignore-deps: $sub используется, зависимости:" >&2
-    printf '%s' "$line" >&2
-    return 0
-  fi
   echo "deps: $t используется: $sub" >&2
   printf '%s' "$line" >&2
   return 0

@@ -10,6 +10,52 @@ export SAFE_DELETE_DEPS_SOURCES="$d/deps-empty"
 outside=$d-outside
 trap 'rm -rf "$d" "$outside"' EXIT
 mkdir -p "$d"
+# Atom 21 exercises only dependency scan latency, never the full suite.
+if [[ ${1:-} == --atom21 ]]; then
+  export SAFE_DELETE_LOCK="$d/atom21.lock"
+  failures=0
+  result21(){
+    if [[ $2 == 0 ]]; then echo "PASS $1"; else echo "FAIL $1: $3"; failures=$((failures+1)); fi
+  }
+  sd21=("$bin/safe-delete" --bk "$d/bk21")
+  mkdir -p "$d/probe-bin" "$d/tree/empty"
+  printf 'public fixture\n' > "$d/tree/public.txt"
+  ln -s public.txt "$d/tree/alias"
+  # A dependency scan reaches crontab even when configured sources are empty.
+  # This probe makes accidental scans observable and deterministically slow.
+  cat > "$d/probe-bin/crontab" <<'PROBE21'
+#!/usr/bin/env bash
+printf 'called\n' >> "$SCAN21_MARKER"
+exec sleep 30
+PROBE21
+  chmod +x "$d/probe-bin/crontab"
+  export SCAN21_MARKER="$d/scan21.called"
+  start21=$SECONDS
+  out21=$(PATH="$d/probe-bin:$PATH" timeout 10 "${sd21[@]}" dir --ignore-deps "$d/tree" 2>&1); rc21=$?
+  elapsed21=$((SECONDS-start21))
+  good21=0
+  [[ $rc21 == 0 && $elapsed21 -lt 10 && ! -e $d/tree && ! -L $d/tree/alias && ! -e $SCAN21_MARKER ]] || good21=1
+  for item21 in "$d/tree/public.txt" "$d/tree/alias" "$d/tree/empty"; do
+    id21=$(awk -F '\t' -v p="$item21" '$3==p && $8=="deleted" {print NR}' "$d/bk21/ledger.tsv" 2>/dev/null)
+    [[ $id21 =~ ^[1-9][0-9]*$ && $out21 == *"удалено: $item21"*"восстановить: safe-delete restore $id21"* ]] || good21=1
+  done
+  result21 dir_ignore_deps_fast "$good21" "rc=$rc21 elapsed=$elapsed21 output=$out21"
+
+  mkdir -p "$d/timeout-tree"
+  start21=$SECONDS
+  out21=$(PATH="$d/probe-bin:$PATH" timeout 10 "${sd21[@]}" dir "$d/timeout-tree" 2>"$d/timeout21.err"); rc21=$?
+  elapsed21=$((SECONDS-start21))
+  err21=$(cat "$d/timeout21.err")
+  good21=1
+  [[ $rc21 == 0 && $elapsed21 -ge 5 && $elapsed21 -lt 10 && ! -e $d/timeout-tree &&
+     -s $SCAN21_MARKER && $err21 == *'deps: скан прерван по времени'* &&
+     $out21 == *'восстановить: safe-delete restore '* ]] && good21=0
+  result21 deps_scan_timeout_not_blocking "$good21" "rc=$rc21 elapsed=$elapsed21 stderr=$err21"
+  echo "atom21: failures=$failures"
+  [[ $failures == 0 ]]
+  exit $?
+fi
+
 # Atom 17b runs only the rollback and configurable-lock acceptance cases.
 if [[ ${1:-} == --atom17b ]]; then
   export SAFE_DELETE_LOCK="$d/atom17b.lock"
