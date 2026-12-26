@@ -258,7 +258,7 @@ check_resolved(){
     # Allow only matching first components under /tmp, including their subtrees.
     local tmp_component=${p#/tmp/}
     tmp_component=${tmp_component%%/*}
-    if [[ $p == /tmp/* && ( $tmp_component == safe-delete-test-* || $tmp_component == safe-delete.* ) ]]; then
+    if [[ $p == /tmp/* && ( $tmp_component == safe-delete-test-* || $tmp_component == safe-delete.* ) && $p != */.claude && $p != */.claude/* && $p != */claude-code && $p != */claude-code/* ]]; then
       roots=/tmp/$tmp_component:$roots
     fi
     [[ $file_policy ]] && roots=/root/workspaces:$roots
