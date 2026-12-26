@@ -10,6 +10,183 @@ export SAFE_DELETE_DEPS_SOURCES="$d/deps-empty"
 outside=$d-outside
 trap 'rm -rf "$d" "$outside"' EXIT
 mkdir -p "$d"
+# Atom 12 runs only its focused acceptance cases.
+if [[ ${1:-} == --atom12 ]]; then
+  failures=0
+  result12(){
+    if [[ $2 == 0 ]]; then echo "PASS $1"; else echo "FAIL $1"; failures=$((failures+1)); fi
+  }
+  sd12=("$bin/safe-delete" --bk "$d/bk12")
+  # Inspect every shell refusal call, including calls inside inline conditions.
+  python3 - "$bin/safe-delete" <<'PY12'
+import re, sys
+s = open(sys.argv[1]).read()
+calls = re.findall(r'\brefuse\s+([^\n]+)', s)
+classes = 'USAGE PATH PROTECTED ROOT TRACKED DEPS CACHE WT LEDGER RESTORE BRANCH REMOTE OPEN_PR'.split()
+assert calls and all(c.split()[0] in classes and ' -- ' in c for c in calls)
+PY12
+  result12 every_refuse_has_class_and_one_route "$?"
+  target12="$d/a space ' quote.key"
+  printf 'public\n' > "$target12"
+  out12=$("${sd12[@]}" file "$target12" 2>&1); rc12=$?
+  route12=${out12##* | route: }
+  good12=1
+  if [[ $rc12 == 2 && $out12 == 'safe-delete: PROTECTED: '* && $out12 == *' | route: '* ]]; then
+    # Parse shell quoting without executing arbitrary output.
+    python3 - "$route12" "$target12" <<'PY12'
+import shlex, sys
+assert shlex.split(sys.argv[1]) == ['safe-delete', 'retain', '--', sys.argv[2]]
+PY12
+    good12=$?
+  fi
+  result12 route_quotes_arguments "$good12"
+  out12=$("${sd12[@]}" check "$target12" 2>&1); rc12=$?
+  good12=1; [[ $rc12 == 2 && $out12 == *'PROTECTED:'*' | route: '* ]] && good12=0
+  result12 check_keeps_route "$good12"
+  out12=$("${sd12[@]}" retain -- "$target12" 2>&1); rc12=$?
+  good12=1; [[ $rc12 == 0 && $out12 == "retained: $target12" && -f $target12 ]] && good12=0
+  result12 retain_keeps_object "$good12"
+  out12=$("${sd12[@]}" file "$d/absent-token.md" 2>&1); rc12=$?
+  good12=1; [[ $rc12 == 0 && $out12 == "уже удалено: $d/absent-token.md" ]] && good12=0
+  result12 missing_token_path_idempotent_ok "$good12"
+  good12=0
+  for name12 in .env absent.pem absent.key secrets/absent; do
+    out12=$("${sd12[@]}" file "$d/$name12" 2>&1); rc12=$?
+    [[ $rc12 == 2 && $out12 == *'PROTECTED:'*' | route: '* ]] || good12=1
+    mkdir -p "$(dirname "$d/$name12")"
+    printf 'public\n' > "$d/$name12"
+    "${sd12[@]}" file "$d/$name12" >/dev/null 2>&1; rc12=$?
+    [[ $rc12 == 2 && -f $d/$name12 ]] || good12=1
+  done
+  result12 missing_protected_path_denied "$good12"
+  ln -s absent "$d/dangling"
+  out12=$("${sd12[@]}" file "$d/dangling" 2>&1); rc12=$?
+  good12=1; [[ $rc12 == 2 && -L $d/dangling && $out12 != *'уже удалено:'* ]] && good12=0
+  result12 dangling_symlink_not_missing "$good12"
+  # Instrument the actual post-scan boundary; the original must survive.
+  race12="$d/race"
+  mkdir "$race12"
+  cp "$bin/secret-gate" "$race12/secret-gate"
+  python3 - "$bin/safe-delete" "$race12/safe-delete" <<'PY12'
+import sys
+s = open(sys.argv[1]).read()
+needle = '      token_unchanged "$p"\n'
+assert needle in s
+s = s.replace(needle, '      printf "changed after scan\\n" >> "$p"\n' + needle, 1)
+open(sys.argv[2], 'w').write(s)
+PY12
+  chmod +x "$race12/safe-delete"
+  good12=0
+  for mode12 in file cache tmp; do
+    mkdir -p "$d/$mode12/.cache"
+    path12="$d/$mode12/.cache/plain.txt"
+    printf 'public fixture\n' > "$path12"
+    out12=$("$race12/safe-delete" --bk "$d/race-bk" "$mode12" "$path12" 2>&1); rc12=$?
+    [[ $rc12 == 2 && -f $path12 && $out12 == *'файл изменился'*' | route: '* ]] || good12=1
+  done
+  result12 scan_copy_same_bytes_changed_denied "$good12"
+  [[ $failures == 0 ]] || exit 1
+  echo 'итог: PASS 8, FAIL 0'
+  exit 0
+fi
+
+# Atom 10 is isolated from the full suite and uses the real global mutex.
+if [[ ${1:-} == --atom10 ]]; then
+  failures=0
+  result10(){
+    if [[ $2 == 0 ]]; then echo "PASS $1"; else echo "FAIL $1"; failures=$((failures+1)); fi
+  }
+  bk10="$d/bk10"
+  out10=$("$bin/safe-delete" --bk "$bk10" file "$d/absent.txt" 2>&1); rc10=$?
+  good10=1
+  [[ $rc10 == 0 && $out10 == "уже удалено: $d/absent.txt" && ! -e $bk10/ledger.tsv ]] && good10=0
+  result10 missing_path_idempotent_ok "$good10"
+
+  tree10="$d/concurrent-tree"
+  mkdir -p "$tree10/sub"
+  printf 'Public fixture\n' > "$tree10/sub/plain.txt"
+  "$bin/safe-delete" --bk "$bk10" dir "$tree10" >"$d/concurrent1.out" 2>&1 & first10=$!
+  "$bin/safe-delete" --bk "$bk10" dir "$tree10" >"$d/concurrent2.out" 2>&1 & second10=$!
+  wait "$first10"; rc_first10=$?
+  wait "$second10"; rc_second10=$?
+  good10=1
+  if [[ $rc_first10 == 0 && $rc_second10 == 0 && ! -e $tree10 ]] &&
+      grep -Fq "уже удалено: $tree10" "$d/concurrent1.out" "$d/concurrent2.out" &&
+      ! grep -Eq 'safe-delete:|No such file' "$d/concurrent1.out" "$d/concurrent2.out"; then good10=0; fi
+  result10 concurrent_dir_delete_both_ok "$good10"
+
+  lock10=/root/workspaces/projects/.agent-work/backup/.safe-delete.lock
+  mkfifo "$d/release10"
+  (
+    exec {held10}>>"$lock10" || exit 1
+    flock -x -w 10 "$held10" || exit 1
+    : >"$d/locked10"
+    read -r -t 10 _ <"$d/release10"
+  ) & holder10=$!
+  for ((poll10=0; poll10<100; poll10++)); do
+    [[ ! -e $d/locked10 ]] || break
+    sleep 0.02
+  done
+  if [[ ! -e $d/locked10 ]]; then
+    wait "$holder10"
+    result10 lock_waits_then_proceeds 1
+  else
+    printf 'Public fixture A\n' >"$d/wait-a.txt"
+    printf 'Public fixture B\n' >"$d/wait-b.txt"
+    "$bin/safe-delete" --bk "$bk10" file "$d/wait-a.txt" >"$d/wait-a.out" 2>&1 & first10=$!
+    "$bin/safe-delete" --bk "$d/other-bk10" file "$d/wait-b.txt" >"$d/wait-b.out" 2>&1 & second10=$!
+    # check/help must finish while both mutations are queued on the mutex.
+    timeout 2 "$bin/safe-delete" --bk "$bk10" check "$d/wait-a.txt" >"$d/check10.out" 2>&1; check10=$?
+    timeout 2 "$bin/safe-delete" --help >"$d/help10.out" 2>&1; help10=$?
+    sleep 0.2
+    blocked10=1
+    if kill -0 "$first10" && kill -0 "$second10" && [[ -f $d/wait-a.txt && -f $d/wait-b.txt ]]; then blocked10=0; fi
+    printf 'release\n' >"$d/release10"
+    wait "$holder10"; holder_rc10=$?
+    wait "$first10"; rc_first10=$?
+    wait "$second10"; rc_second10=$?
+    good10=1
+    if [[ $blocked10 == 0 && $holder_rc10 == 0 && $rc_first10 == 0 && $rc_second10 == 0 &&
+          $check10 == 0 && $help10 == 0 && ! -e $d/wait-a.txt && ! -e $d/wait-b.txt ]]; then good10=0; fi
+    result10 lock_waits_then_proceeds "$good10"
+  fi
+  echo "atom10: failures=$failures"
+  ((failures == 0)); exit $?
+fi
+# Atom 6b: only the 6 requested negative cases; never enters the full suite.
+if [[ ${1:-} == --atom6b ]]; then
+  failures=0
+  export SECRET_GATE_CONF="$d/gate-conf" SECRET_GATE_DIR="$d/gate-source"
+  mkdir -p "$SECRET_GATE_CONF" "$SECRET_GATE_DIR"
+  fake6=$(printf '%s%s%s' 'Zq7xY9' 'mN8pR4' 'tW6vB2')
+  printf 'DUMMY=%s\n' "$fake6" > "$SECRET_GATE_DIR/fake.env"
+  "$bin/secret-gate" build >/dev/null 2>&1 || exit 1
+  for case6 in cache_secret_denied tmp_secret_denied nested_bk_in_tree_denied nested_service_git_denied beads_text_secret_denied db_copy_failed_denied; do
+    root6="$d/$case6/.cache"; bk6="$d/bk-$case6"; command6=cache
+    target6="$root6/plain.txt"; arg6=$root6
+    case $case6 in
+      tmp_secret*) command6=tmp;;
+      nested_bk*) bk6="$root6/backup"; target6="$bk6/keep";;
+      nested_service*) target6="$root6/sub/.git/config";;
+      beads_text*) command6=file; target6="$root6/.beads/config.yaml"; arg6=$target6;;
+      db_copy*) command6=file; target6="$root6/state.db"; arg6=$target6;;
+    esac
+    mkdir -p "${target6%/*}" "$bk6"
+    printf 'Public fixture\n' > "$target6"
+    case $case6 in *secret_denied) printf 'key = "%s"\n' "$fake6" > "$target6";; esac
+    if [[ $case6 == db_copy_failed_denied ]]; then
+      printf '\000binary database\n' > "$target6"
+      printf 'not a directory\n' > "$bk6/files"
+    fi
+    cp -f "$target6" "$d/expected6"
+    out6=$("$bin/safe-delete" --bk "$bk6" "$command6" "$arg6" 2>&1); rc6=$?
+    if [[ $rc6 == 2 && -f $target6 ]] && cmp -s "$target6" "$d/expected6"; then
+      echo "PASS $case6 rc=2 original=preserved"
+    else echo "FAIL $case6 rc=$rc6"; failures=$((failures+1)); fi
+  done
+  echo "atom6b: failures=$failures"
+  (( failures == 0 )); exit $?
+fi
 # Atom 6 has an explicit isolated entry point: never start the full suite.
 if [[ ${1:-} == --atom6 ]]; then
   failures=0

@@ -113,32 +113,27 @@ else
 fi
 rm -f -- "$t6scratch"
 
-# --- T7: parity check <-> delete on the same path (both refuse) ------------
-# ARRANGE: a plain, ignored file covered by the unconditional *.db block.
-# Both `check` and `file` must refuse the probe with the same reason.
-# The probe is disposable: nothing here may ever be deleted for real.
-t7probe="$repo/.agent-work/probe.db"
-mkdir -p -- "${t7probe%/*}"
+# --- T7: .db requires a verified BK copy; hard classes stay forbidden ------
+t7root="$d/t7root"; t7probe="$t7root/probe.db"; t7bk="$d/t7bk"
+mkdir -p "$t7root"
 printf 'probe for T7\n' > "$t7probe"
-# ACT (a) check, (b) delete with an isolated BK
-t7cout=$(SAFE_DELETE_ROOTS="$repo" "$B" check "$t7probe" 2>&1); t7crc=$?
-t7dout=$(SAFE_DELETE_ROOTS="$repo" SAFE_DELETE_BK="$d/bk" "$B" file "$t7probe" 2>&1); t7drc=$?
-test -e "$t7probe"; t7exists=$?
-# ASSERT: same verdict on both sides — rc=2 (refuse(), not fail()=1) and the
-# same reason once each side's own prefix/suffix is stripped. `refused:` is a
-# check-only prefix; the delete path prints the same refuse() text behind
-# "safe-delete: " and appends the route hint, so parity is asserted on the
-# reason text, never on a prefix delete does not emit.
-t7creason=${t7cout#refused: }; t7creason=${t7creason#* — }
-t7dreason=${t7dout#safe-delete: }; t7dreason=${t7dreason% — route: safe-delete --help}
-if [[ $t7crc == 2 && $t7cout == 'refused: '* && $t7drc == 2 && $t7dout == 'safe-delete: '* \
-      && $t7exists == 0 && -n $t7creason && $t7creason == "$t7dreason" ]]; then
-  pass 7 "check rc=2 delete rc=2 verdict=refused+refused reason=$(printf %q "$t7creason") file_gone=no"
-else
-  bad 7 "check rc=$t7crc delete rc=$t7drc file_exists=$([[ $t7exists == 0 ]] && echo yes || echo no); parity_rc=$([[ $t7crc == "$t7drc" ]] && echo yes || echo no) reason_check=$(printf %q "$t7creason") reason_delete=$(printf %q "$t7dreason") out_check=$(printf %q "$t7cout") out_delete=$(printf %q "$t7dout")"
-fi
-rm -f -- "$t7probe"
-rmdir --ignore-fail-on-non-empty -- "${t7probe%/*}" 2>/dev/null
+t7ok=1
+SAFE_DELETE_ROOTS="$t7root" SAFE_DELETE_BK="$t7bk" "$B" check "$t7probe" >/dev/null 2>&1
+a=$?; [[ $a == 2 && -f $t7probe ]] || t7ok=0
+copy="$t7bk/files/$(date +%Y%m%d)/${t7probe#/}"
+mkdir -p "${copy%/*}"; cp -f "$t7probe" "$copy"
+SAFE_DELETE_ROOTS="$t7root" SAFE_DELETE_BK="$t7bk" "$B" check "$t7probe" >/dev/null 2>&1 || t7ok=0
+SAFE_DELETE_ROOTS="$t7root" SAFE_DELETE_BK="$t7bk" "$B" file "$t7probe" >/dev/null 2>&1 || t7ok=0
+[[ ! -e $t7probe ]] && cmp -s "$copy" <(printf 'probe for T7\n') || t7ok=0
+for name in .env private.pem private.key secrets/item; do
+  probe="$t7root/$name"; mkdir -p "${probe%/*}"; printf 'public\n' > "$probe"
+  for operation in check file; do
+    SAFE_DELETE_ROOTS="$t7root" SAFE_DELETE_BK="$t7bk" "$B" "$operation" "$probe" >/dev/null 2>&1
+    rc=$?; [[ $rc == 2 && -f $probe ]] || t7ok=0
+  done
+done
+if [[ $t7ok == 1 ]]; then pass 7 'db requires BK copy; verified copy permits deletion; hard negatives preserved'
+else bad 7 'db backup contract or hard negative failed'; fi
 
 # --- SUMMARY --------------------------------------------------------------
 echo "итог: PASS $ok/7"

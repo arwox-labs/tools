@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-case ${1:-} in -h|--help) echo "usage: safe-delete [--bk <каталог>] init [--fast] <root> | <file|dir|worktree|tmp|cache|link|restore|purge|dup|check|repo-autodelete> <path>… | file|dir [--ignore-deps] <path>… | branch <repo> <branch> [--abandon]  (safely deletes and restores approved files or branches)"; exit 0;; esac
+case ${1:-} in -h|--help) echo "usage: safe-delete [--bk <каталог>] init [--fast] <root> | <file|dir|worktree|tmp|cache|link|restore|purge|dup|check|retain|repo-autodelete> <path>… | file|dir [--ignore-deps] <path>… | branch <repo> <branch> [--abandon]  (safely deletes and restores approved files or branches)"; exit 0;; esac
 default_bk=/root/workspaces/projects/.agent-work/backup
 BK=${SAFE_DELETE_BK:-$default_bk}
 GH=${SAFE_DELETE_GH:-true}
@@ -24,7 +24,14 @@ log_n=
 log(){ { flock -x 9 || return 1; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$@" >>"$led" || return 1; log_n=$(wc -l <"$led"); log_n=${log_n//[[:space:]]/}; } 9>>"$led.lock"; }
 log_batch(){ local r; { flock -x 9 || return 1; local n; : >>"$led" || return 1; if [[ -n ${deps_note:-} ]]; then for r in "$@"; do printf '%s\t%s\n' "$r" "$deps_note" >>"$led" || return 1; done; else printf '%s\n' "$@" >>"$led" || return 1; fi; n=$(wc -l <"$led") || return 1; n=${n//[[:space:]]/}; log_n=$((n-${#@}+1)); } 9>>"$led.lock"; }
 fail(){ echo "safe-delete: $*" >&2; exit 1; }
-refuse(){ local m=$*; [[ $m == *'— route: '* ]] || m+=" — route: safe-delete --help"; echo "safe-delete: $m" >&2; exit 2; }
+refuse(){
+  local class=$1 reason=$2 route
+  shift 2
+  [[ ${1:-} != -- ]] || shift
+  printf -v route '%q ' "$@"
+  printf 'safe-delete: %s: %s | route: %s\n' "$class" "$reason" "${route% }" >&2
+  exit 2
+}
 mkt(){ tf=$(mktemp "$tmpd/XXXXXXXX") || return 1; }
 repo_of(){ local u=$1; u=${u%.git}; [[ $u =~ ([^/:]+)/([^/]+)$ ]] && echo "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"; }
 proc_state(){ local s; s=$(<"$1") || return 1; s=${s##*) }; s=${s%% *}; printf %s "$s"; }
@@ -91,7 +98,7 @@ git_batch(){
   done
 }
 check_path(){
-  if [[ ${2:-} == link ]]; then p=$1; else p=$(realpath -e -- "$1") || refuse "нет пути: $1"; fi
+  if [[ ${2:-} == link ]]; then p=$1; else p=$(realpath -e -- "$1") || refuse PATH "нет пути: $1" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
   check_resolved "$p" "${2:-}" "$1"
 }
 client_tracked_ok(){
@@ -169,24 +176,49 @@ named_path_ok(){
 }
 check_protected_components(){
   local p=$1 operation_root=$2
+  [[ $p != "$BK" && $p != "$BK"/* && $p != "$default_bk" && $p != "$default_bk"/* ]] || refuse PROTECTED "файл под BK: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  if [[ /$p/ == */.git/* ]]; then
+    [[ -n $allow_git_under && ( $p == "$allow_git_under/.git" || $p == "$allow_git_under/.git/"* ) ]] ||
+      [[ $cmd == worktree && $p == "$operation_root/.git" && -f $p && ! -L $p ]] || refuse PROTECTED "служебный .git: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  fi
+  [[ $p != "$self" && $p != /etc/claude-code && $p != /etc/claude-code/* && $p != "$HOME/.ssh" && $p != "$HOME/.ssh/"* && $p != "$HOME"/.claude/settings*.json ]] || refuse PROTECTED "запрещённый путь: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  case $p in "$HOME"/.config/gh|"$HOME"/.config/gh/*|"$HOME"/.config/yandex-cloud|"$HOME"/.config/yandex-cloud/*|"$HOME"/.config/gcloud|"$HOME"/.config/gcloud/*|/root/workspaces/git-dirs/*.git|/root/workspaces/git-dirs/*.git/*) refuse PROTECTED "запрещённый путь: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}";; esac
   case "/$p/" in
-    */*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*) refuse "запрещённый путь: $p";;
+    */*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*) refuse PROTECTED "запрещённый путь: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}";;
   esac
   if [[ /$p/ == */.env*/* ]]; then
-    [[ /${p%/*}/ != */.env*/* ]] && tracked_head_ok "$p" "$operation_root" || refuse "запрещённый путь: $p"
+    [[ /${p%/*}/ != */.env*/* ]] && tracked_head_ok "$p" "$operation_root" || refuse PROTECTED "запрещённый путь: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   fi
-  # Repository metadata names are ordinary data; global credentials stay hard.
+  # Only inactive standalone releases bypass global .codex protection;
+  # codex_release_ok excludes current and all other .codex data.
   if [[ $p == "$HOME/.codex" || $p == "$HOME/.codex/"* ]]; then
-    codex_release_ok "$p" || refuse "запрещённый сегмент: $p"
+    codex_release_ok "$p" || refuse PROTECTED "запрещённый сегмент: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   fi
+}
+check_missing(){
+  local candidate p
+  for candidate in "$1" "$(realpath -ms -- "$1")" "$(realpath -m -- "$1")"; do
+    case /$candidate/ in
+      */.env*/*|*/*.pem/*|*/*.key/*|*/auth.json/*|*/hosts.yml/*|*/credentials*/*|*/secrets/*|*/hh-scoring/*)
+        refuse PROTECTED "запрещённый путь: $candidate" -- safe-delete retain -- "$1";;
+    esac
+    p=$candidate
+    check_protected_components "$candidate" "$candidate"
+  done
 }
 check_tree(){
   local t=$1 operation_root=${2:-${tracked_operation_root:-$1}} e p tf
   [[ -d $t && ! -L $t ]] || return 0
   mkt || exit 1
-  find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
+  find "$t" -depth -print0 >"$tf" || refuse PATH "неполный обход: $t" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   while IFS= read -r -d '' e; do
     check_protected_components "$e" "$operation_root"
+    if [[ -L $e ]]; then
+      local target
+      target=$(realpath -e -- "$e") || refuse PATH "неразрешимая ссылка: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      [[ $target == "$operation_root" || $target == "$operation_root"/* ]] || refuse PATH "ссылка вне дерева: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      check_protected_components "$target" "$operation_root"
+    fi
     if [[ -f $e && ! -L $e && ${e##*/} == *token* ]]; then
       if tracked_head_ok "$e" "$operation_root"; then continue; fi
       check_resolved "$e" "" "$e" "$operation_root"
@@ -198,9 +230,9 @@ check_resolved(){
   local file_policy= roots r okr seg raw=${3:-$1} operation_root=${4:-${tracked_operation_root:-$1}}
   local -a rts
   [[ $cmd == file || $cmd == check ]] && file_policy=1
-  [[ $p == /etc/claude-code || $p == /etc/claude-code/* || $p == "$HOME"/.ssh || $p == "$HOME"/.ssh/* || $p == "$HOME"/.claude/settings*.json ]] && refuse "запрещённый путь: $p"
+  [[ $p == /etc/claude-code || $p == /etc/claude-code/* || $p == "$HOME"/.ssh || $p == "$HOME"/.ssh/* || $p == "$HOME"/.claude/settings*.json ]] && refuse PROTECTED "запрещённый путь: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   local gdirs=/root/workspaces/git-dirs
-  [[ $p == "$gdirs"/* && ${p#"$gdirs"/}/ == *.git/* ]] && refuse "запрещённый сегмент: $p"
+  [[ $p == "$gdirs"/* && ${p#"$gdirs"/}/ == *.git/* ]] && refuse PROTECTED "запрещённый сегмент: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   # The tmp route already requires its entire tree to be under /tmp.
   if [[ ${2:-} != link && ! ( $cmd == tmp && $p == /tmp/* ) ]]; then
     roots=/tmp/opencode:/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills:/root/.codex/packages/standalone/releases
@@ -210,55 +242,64 @@ check_resolved(){
     if [[ -n ${SAFE_DELETE_ROOTS:-} ]]; then
       for r in "${rts[@]}"; do
         [[ $r == /tmp/* ]] && continue
-        [[ $file_policy ]] || refuse "корень не под /tmp: $r"
+        [[ $file_policy ]] || refuse ROOT "корень не под /tmp: $r" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         [[ $r == /root/workspaces || $r == /root/workspaces/* ]] && continue
-        refuse "недопустимый корень: $r"
+        refuse ROOT "недопустимый корень: $r" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       done
     fi
     okr=; for r in "${rts[@]}"; do [[ $p == "$r" || $p == "$r"/* ]] && { okr=1; break; }; done
     # бэкапы настроек пользователя: 14-дневная копия в BK сохраняет их восстановимыми
     [[ $p == "$HOME"/.claude/settings.json.bak* && $p != "$HOME"/.claude/*/* && -f $p && ! -L $p ]] && okr=1
     [[ $p == "$gdirs"/quarantine-* ]] && okr=1
-    [[ $okr ]] || refuse "вне разрешённых корней: $p"
+    [[ $okr ]] || refuse ROOT "вне разрешённых корней: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   fi
   for seg in secrets hh-scoring .git; do
     [[ $seg == .codex ]] && codex_release_ok "$p" && continue
     [[ $seg == .git && -n ${allow_git_under:-} && ( $p == "$allow_git_under" || $p == "$allow_git_under"/* ) ]] && continue
     [[ -n ${allow_tracked_under:-} && " $allow_tracked_segs " == *" $seg "* && ( $p == "$allow_tracked_under/$seg" || $p == "$allow_tracked_under/$seg"/* ) ]] && continue
-    [[ $p == */"$seg" || $p == */"$seg"/* ]] && refuse "запрещённый сегмент: $p"
+    [[ $p == */"$seg" || $p == */"$seg"/* ]] && refuse PROTECTED "запрещённый сегмент: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   done
-  [[ $p == "$BK" || $p == "$BK"/* ]] && refuse "файл под $BK: $p"
+  [[ $p == "$BK" || $p == "$BK"/* ]] && refuse PROTECTED "файл под $BK: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   if [[ $file_policy ]]; then
-    [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse "файл под $default_bk: $p"
+    [[ $p == "$default_bk" || $p == "$default_bk"/* ]] && refuse PROTECTED "файл под $default_bk: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   fi
-  [[ $p == "$self" ]] && refuse "запрещённый файл: $p"
+  [[ $p == "$self" ]] && refuse PROTECTED "запрещённый файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   check_protected_components "$p" "$operation_root"
-  case $p in "$HOME"/.config/gh|"$HOME"/.config/gh/*|"$HOME"/.config/yandex-cloud|"$HOME"/.config/yandex-cloud/*|"$HOME"/.config/gcloud|"$HOME"/.config/gcloud/*) refuse "запрещённый сегмент: $p";; esac
+  case $p in "$HOME"/.config/gh|"$HOME"/.config/gh/*|"$HOME"/.config/yandex-cloud|"$HOME"/.config/yandex-cloud/*|"$HOME"/.config/gcloud|"$HOME"/.config/gcloud/*) refuse PROTECTED "запрещённый сегмент: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}";; esac
   if [[ $raw != "$p" && ( ${raw##*/} == *token* || ${p##*/} == *token* || $raw == */ ) ]]; then
     local lexical
-    lexical=$(realpath -ms -- "$raw") || refuse "нет пути: $raw"
+    lexical=$(realpath -ms -- "$raw") || refuse PATH "нет пути: $raw" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     if [[ $lexical != "$p" ]] &&
       [[ $lexical == */.agent-work/* && ${lexical##*/} == *token* ||
          $p == */.agent-work/* && ${p##*/} == *token* ]]; then
-      refuse "запрещённый симлинк: $raw"
+      refuse PROTECTED "запрещённый симлинк: $raw" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     fi
   fi
   case ${raw##*/} in
-    .env*) [[ ! -L $raw ]] || refuse "запрещённый симлинк: $raw";;
+    .env*) [[ ! -L $raw ]] || refuse PROTECTED "запрещённый симлинк: $raw" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}";;
   esac
+  if [[ $cmd == check && $p == *.db ]] && ! tracked_head_ok "$p" "$operation_root"; then
+    local backup verified=
+    if [[ -d $BK/files ]]; then
+      while IFS= read -r -d '' backup; do
+        cmp -s -- "$p" "$backup" && { verified=1; break; }
+      done < <(find "$BK/files" -type f -path "*/${p#/}*" -print0)
+    fi
+    [[ $verified ]] || refuse PATH "нет подтверждённой копии в BK: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  fi
   case ${p##*/} in
-    .env*) tracked_head_ok "$p" "$operation_root" || refuse "запрещённый файл: $p";;
+    .env*) tracked_head_ok "$p" "$operation_root" || refuse PROTECTED "запрещённый файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}";;
     *token*)
       tracked_head_ok "$p" "$operation_root" && return 0
       [[ -d $p && ! -L $p ]] && return 0
       if [[ -z ${token_snapshot[$p]:-} ]]; then
         mkt || exit 1
-        inventory token "$p" "$tf" code || refuse "запрещённый файл: $p"
+        inventory token "$p" "$tf" code || refuse PROTECTED "запрещённый файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         token_snapshot[$p]=$tf
       fi;;
   esac
 }
-client_pinned(){ local p; for p in "${client_pins[@]}"; do [[ -d $p || -n ${gblob[$p]:-} ]] || refuse "запрещённый сегмент: $p"; done; }
+client_pinned(){ local p; for p in "${client_pins[@]}"; do [[ -d $p || -n ${gblob[$p]:-} ]] || refuse PROTECTED "запрещённый сегмент: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; done; }
 inventory(){
   local template_paths= candidate root
   # Rebuild the allowlist for each inventory call; never trust caller-provided env.
@@ -450,12 +491,12 @@ resolve_all(){
   local r
   mkt || exit 1; printf '%s\0' "$@" | xargs -0 -r realpath -e -z -- >"$tf"
   while IFS= read -r -d '' r; do rs+=("$r"); done <"$tf"
-  (( ${#rs[@]} == $# )) || refuse "нет пути"
+  (( ${#rs[@]} == $# )) || refuse PATH "нет пути" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
 }
 token_unchanged(){
   local path=$1
   [[ -f $path && ! -L $path && -n ${token_snapshot[$path]:-} ]] && cmp -s -- "$path" "${token_snapshot[$path]}" ||
-    refuse "файл изменился между проверкой и удалением: $path"
+    refuse PATH "файл изменился между проверкой и удалением: $path" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
 }
 token_recheck_tree(){
   local t=$1 e tf
@@ -464,7 +505,7 @@ token_recheck_tree(){
   fi
   [[ -d $t && ! -L $t ]] || return 0
   mkt || exit 1
-  find "$t" -depth -print0 >"$tf" || refuse "неполный обход: $t"
+  find "$t" -depth -print0 >"$tf" || refuse PATH "неполный обход: $t" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   while IFS= read -r -d '' e; do
     if [[ -n ${token_snapshot[$e]:-} || ( -f $e && ! -L $e && ${e##*/} == *token* ) ]]; then
       tracked_head_ok "$e" "${tracked_operation_root:-$t}" || token_unchanged "$e"
@@ -472,13 +513,34 @@ token_recheck_tree(){
   done <"$tf"
 }
 batch_delete(){
-  local p c d k i=0 gi=0 ci=0 gstart=0 dstart=0 a b same ref repo rec stamp lts cdir
+  local gate_rc must_copy p c d k i=0 gi=0 ci=0 gstart=0 dstart=0 a b same ref repo rec stamp lts cdir
   local -a pins=() cps=() fresh=() devs=() ss=() ds=() bs=() hs=() hd=() bl=()
   local -A upd=() gref=() copy=() out=()
   (($#)) || return 0
+  # All text copy candidates pass the gate before any backup mutation.
+  for p in "$@"; do
+    check_protected_components "$p" "${tracked_operation_root:-$p}"
+    must_copy=
+    case /$p/ in */.beads/*|*/.repowise*/*|*/*.db/|*/*token*/) must_copy=1;; esac
+    if [[ -n $force_copy || -n $must_copy || -z ${gblob[$p]:-} ]]; then
+      if [[ -z ${token_snapshot[$p]:-} ]]; then
+        mkt || return 1
+        cp -p -- "$p" "$tf" || refuse PATH "не прочитан файл: $p" -- safe-delete retain -- "$p"
+        token_snapshot[$p]=$tf
+      fi
+      LC_ALL=C grep -Iq . -- "${token_snapshot[$p]}"; gate_rc=$?
+      (( gate_rc < 2 )) || refuse PATH "не прочитан файл: $p" -- safe-delete retain -- "$p"
+      if [[ $gate_rc == 0 || ! -s ${token_snapshot[$p]} ]]; then
+        /root/workspaces/tools/bin/secret-gate text - <"${token_snapshot[$p]}" >/dev/null 2>&1 || refuse PROTECTED "secret-gate: $p" -- safe-delete retain -- "$p"
+      fi
+      token_unchanged "$p"
+    fi
+  done
   stamp=$(date +%Y%m%d%H%M%S%N); lts=$(date +%Y-%m-%dT%H:%M:%S)
   for p in "$@"; do
-    if [[ -z $force_copy && -z ${token_snapshot[$p]:-} && -n ${gblob[$p]:-} ]]; then
+    must_copy=
+    case /$p/ in */.beads/*|*/.repowise*/*|*/*.db/|*/*token*/) must_copy=1;; esac
+    if [[ -z $force_copy && -z $must_copy && -z ${token_snapshot[$p]:-} && -n ${gblob[$p]:-} ]]; then
       ref="refs/safe-delete/$stamp-$i-${gblob[$p]:0:12}"; repo=${grepo[$p]}
       upd[$repo]+="create $ref ${gblob[$p]}"$'\n'; gref[$p]=$ref; pins+=("$p")
     else cps+=("$p"); fi
@@ -497,7 +559,12 @@ batch_delete(){
         # Only the private, scanned snapshot may enter the backup.
         token_unchanged "$p"
         mkdir -p -- "${c%/*}" || return 1
-        c=$(mktemp -- "$c.XXXXXXXX") || return 1
+        if [[ -f $c && ! -L $c ]] && cmp -s -- "${token_snapshot[$p]}" "$c"; then
+          # Detach a previous hardlink before replacing it with scanned bytes.
+          rm -f -- "$c" || return 1
+        elif [[ -e $c || -L $c ]]; then
+          c=$(mktemp -- "$c.XXXXXXXX") || return 1
+        fi
         cp -p -- "${token_snapshot[$p]}" "$c" || return 1
       elif [[ -e $c || -L $c ]]; then
         [[ $c -ef $p ]] || { c="$c.$(date +%H%M%S%N)"; mkdir -p "$(dirname -- "$c")" && cp -p -- "$p" "$c" || return 1; }
@@ -516,7 +583,7 @@ batch_delete(){
     mkt || return 1; printf '%s\0' "${ds[@]}" | xargs -0 -r -n 200 sha256sum -z -- >"$tf"; mapfile -d '' hd <"$tf"
     for k in "${!ss[@]}"; do
       a=${hs[k]:-}; b=${hd[k]:-}
-      [[ -n $b && ${a:0:64} == "${b:0:64}" ]] || fail "копия не совпала: ${ss[k]}"
+      [[ -n $b && ${a:0:64} == "${b:0:64}" ]] || refuse PATH "копия не совпала: ${ss[k]}" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       bs+=("${b:0:64}")
     done
     for k in "${!ss[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" file "${ss[k]}" - - "${ds[k]}" "${bs[k]}" backup-ok; bl+=("$rec"); done
@@ -528,7 +595,7 @@ batch_delete(){
     if [[ -n ${token_snapshot[$p]:-} ]]; then token_unchanged "$p"; fi
     if [[ -n ${client_override_blob[$p]:-} ]]; then
       repo=$allow_client_tracked_top; rel=${p#"$repo"/}
-      git -C "$repo" diff --quiet HEAD -- "$rel" || refuse "файл изменился между проверкой и удалением: $p"
+      git -C "$repo" diff --quiet HEAD -- "$rel" || refuse PATH "файл изменился между проверкой и удалением: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     fi
   done
   printf '%s\0' "$@" | xargs -0 -r rm -f -- || return 1
@@ -632,32 +699,48 @@ tracked_in(){
   [[ -n $(git -C "$root" ls-files -z -- "$rel") ]]
 }
 cache_del(){
-  local p lts rec recheck_tokens=1
-  local -a bl=()
+  local p e list saved_force=$force_copy
+  local -a leaves=()
   (($#)) || return 0
-  for p in "$@"; do check_tree "$p"; done
-  for p in "$@"; do token_recheck_tree "$p"; done
-  rm -r -- "$@" || return 1
-  lts=$(date +%Y-%m-%dT%H:%M:%S)
-  for p in "$@"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" cache "$p" - - - - deleted; bl+=("$rec"); done
-  log_batch "${bl[@]}" || return 1
-  for p in "$@"; do echo "удалено: $p | основание: кэш, без копии"; done
+  for p in "$@"; do
+    check_protected_components "$p" "$p"
+    check_tree "$p"
+    mkt || refuse PATH "не создан список: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; list=$tf
+    find "$p" -depth -print0 >"$list" || refuse PATH "неполный обход: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    while IFS= read -r -d '' e; do
+      [[ ! -L $e ]] || refuse CACHE "симлинк в cache/tmp: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      if [[ -f $e ]]; then leaves+=("$e")
+      elif [[ ! -d $e ]]; then refuse PATH "не обычный файл: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
+    done <"$list"
+  done
+  force_copy=1
+  batch_delete "${leaves[@]}" || refuse PATH "копия не подтверждена" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  force_copy=$saved_force
+  for p in "$@"; do
+    [[ ! -d $p ]] || find "$p" -depth -type d -empty -delete || return 1
+  done
 }
-[[ $# -ge 1 ]] || refuse 'usage: safe-delete [--bk <каталог>] <file|dir|worktree|tmp|cache|link|restore|purge|dup|repo-autodelete> <path>… | file|dir [--ignore-deps] <path>… | branch <repo> <branch>'
-if [[ $1 == --bk ]]; then [[ $# -ge 3 ]] || refuse 'usage'; BK=$2; shift 2; fi
+
+[[ $# -ge 1 ]] || refuse USAGE 'usage: safe-delete [--bk <каталог>] <file|dir|worktree|tmp|cache|link|restore|purge|dup|repo-autodelete> <path>… | file|dir [--ignore-deps] <path>… | branch <repo> <branch>' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+if [[ $1 == --bk ]]; then [[ $# -ge 3 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; BK=$2; shift 2; fi
 cmd=$1; shift
+if [[ $cmd == retain ]]; then
+  [[ ${1:-} != -- ]] || shift
+  [[ $# == 1 ]] || refuse USAGE 'usage: safe-delete retain -- <path>' -- safe-delete --help
+  printf 'retained: %s\n' "$1"
+  exit 0
+fi
 BK=$(realpath -m -- "$BK") || exit 1
 default_bk=$(realpath -m -- "$default_bk") || exit 1
 led=$BK/ledger.tsv
-if [[ $cmd != check ]]; then mkdir -p -- "$BK" || exit 1; fi
 ignore_deps=; deps_note=
 args=()
 for a in "$@"; do
   if [[ $a == --ignore-deps && ( $cmd == file || $cmd == dir ) ]]; then ignore_deps=1; else args+=("$a"); fi
 done
 set -- "${args[@]}"
-if [[ ( $cmd == file || $cmd == dir ) && $ignore_deps && $# -eq 0 ]]; then refuse 'usage'; fi
-if [[ -n ${SAFE_DELETE_SANDBOX:-} ]]; then [[ $SAFE_DELETE_SANDBOX == /tmp/* ]] || refuse "корень не под /tmp: $SAFE_DELETE_SANDBOX"; fi
+if [[ ( $cmd == file || $cmd == dir ) && $ignore_deps && $# -eq 0 ]]; then refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
+if [[ -n ${SAFE_DELETE_SANDBOX:-} ]]; then [[ $SAFE_DELETE_SANDBOX == /tmp/* ]] || refuse ROOT "корень не под /tmp: $SAFE_DELETE_SANDBOX" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
 if [[ ( $cmd == dir || $cmd == worktree ) && $# -gt 1 ]]; then
   ok_n=0; failed_n=0
   for a in "$@"; do if "$self" --bk "$BK" "$cmd" "$a"; then ok_n=$((ok_n+1)); else failed_n=$((failed_n+1)); fi; done
@@ -665,6 +748,36 @@ if [[ ( $cmd == dir || $cmd == worktree ) && $# -gt 1 ]]; then
   if ((failed_n == 0)); then exit 0; fi
   exit 2
 fi
+
+# The multi-path dispatcher above owns no lock: each child acquires it once.
+# Use the canonical backup root even when --bk selects a different ledger.
+case "$cmd" in file|dir|worktree|tmp|cache|link|restore|purge|branch)
+  mkdir -p -- "$default_bk" || exit 1
+  exec {operation_lock}>>"$default_bk/.safe-delete.lock" || exit 1
+  flock -x -w 600 "$operation_lock" || refuse PATH 'занято другим запуском' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+esac
+if [[ $cmd != check ]]; then mkdir -p -- "$BK" || exit 1; fi
+
+# Resolve again only after acquiring the mutex; another invocation may have
+# removed an argument while we waited. Dangling symlinks are still objects.
+case "$cmd" in file|dir|worktree|tmp|cache|link)
+  args=(); missing_n=0
+  for a in "$@"; do
+    if [[ $cmd == file && $a == --allow-client-tracked-top=* ]]; then
+      args+=("$a"); continue
+    fi
+    if [[ ! -e $a && ! -L $a ]]; then
+      p=$(realpath -m -- "$a") || refuse PATH "нет пути: $a" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      # Absence never grants an exception to the protected-path policy.
+      check_missing "$a"
+      [[ $cmd != tmp || ( $p == /tmp/* && $p != /tmp ) ]] || refuse ROOT "вне /tmp: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      printf 'уже удалено: %s\n' "$a"
+      missing_n=$((missing_n+1))
+    else args+=("$a"); fi
+  done
+  set -- "${args[@]}"
+  if ((missing_n > 0 && $# == 0)); then exit 0; fi
+esac
 
 case "$cmd" in file|dir|worktree|cache|tmp|link|dup)
   if compgen -G "$BK/inventory-*.json" >/dev/null; then inventory advise "$@" || echo 'safe-delete: inventory advisory unavailable; manual refresh: safe-delete init <root>' >&2; fi
@@ -676,47 +789,47 @@ if [[ $cmd == file && $# -eq 1 && -d $1 && ! -L $1 ]]; then
   echo 'маршрут: dir'
 fi
 if [[ $cmd == dir ]]; then
-  [[ $# -eq 1 ]] || refuse 'usage'
+  [[ $# -eq 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   allow_client_wt=1
   check_path "$1"
   dir=$p
   tracked_operation_root=$dir
-  [[ -d $dir ]] || refuse "не каталог: $dir"
+  [[ -d $dir ]] || refuse PATH "не каталог: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   deps_guard "$dir"
   git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || git_dir=
   git_common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || git_common=
   if [[ -n $git_dir && -n $git_common && $git_dir != "$git_common" ]]; then
     [[ -f $dir/.git && ! -L $dir/.git && $(git -C "$dir" rev-parse --show-toplevel) == "$dir" ]] ||
-      refuse "не корень linked worktree: $dir"
+      refuse ROOT "не корень linked worktree: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     mkt || exit 1
-    git -C "$dir" worktree list --porcelain -z >"$tf" || refuse "не получен список worktree: $dir"
-    grep -zFxq -- "worktree $dir" "$tf" || refuse "worktree не зарегистрирован: $dir"
+    git -C "$dir" worktree list --porcelain -z >"$tf" || refuse WT "не получен список worktree: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    grep -zFxq -- "worktree $dir" "$tf" || refuse WT "worktree не зарегистрирован: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     worktree_from_dir=1
     cmd=worktree
     set -- "$dir"
   elif [[ -L $dir/.git || -f $dir/.git || $(git -C "$dir" rev-parse --is-bare-repository 2>/dev/null) == true ]]; then
-    refuse "запрещённый сегмент: $dir"
+    refuse PROTECTED "запрещённый сегмент: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   fi
 fi
 require_clean_worktree(){
   local status
   status=$(git -C "$wt" status --porcelain --untracked-files=all --ignored --ignore-submodules=none) ||
-    refuse "не получен статус worktree: $wt"
-  [[ -z $status ]] || refuse "worktree содержит изменения: $wt"
+    refuse WT "не получен статус worktree: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  [[ -z $status ]] || refuse WT "worktree содержит изменения: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
   # Git status can hide changes to entries marked assume-unchanged or skip-worktree.
   mkt || exit 1
-  git -C "$wt" ls-files -v -z >"$tf" || refuse "не получен индекс worktree: $wt"
-  if grep -zEq '^[Sa-z] ' "$tf"; then refuse "индекс worktree скрывает изменения: $wt"; fi
+  git -C "$wt" ls-files -v -z >"$tf" || refuse WT "не получен индекс worktree: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+  if grep -zEq '^[Sa-z] ' "$tf"; then refuse WT "индекс worktree скрывает изменения: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
 }
 case "$cmd" in
   check)
-    [[ $# -ge 1 ]] || refuse 'usage: safe-delete check <path>…'
+    [[ $# -ge 1 ]] || refuse USAGE 'usage: safe-delete check <path>…' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     rc=0
     for arg in "$@"; do
       if out=$( check_path "$arg" 2>&1 >/dev/null ); then
         printf 'ok: %s\n' "$arg"
       else
-        out=${out#safe-delete: }; out=${out% — route: safe-delete --help}; out=${out%$'\n'}
+        out=${out%$'\n'}
         printf 'refused: %s — %s\n' "$arg" "$out" >&2
         rc=2
       fi
@@ -725,13 +838,13 @@ case "$cmd" in
   init)
     inventory_mode=full
     if [[ ${1:-} == --fast ]]; then inventory_mode=fast; shift; fi
-    [[ $# -eq 1 ]] || refuse 'usage: safe-delete init [--fast] <root>'
-    check_path "$1"; [[ -d $p ]] || refuse "not a directory: $p"
+    [[ $# -eq 1 ]] || refuse USAGE 'usage: safe-delete init [--fast] <root>' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    check_path "$1"; [[ -d $p ]] || refuse PATH "not a directory: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     inventory "$inventory_mode" "$1" "$p"
     exit $?
     ;;
   repo-autodelete)
-    [[ $# -ge 1 ]] || refuse 'usage'; repo=$1
+    [[ $# -ge 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; repo=$1
     old=$(gh repo view "$repo" --json deleteBranchOnMerge -q .deleteBranchOnMerge) || exit 1
     log repo "$repo" - - "deleteBranchOnMerge=$old" - start
     gh repo edit "$repo" --delete-branch-on-merge || exit 1
@@ -740,19 +853,19 @@ case "$cmd" in
     exit 1
     ;;
   file)
-    [[ $# -ge 1 ]] || refuse 'usage'
+    [[ $# -ge 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     file_args=()
     for a in "$@"; do
       if [[ $a == --allow-client-tracked-top=* ]]; then
-        [[ -z $allow_client_tracked_top ]] || refuse 'повторный --allow-client-tracked-top'
+        [[ -z $allow_client_tracked_top ]] || refuse PATH 'повторный --allow-client-tracked-top' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         v=${a#*=}
-        [[ -d $v ]] || refuse "не каталог: $v"
-        [[ $(git -C "$v" rev-parse --show-toplevel 2>/dev/null) == "$v" ]] || refuse "не корень git-репозитория: $v"
+        [[ -d $v ]] || refuse PATH "не каталог: $v" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+        [[ $(git -C "$v" rev-parse --show-toplevel 2>/dev/null) == "$v" ]] || refuse ROOT "не корень git-репозитория: $v" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         allow_client_tracked_top=$v
       else file_args+=("$a"); fi
     done
     set -- "${file_args[@]}"
-    [[ $# -ge 1 ]] || refuse 'usage'
+    [[ $# -ge 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     allow_client_wt=1
     [[ -z $allow_client_tracked_top ]] || allow_client_tracked=1
     resolve_all "$@"
@@ -761,63 +874,57 @@ case "$cmd" in
       p=${rs[i]}; i=$((i+1))
       tracked_operation_root=$(git -C "${p%/*}" rev-parse --show-toplevel 2>/dev/null) || tracked_operation_root=${p%/*}
       check_resolved "$p" "" "$raw" "$tracked_operation_root"
-      [[ -f $p ]] || refuse "не обычный файл: $p"
+      [[ -f $p ]] || refuse PATH "не обычный файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p"); [[ -L $raw ]] && nolink[$p]=1
       deps_guard "$p"
     done
     git_batch "${paths[@]}" || exit 1
     client_pinned
-    batch_delete "${paths[@]}" || exit 1
+    batch_delete "${paths[@]}" || refuse PATH "копия не подтверждена" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     exit 0
     ;;
   cache)
-    [[ $# -ge 1 ]] || refuse 'usage'
+    [[ $# -ge 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     mkt || exit 1; realpath -e -z -- "$@" >"$tf"; mapfile -d '' rs <"$tf"
-    (( ${#rs[@]} == $# )) || { for a in "$@"; do [[ -e $a ]] || refuse "нет пути: $a"; done; refuse "нет пути"; }
+    (( ${#rs[@]} == $# )) || { for a in "$@"; do [[ -e $a ]] || refuse PATH "нет пути: $a" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; done; refuse PATH "нет пути" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; }
     declare -A seen=(); cps=()
     for p in "${rs[@]}"; do
       [[ ${seen[$p]:-} ]] && continue
       if [[ -f $p && ! -L $p && ${p##*/} == *token* && $p != */.agent-work/* ]]; then
-        refuse "запрещённый файл: $p"
+        refuse PROTECTED "запрещённый файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       fi
-      seen[$p]=1; check_resolved "$p"; is_cache "$p" || refuse "не кэш: $p"
-      tracked_in "$p" && refuse "кэш под git: $p"
+      seen[$p]=1; check_resolved "$p"; is_cache "$p" || refuse CACHE "не кэш: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      tracked_in "$p" && refuse CACHE "кэш под git: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       cps+=("$p")
     done
     cache_del "${cps[@]}" || exit 1
     exit 0
     ;;
   tmp)
-    [[ $# -ge 1 ]] || refuse 'usage'
+    [[ $# -ge 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     declare -A seen=(); paths=()
     for raw in "$@"; do
       link_path=$raw
       while [[ $link_path == */ ]]; do link_path=${link_path%/}; done
       if [[ -L $link_path ]]; then
-        lexical=$(realpath -ms -- "$link_path") || refuse "нет пути: $raw"
-        resolved=$(realpath -m -- "$link_path") || refuse "нет пути: $raw"
+        lexical=$(realpath -ms -- "$link_path") || refuse PATH "нет пути: $raw" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+        resolved=$(realpath -m -- "$link_path") || refuse PATH "нет пути: $raw" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         if [[ $lexical != "$resolved" && ( ${lexical##*/} == *token* || ${resolved##*/} == *token* ) ]]; then
-          refuse "запрещённый симлинк: $raw"
+          refuse PROTECTED "запрещённый симлинк: $raw" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         fi
       fi
-      p=$(realpath -e -- "$raw") || refuse "нет пути: $raw"
-      [[ $p == /tmp/* && $p != /tmp ]] || refuse "вне /tmp: $p"
+      p=$(realpath -e -- "$raw") || refuse PATH "нет пути: $raw" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      [[ $p == /tmp/* && $p != /tmp ]] || refuse ROOT "вне /tmp: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       check_protected_components "$p" "$p"
       if [[ -f $p && ! -L $p && ${p##*/} == *token* ]]; then
-        [[ $p == */.agent-work/* ]] || tracked_head_ok "$p" "$p" || refuse "запрещённый файл: $p"
+        [[ $p == */.agent-work/* ]] || tracked_head_ok "$p" "$p" || refuse PROTECTED "запрещённый файл: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         check_resolved "$p"
       fi
       [[ ${seen[$p]:-} ]] && continue
       seen[$p]=1; paths+=("$p")
     done
-    for tp in "${paths[@]}"; do check_tree "$tp"; done
-    for tp in "${paths[@]}"; do token_recheck_tree "$tp"; done
-    rm -r -- "${paths[@]}" || exit 1
-    lts=$(date +%Y-%m-%dT%H:%M:%S); bl=()
-    for tp in "${paths[@]}"; do printf -v rec '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$lts" tmp "$tp" - - - - deleted; bl+=("$rec"); done
-    log_batch "${bl[@]}" || exit 1
-    for tp in "${paths[@]}"; do echo "удалено: $tp | основание: tmp, без копии"; done
+    cache_del "${paths[@]}" || refuse PATH "копия не подтверждена" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     exit 0
     ;;
   dir)
@@ -829,14 +936,14 @@ case "$cmd" in
     elif [[ $dir == "$sandbox"/* && ${dir#"$sandbox"/} != */* && -d $dir/.git ]] && self_contained "$dir"; then allow_git_under=$dir; force_copy=1
     elif [[ ! -d $dir/.git ]] && self_contained "$dir"; then allow_git_under=$dir; else allow_git_under=; fi
     mkt || exit 1
-    find "$dir" -depth -print0 >"$tf" || refuse "неполный обход: $dir"
+    find "$dir" -depth -print0 >"$tf" || refuse PATH "неполный обход: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     mapfile -d '' entries <"$tf"; files=(); links=()
     for entry in "${entries[@]}"; do
       if [[ -L $entry ]]; then
         check_resolved "$entry" link
         links+=("$entry")
       else
-        [[ -e $entry ]] || refuse "неполный обход: $dir"
+        [[ -e $entry ]] || refuse PATH "неполный обход: $dir" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         check_resolved "$entry"
         if [[ -f $entry ]]; then files+=("$entry"); fi
       fi
@@ -846,7 +953,7 @@ case "$cmd" in
     check_tree "$dir"
     batch_delete "${files[@]}" || exit 1
     for link in "${links[@]}"; do
-      [[ $link == "$dir" || $link == "$dir"/* ]] || refuse "ссылка вне dir: $link"
+      [[ $link == "$dir" || $link == "$dir"/* ]] || refuse PATH "ссылка вне dir: $link" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       t=$(readlink -- "$link") || exit 1
       log link "$link" - - "$t" - deleted || exit 1
       rm -- "$link" || exit 1
@@ -856,13 +963,13 @@ case "$cmd" in
     exit 0
     ;;
   worktree)
-    [[ $# -eq 1 ]] || refuse 'usage'; allow_client_tracked=1; check_path "$1"; wt=$p; tracked_operation_root=$wt; [[ -d $wt ]] || refuse "не каталог: $wt"
-    common=$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null) || refuse "не worktree: $wt"; [[ $common != .git ]] || refuse "не linked worktree: $wt"
+    [[ $# -eq 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; allow_client_tracked=1; check_path "$1"; wt=$p; tracked_operation_root=$wt; [[ -d $wt ]] || refuse PATH "не каталог: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    common=$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null) || refuse WT "не worktree: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; [[ $common != .git ]] || refuse WT "не linked worktree: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     common=$(realpath -e "$common") || exit 1
-    for cwd in /proc/[0-9]*/cwd; do pid=${cwd#/proc/}; pid=${pid%/cwd}; if ! used=$(readlink -- "$cwd"); then [[ ! -d /proc/$pid || $(proc_state "/proc/$pid/stat" 2>/dev/null) == Z ]] && continue; refuse "нечитаемый cwd процесса: $pid"; fi; [[ $used == "$wt" || $used == "$wt"/* ]] && refuse "процесс использует worktree: $pid"; done
+    for cwd in /proc/[0-9]*/cwd; do pid=${cwd#/proc/}; pid=${pid%/cwd}; if ! used=$(readlink -- "$cwd"); then [[ ! -d /proc/$pid || $(proc_state "/proc/$pid/stat" 2>/dev/null) == Z ]] && continue; refuse WT "нечитаемый cwd процесса: $pid" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi; [[ $used == "$wt" || $used == "$wt"/* ]] && refuse WT "процесс использует worktree: $pid" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; done
     sha=$(git -C "$wt" rev-parse --verify --quiet HEAD 2>/dev/null) || sha=
     if [[ $worktree_from_dir ]]; then
-      [[ -n $sha ]] || refuse "нет HEAD worktree: $wt"
+      [[ -n $sha ]] || refuse WT "нет HEAD worktree: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       require_clean_worktree
     fi
     mkt || exit 1
@@ -870,7 +977,7 @@ case "$cmd" in
       git -C "$wt" ls-files -z --modified &&
       { [[ -z $sha ]] || git -C "$wt" diff -z --name-only --cached HEAD; }; } >"$tf" || exit 1
     mapfile -d '' rels <"$tf"
-    if [[ $worktree_from_dir && ${#rels[@]} -ne 0 ]]; then refuse "worktree содержит изменения: $wt"; fi
+    if [[ $worktree_from_dir && ${#rels[@]} -ne 0 ]]; then refuse WT "worktree содержит изменения: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
     mkt || exit 1; ff=$tf
     for rel in "${rels[@]}"; do f=$wt/$rel; [[ -f $f && ! -L $f ]] && printf '%s\0' "$f"; done | sort -zu >"$ff"
     mapfile -d '' files <"$ff"
@@ -886,7 +993,7 @@ case "$cmd" in
     done
     check_tree "$wt"
     mkt || exit 1
-    find "$wt" -type f -path '*/.agent-work/*' -name '*token*' -print0 >"$tf" || refuse "неполный обход: $wt"
+    find "$wt" -type f -path '*/.agent-work/*' -name '*token*' -print0 >"$tf" || refuse PATH "неполный обход: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     while IFS= read -r -d '' f; do
       check_resolved "$f"
     done <"$tf"
@@ -899,19 +1006,19 @@ case "$cmd" in
         check_resolved "$f"
       fi
       if [[ -z ${gblob[$f]:-} ]]; then
-        [[ -f $f ]] || refuse "не обычный файл: $f"
+        [[ -f $f ]] || refuse PATH "не обычный файл: $f" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
         copies+=("$f")
       fi
     done
     squash=; ref=-
     if [[ -n $sha ]] && git -C "$wt" ls-tree -r --name-only HEAD | grep -qE '(^|/)clients/' && [[ -z $(git -C "$wt" branch -r --contains HEAD 2>/dev/null) ]]; then
-      [[ -z $worktree_from_dir ]] || refuse "worktree требует публикации: $wt"
-      [[ -z $(git -C "$wt" status --porcelain 2>/dev/null) ]] || refuse "worktree не на remote с незакоммиченными изменениями: $wt — route: git -C $wt status --short"
-      git -C "$wt" fetch -q origin main 2>/dev/null || refuse "не получен origin/main: $wt — route: git -C $wt fetch origin main"
-      mb=$(git -C "$wt" merge-base HEAD origin/main 2>/dev/null) || refuse "нет общей истории с origin/main: $wt — route: git -C $wt log --oneline --all"
+      [[ -z $worktree_from_dir ]] || refuse WT "worktree требует публикации: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      [[ -z $(git -C "$wt" status --porcelain 2>/dev/null) ]] || refuse REMOTE "worktree не на remote с незакоммиченными изменениями: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      git -C "$wt" fetch -q origin main 2>/dev/null || refuse REMOTE "не получен origin/main: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      mb=$(git -C "$wt" merge-base HEAD origin/main 2>/dev/null) || refuse REMOTE "нет общей истории с origin/main: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       mapfile -t chg < <(git -C "$wt" diff --name-only "$mb" HEAD)
-      git -C "$wt" diff --quiet HEAD origin/main -- "${chg[@]}" || refuse "HEAD не на remote и содержимое не на origin/main: $wt — route: git -C $wt push -u origin HEAD"
-      br=$(git -C "$wt" symbolic-ref -q --short HEAD) || refuse "worktree без ветки: $wt — route: git -C $wt status"
+      git -C "$wt" diff --quiet HEAD origin/main -- "${chg[@]}" || refuse REMOTE "HEAD не на remote и содержимое не на origin/main: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      br=$(git -C "$wt" symbolic-ref -q --short HEAD) || refuse WT "worktree без ветки: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       squash=1
     fi
     if [[ -n $sha ]]; then
@@ -935,7 +1042,7 @@ case "$cmd" in
     check_tree "$wt"
     if [[ $worktree_from_dir ]]; then
       require_clean_worktree
-      [[ $(git -C "$wt" rev-parse --verify HEAD) == "$sha" ]] || refuse "HEAD worktree изменился: $wt"
+      [[ $(git -C "$wt" rev-parse --verify HEAD) == "$sha" ]] || refuse WT "HEAD worktree изменился: $wt" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       git --git-dir="$common" worktree remove "$wt" || exit 1
     else
       git --git-dir="$common" worktree remove --force "$wt" || exit 1
@@ -944,33 +1051,33 @@ case "$cmd" in
     exit 0
     ;;
   link)
-    [[ $# -ge 1 ]] || refuse 'usage'
-    [[ -L $1 ]] || refuse "не симлинк: $1"
-    p="$(realpath -e "$(dirname -- "$1")")/$(basename -- "$1")" || refuse "нет каталога: $1"
+    [[ $# -ge 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    [[ -L $1 ]] || refuse PATH "не симлинк: $1" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    p="$(realpath -e "$(dirname -- "$1")")/$(basename -- "$1")" || refuse PATH "нет каталога: $1" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     check_path "$p" link
     live_ok=
     if [[ -e $1 ]]; then
       lroot=${SAFE_DELETE_LIVE_LINK_ROOT:-/root/workspaces/tools}
       lroot=$(realpath -m -- "$lroot") || exit 1
       if [[ -n ${SAFE_DELETE_LIVE_LINK_ROOT:-} ]]; then
-        [[ $lroot == /tmp/* ]] || refuse "корень не под /tmp: $lroot"
+        [[ $lroot == /tmp/* ]] || refuse ROOT "корень не под /tmp: $lroot" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       fi
-      tp=$(realpath -e -- "$1") || refuse "симлинк живой: $1"
+      tp=$(realpath -e -- "$1") || refuse PATH "симлинк живой: $1" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       if [[ $p == "$lroot" || $p == "$lroot"/* ]] && [[ $tp == "$lroot" || $tp == "$lroot"/* ]]; then
         live_ok=1
       else
-        refuse "симлинк живой: $1"
+        refuse PATH "симлинк живой: $1" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       fi
     fi
     if [[ -z $live_ok ]]; then
       roots=${SAFE_DELETE_ROOTS:-/root/.claude/skills:/root/.claude/agents}
       if [[ -n ${SAFE_DELETE_ROOTS:-} ]]; then
         IFS=: read -ra rts <<< "$roots"
-        for r in "${rts[@]}"; do [[ $r == /tmp/* ]] || refuse "корень не под /tmp: $r"; done
+        for r in "${rts[@]}"; do [[ $r == /tmp/* ]] || refuse ROOT "корень не под /tmp: $r" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; done
       fi
       okr=; IFS=: read -ra rts <<< "$roots"
       for r in "${rts[@]}"; do [[ $p == "$r" || $p == "$r"/* ]] && { okr=1; break; }; done
-      [[ $okr ]] || refuse "вне разрешённых корней: $p"
+      [[ $okr ]] || refuse ROOT "вне разрешённых корней: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     fi
     t=$(readlink -- "$p") || exit 1
     log link "$p" - - "$t" - backup-ok || exit 1
@@ -980,9 +1087,9 @@ case "$cmd" in
     exit 0
     ;;
   restore)
-    [[ $# -ge 1 ]] || refuse 'usage'; N=$1
-    [[ $N =~ ^[1-9][0-9]*$ ]] || refuse "некорректный N: $N"
-    line=$(awk -v n="$N" 'NR==n' "$led"); [[ -n $line ]] || refuse "нет строки $N"
+    [[ $# -ge 1 ]] || refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; N=$1
+    [[ $N =~ ^[1-9][0-9]*$ ]] || refuse RESTORE "некорректный N: $N" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    line=$(awk -v n="$N" 'NR==n' "$led"); [[ -n $line ]] || refuse RESTORE "нет строки $N" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     typ=$(cut -f2 <<< "$line"); obj=$(cut -f3 <<< "$line")
     if [[ $typ == branch ]]; then
       repo=${obj%:*}; br=${obj#*:}; sha=$(cut -f4 <<< "$line"); tag=$(cut -f5 <<< "$line"); backup=$(cut -f6 <<< "$line")
@@ -995,64 +1102,64 @@ case "$cmd" in
       log branch "$obj" - "$tag" - - restored
     elif [[ $typ == file ]]; then
       cp=$(cut -f6 <<< "$line")
-      [[ -e $obj ]] && refuse "исходный путь уже существует: $obj"
-      [[ -e $cp || -L $cp ]] || refuse "копия истекла: $cp"
+      [[ -e $obj ]] && refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      [[ -e $cp || -L $cp ]] || refuse RESTORE "копия истекла: $cp" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       mkdir -p "$(dirname -- "$obj")" || exit 1
       cp -p "$cp" "$obj" || exit 1
       log file "$obj" - - "$cp" - restored
     elif [[ $typ == git ]]; then
       blob=$(cut -f4 <<< "$line"); repo=$(cut -f5 <<< "$line"); ref=$(cut -f6 <<< "$line"); mode=$(cut -f7 <<< "$line")
-      [[ -e $obj || -L $obj ]] && refuse "исходный путь уже существует: $obj"
+      [[ -e $obj || -L $obj ]] && refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       mkdir -p "$(dirname -- "$obj")" || exit 1
       mkt || exit 1; restore_tmp=$tf
       git -C "$repo" cat-file blob "$blob" >"$restore_tmp" || exit 1
       actual_blob=$(git -C "$repo" hash-object --no-filters "$restore_tmp") || exit 1
-      [[ $actual_blob == "$blob" ]] || refuse "blob не совпал: $obj"
+      [[ $actual_blob == "$blob" ]] || refuse RESTORE "blob не совпал: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       if [[ $mode == 100755 ]]; then chmod 755 "$restore_tmp"; else chmod 644 "$restore_tmp"; fi
-      ln -- "$restore_tmp" "$obj" || refuse "исходный путь уже существует: $obj"
+      ln -- "$restore_tmp" "$obj" || refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       log git "$obj" "$blob" "$repo" "$ref" - restored
     elif [[ $typ == link ]]; then
       t=$(cut -f6 <<< "$line")
-      [[ -e $obj || -L $obj ]] && refuse "исходный путь уже существует: $obj"
+      [[ -e $obj || -L $obj ]] && refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       ln -s -- "$t" "$obj" || exit 1
       log link "$obj" - - "$t" - restored || exit 1
     elif [[ $typ == worktree ]]; then
       sha=$(cut -f4 <<< "$line"); repo=$(cut -f5 <<< "$line"); ref=$(cut -f6 <<< "$line")
-      [[ -e $obj || -L $obj ]] && refuse "исходный путь уже существует: $obj"
+      [[ -e $obj || -L $obj ]] && refuse RESTORE "исходный путь уже существует: $obj" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       git -C "$repo" worktree add "$obj" "$sha" || exit 1
       log worktree "$obj" "$sha" "$repo" "$ref" - restored
-    else refuse "нельзя восстановить тип: $typ"; fi
+    else refuse RESTORE "нельзя восстановить тип: $typ" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
     exit 0
     ;;
   dup)
-    [[ $# -eq 2 ]] || refuse 'usage: safe-delete dup <copy> <orig-gitdir>'
+    [[ $# -eq 2 ]] || refuse USAGE 'usage: safe-delete dup <copy> <orig-gitdir>' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     copy=$1; orig=$2
-    [[ -f $copy && ! -L $copy ]] || refuse "не обычный файл: $copy"
+    [[ -f $copy && ! -L $copy ]] || refuse PATH "не обычный файл: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     check_path "$copy"; copy=$p
-    if [[ -n ${SAFE_DELETE_DUP_ROOT:-} ]]; then [[ $SAFE_DELETE_DUP_ROOT == /tmp/* ]] || refuse "корень не под /tmp: $SAFE_DELETE_DUP_ROOT"; fi
+    if [[ -n ${SAFE_DELETE_DUP_ROOT:-} ]]; then [[ $SAFE_DELETE_DUP_ROOT == /tmp/* ]] || refuse ROOT "корень не под /tmp: $SAFE_DELETE_DUP_ROOT" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
     dupr=$(realpath -m -- "${SAFE_DELETE_DUP_ROOT:-/root/workspaces/projects/.agent-work}") || exit 1
-    [[ $copy == "$dupr"/* ]] || refuse "вне $dupr: $copy"
-    [[ $copy == *.bundle || $copy == *.tar ]] || refuse "не .bundle/.tar: $copy"
-    git --git-dir="$orig" rev-parse --git-dir >/dev/null 2>&1 && git --git-dir="$orig" fsck --connectivity-only >/dev/null 2>&1 || refuse "оригинал не прошёл fsck"
+    [[ $copy == "$dupr"/* ]] || refuse PATH "вне $dupr: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    [[ $copy == *.bundle || $copy == *.tar ]] || refuse BRANCH "не .bundle/.tar: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    git --git-dir="$orig" rev-parse --git-dir >/dev/null 2>&1 && git --git-dir="$orig" fsck --connectivity-only >/dev/null 2>&1 || refuse PATH "оригинал не прошёл fsck" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     if [[ $copy == *.bundle ]]; then
       ids=$(git --git-dir="$orig" bundle list-heads "$copy" 2>/dev/null | awk '{print $1}' | sort -u)
     else
       avail=$(df --output=avail -B1 /tmp | tail -1)
-      (( avail >= 2*$(stat -c %s -- "$copy") )) || refuse "мало места в /tmp для проверки: $copy"
+      (( avail >= 2*$(stat -c %s -- "$copy") )) || refuse PATH "мало места в /tmp для проверки: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       dupd=$(mktemp -d "$tmpd/dup.XXXXXX") || exit 1
       tar -xf "$copy" -C "$dupd" --no-same-owner >/dev/null 2>&1
       gds=()
       while IFS= read -r o; do [[ -f ${o%/objects}/HEAD ]] && gds+=("${o%/objects}"); done < <(find "$dupd" -maxdepth 4 -type d -name objects)
-      (( ${#gds[@]} == 1 )) || refuse "в архиве не один git-каталог: $copy"
+      (( ${#gds[@]} == 1 )) || refuse TRACKED "в архиве не один git-каталог: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       gd=${gds[0]}
       ids=$({ find "$gd" -type f \( -name packed-refs -o -path "$gd/refs/*" -o -path "$gd/logs/*" -o -name '*HEAD' \) -exec grep -hoE '\b[0-9a-f]{40}\b' {} + 2>/dev/null | grep -vE '^0{40}$'; git --git-dir="$gd" cat-file --batch-all-objects --batch-check='%(objectname)' 2>/dev/null; } | sort -u)
     fi
-    [[ -n $ids ]] || refuse "в копии нет id объектов: $copy"
+    [[ -n $ids ]] || refuse PATH "в копии нет id объектов: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     n_ids=$(wc -l <<< "$ids"); n_ids=${n_ids//[[:space:]]/}
     chk=$(git --git-dir="$orig" cat-file --batch-check <<< "$ids" 2>/dev/null)
     miss=$(grep -c ' missing$' <<< "$chk")
-    [[ $miss == 0 ]] || refuse "в оригинале нет $miss объектов копии"
-    [[ $(wc -l <<< "$chk") == "$n_ids" ]] || refuse "проверка объектов не полная: $copy"
+    [[ $miss == 0 ]] || refuse PATH "в оригинале нет $miss объектов копии" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    [[ $(wc -l <<< "$chk") == "$n_ids" ]] || refuse PATH "проверка объектов не полная: $copy" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     size=$(stat -c %s -- "$copy") || exit 1
     rm -f -- "$copy" || exit 1
     log dup "$copy" "$orig" "$n_ids" - - purged-dup || exit 1
@@ -1060,7 +1167,7 @@ case "$cmd" in
     exit 0
     ;;
   purge)
-    [[ -f $BK/ledger.tsv ]] || refuse 'нет ledger.tsv'
+    [[ -f $BK/ledger.tsv ]] || refuse LEDGER 'нет ledger.tsv' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     n1=$(find "$BK" -maxdepth 1 -type f \( -name '*.bundle' -o -name '*.bundle.diff' \) -mtime +5 | wc -l)
     n2=0; [[ -d $BK/files ]] && n2=$(find "$BK/files" -type f -mtime +5 | wc -l)
     n=$((n1+n2))
@@ -1073,19 +1180,19 @@ case "$cmd" in
     exit 0
     ;;
   branch)
-    [[ $# -ge 2 ]] || refuse 'usage: safe-delete branch <repo> <branch> [--abandon]'
+    [[ $# -ge 2 ]] || refuse USAGE 'usage: safe-delete branch <repo> <branch> [--abandon]' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     repo=$1; br=$2; ab=
-    if [[ $# -ge 3 ]]; then [[ $3 == --abandon ]] || refuse "неизвестный аргумент: $3"; ab=$3; fi
-    git check-ref-format --branch "$br" >/dev/null || refuse "некорректное имя ветки: $br"
-    [[ $br == -* || $br == refs/* || $br == heads/* || $br == *'*'* || $br == *'?'* || $br == *'['* ]] && refuse "некорректное имя ветки: $br"
-    [[ $br == main || $br == master || $br == HEAD || $br == dev || $br == develop || $br == release/* ]] && refuse "отказ по правилу: $br"
+    if [[ $# -ge 3 ]]; then [[ $3 == --abandon ]] || refuse USAGE "неизвестный аргумент: $3" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; ab=$3; fi
+    git check-ref-format --branch "$br" >/dev/null || refuse BRANCH "некорректное имя ветки: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    [[ $br == -* || $br == refs/* || $br == heads/* || $br == *'*'* || $br == *'?'* || $br == *'['* ]] && refuse BRANCH "некорректное имя ветки: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+    [[ $br == main || $br == master || $br == HEAD || $br == dev || $br == develop || $br == release/* ]] && refuse BRANCH "отказ по правилу: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     agent=
     case $br in
       feat/*|fix/*|chore/*) agent=${br#*/}; agent=${agent%%/*} ;;
       *) agent=${br%%/*} ;;
     esac
     if [[ -n ${SAFE_DELETE_AGENT:-} && $agent != "${SAFE_DELETE_AGENT}" ]]; then
-      refuse "отказ по правилу: чужая ветка $br (агент ${SAFE_DELETE_AGENT})"
+      refuse BRANCH "отказ по правилу: чужая ветка $br (агент ${SAFE_DELETE_AGENT})" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     fi
     ag=$(case $br in
       codex/*|claude/*|opencode/*) echo 1 ;;
@@ -1094,15 +1201,15 @@ case "$cmd" in
     if [[ $GH == true ]]; then
       url=$(git -C "$repo" remote get-url origin) || exit 1
       rr=$(repo_of "$url")
-      [[ -n $rr ]] || refuse "не определён repo: $url"
+      [[ -n $rr ]] || refuse REMOTE "не определён repo: $url" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       head_n=$(gh pr list --head "$br" --state open --repo "$rr" --json number -q '.[].number') || fail "gh pr list --head"
       base_n=$(gh pr list --base "$br" --state open --repo "$rr" --json number -q '.[].number') || fail "gh pr list --base"
-      [[ -n $head_n || -n $base_n ]] && refuse "открытые PR для $br"
+      [[ -n $head_n || -n $base_n ]] && refuse OPEN_PR "открытые PR для $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     elif [[ $GH == false ]]; then
       rp=$(realpath "$repo") || exit 1
-      [[ $rp == /tmp/* ]] || refuse "repo не под /tmp: $repo"
+      [[ $rp == /tmp/* ]] || refuse PATH "repo не под /tmp: $repo" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     else
-      refuse "некорректный SAFE_DELETE_GH: $GH"
+      refuse BRANCH "некорректный SAFE_DELETE_GH: $GH" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     fi
     base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD) || base=
     if [[ -z $base ]]; then
@@ -1110,21 +1217,21 @@ case "$cmd" in
         git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/$b" >/dev/null && { base="origin/$b"; break; }
       done
     fi
-    [[ -n $base ]] || refuse "нет основной ветки на origin: $repo"
+    [[ -n $base ]] || refuse REMOTE "нет основной ветки на origin: $repo" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     wt_holder=$(git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$br" '$1=="worktree" {prev=$0} $1=="branch" && $2==b {print prev; exit}' | head -1)
     if [[ -n $wt_holder ]]; then
       wt_holder=${wt_holder#worktree }
-      refuse "отказ по правилу: $br зачекаутена в $wt_holder"
+      refuse BRANCH "отказ по правилу: $br зачекаутена в $wt_holder" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     fi
     shah=$(git -C "$repo" ls-remote origin "refs/heads/$br" | awk -v r="refs/heads/$br" '$2==r{print $1}') || exit 1
     if [[ -z $shah ]]; then
       sha=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$br") || sha=
-      if [[ -n $ag && -z $ab ]] && ! git -C "$repo" merge-base --is-ancestor "$sha" "$base" 2>/dev/null; then refuse "отказ по правилу: $br"; fi
+      if [[ -n $ag && -z $ab ]] && ! git -C "$repo" merge-base --is-ancestor "$sha" "$base" 2>/dev/null; then refuse BRANCH "отказ по правилу: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
       arch=$(git -C "$repo" ls-remote origin "refs/tags/archive/${br//\//-}-*" | awk -v s="$sha" '$1==s{print $1}') || exit 1
       if [[ -z $arch ]]; then
         git -C "$repo" merge-base --is-ancestor "$sha" "$base" 2>/dev/null || {
           if [[ -z $ab ]]; then
-            { [[ -n $sha && $GH == true ]] || refuse "нет на origin: $br"
+            { [[ -n $sha && $GH == true ]] || refuse REMOTE "нет на origin: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
             m=$(gh pr list --head "$br" --state merged --repo "$rr" --json headRefOid -q '.[].headRefOid') || fail "gh pr list --state merged"
             grep -qxF -- "$sha" <<<"$m"; } || {
               avail=$(df --output=avail -B1 "$BK" | tail -1)
@@ -1149,7 +1256,7 @@ case "$cmd" in
               log branch "$(realpath "$repo"):$br" "$sha" - "$kf" "$ks" backup-ok || exit 1
             else
               rm -f -- "$kf"
-              refuse "отказ по правилу: --abandon без проверенного bundle: $br"
+              refuse BRANCH "отказ по правилу: --abandon без проверенного bundle: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
             fi
           fi
         }
@@ -1160,7 +1267,7 @@ case "$cmd" in
     fi
     sha=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$br") || sha=$shah
     git -C "$repo" fetch -q origin "$br" "${base#origin/}" || exit 1
-    if [[ -n $ag && -z $ab ]] && ! git -C "$repo" merge-base --is-ancestor "$sha" "$base" 2>/dev/null; then refuse "отказ по правилу: $br"; fi
+    if [[ -n $ag && -z $ab ]] && ! git -C "$repo" merge-base --is-ancestor "$sha" "$base" 2>/dev/null; then refuse BRANCH "отказ по правилу: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"; fi
     sha=$shah
     est=$(git -C "$repo" bundle create - "refs/remotes/origin/$br" --not "$base" 2>/dev/null | wc -c)
     avail=$(df --output=avail -B1 "$BK" | tail -1)
@@ -1176,7 +1283,7 @@ case "$cmd" in
     elif [[ -n $ab ]]; then
       git -C "$repo" push -q origin ":refs/tags/$tag" || exit 1
       rm -f -- "$f"
-      refuse "отказ по правилу: --abandon без проверенного bundle: $br"
+      refuse BRANCH "отказ по правилу: --abandon без проверенного bundle: $br" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     else backup=tag-only; bsum=-; fi
     diff_f="$f.diff"; [[ -f $f ]] || diff_f="$BK/$(basename "$repo")-${br//\//-}-$(date +%Y%m%d%H%M%S).bundle.diff"
     git -C "$repo" diff --name-status "$base" "$sha" >"$diff_f" || true
@@ -1193,5 +1300,5 @@ case "$cmd" in
     fi
     exit 1
     ;;
-  *) refuse 'usage' ;;
+  *) refuse USAGE 'usage' -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}" ;;
 esac
