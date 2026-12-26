@@ -2,12 +2,49 @@
 # Сводная проверка контура на 06.12.2026
 set -u
 
+rule19_layers() {
+    python3 -B - <<'PY19'
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+root = Path(os.environ.get("CONTOUR_CHECK_ROOT", "/"))
+def mapped(path):
+    return root / path.removeprefix("~/").removeprefix("/") if not path.startswith("~/") else root / "root" / path[2:]
+try:
+    config = mapped("/root/.config/opencode/opencode.jsonc").read_text()
+    instructions = json.loads(re.sub(r"(?m)^\s*//.*$", "", config))["instructions"]
+    if not isinstance(instructions, list) or not all(isinstance(p, str) for p in instructions):
+        raise ValueError("instructions must be a list of paths")
+    paths = dict.fromkeys([
+        "/root/AGENTS.md", "/root/workspaces/AGENTS.md",
+        "/root/workspaces/projects/AGENTS.md", "/root/.config/opencode/AGENTS.md",
+        "/root/.codex/AGENTS.md", *instructions])
+    findings = 0
+    for path in paths:
+        for number, line in enumerate(mapped(path).read_text().splitlines(), 1):
+            if "end with" in line.lower() and "plus numbered actions" in line.lower():
+                print(f"RULE19_LEGACY {path}:{number}: {line}")
+                findings += 1
+    print(f"RULE19_FINDINGS {findings}")
+    sys.exit(bool(findings))
+except (OSError, ValueError, KeyError, TypeError) as error:
+    print(f"RULE19_CHECK_ERROR {error}", file=sys.stderr)
+    sys.exit(2)
+PY19
+}
+
 case "${1-}" in
+    verify-rule19-layers) rule19_layers; exit $? ;;
     --help)
         cat <<'HELP'
 Usage: contour-check [--help | verify-dedup-files [tree] | verify-dedup-entries [tree] |
                       verify-dedup-ratchet [--write-baseline]]
   With no arguments      Run the existing contour checks.
+  verify-rule19-layers    Reject legacy rule 19 in all loaded instruction layers.
+  CONTOUR_CHECK_ROOT     Prefix absolute layer/config paths (default: /).
   verify-dedup-files     Report tracked files with identical Git blobs.
   verify-dedup-entries   Check *-test files for missing components and identical copies.
   The files and entries modes inspect the named Git tree (default: HEAD).
@@ -270,6 +307,7 @@ PY
 esac
 
 fail=0
+rule19_layers || fail=1
 chk() { local name=$1 got=$2 want=$3; if [[ "$got" == "$want" ]]; then printf 'OK %-28s %s\n' "$name" "$got"; else printf 'FAIL %-26s got=%s want=%s\n' "$name" "$got" "$want"; fail=1; fi; }
 
 dup=$(sqlite3 /root/.local/share/opencode/opencode.db "select count(*) from (select worktree from project group by worktree having count(*)>1);")

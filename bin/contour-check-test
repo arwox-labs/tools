@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Exercise legacy rule 19 rejection without changing installed instructions."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+checker = Path(__file__).with_name('contour-check')
+config = Path('/root/.config/opencode/opencode.jsonc')
+paths = list(dict.fromkeys([
+    Path('/root/AGENTS.md'), Path('/root/workspaces/AGENTS.md'),
+    Path('/root/workspaces/projects/AGENTS.md'), Path('/root/.config/opencode/AGENTS.md'),
+    Path('/root/.codex/AGENTS.md'),
+    *(Path(p).expanduser() for p in json.loads(re.sub(
+        r'(?m)^\s*//.*$', '', config.read_text()))['instructions'])]))
+original = {p: p.read_bytes() for p in [config, *paths]}
+failed = passed = 0
+
+def check(ok, label):
+    global failed, passed
+    print(('OK ' if ok else 'FAIL ') + label)
+    failed += not ok
+    passed += bool(ok)
+
+def run(root):
+    env = dict(os.environ, CONTOUR_CHECK_ROOT=str(root))
+    return subprocess.run([str(checker), 'verify-rule19-layers'], env=env,
+                          text=True, capture_output=True)
+
+root = Path(tempfile.mkdtemp(prefix='contour-rule19-'))
+try:
+    for path, content in original.items():
+        copy = root / path.relative_to('/')
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(content)
+    result = run(root)
+    check(result.returncode == 0 and 'RULE19_FINDINGS 0' in result.stdout, 'clean copy rc=0')
+    for path in paths:
+        copy = root / path.relative_to('/')
+        copy.write_bytes(original[path] + b'\n19. end with closing block plus numbered actions\n')
+        result = run(root)
+        check(result.returncode == 1 and (f'{path}:' in result.stdout or f'~/{path.relative_to("/root")}:' in result.stdout),
+              f'injection {path} rc={result.returncode}')
+        copy.write_bytes(original[path])
+    result = run(root)
+    check(result.returncode == 0, 'restored copy rc=0')
+    result = run('/')
+    check(result.returncode == 0 and 'RULE19_FINDINGS 0' in result.stdout, 'real layers findings=0 rc=0')
+    check(all(hashlib.sha256(p.read_bytes()).digest() == hashlib.sha256(data).digest()
+              for p, data in original.items()), 'real layers unchanged')
+finally:
+    subprocess.run(['/root/workspaces/tools/bin/safe-delete', 'tmp', str(root)], check=True)
+print(f'{passed} passed, {failed} failed')
+raise SystemExit(bool(failed))
