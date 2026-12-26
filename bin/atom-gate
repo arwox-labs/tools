@@ -32,6 +32,26 @@ esac
 
 source "$(dirname -- "$0")/gates-mode" || exit 2
 
+lock_owner=${TOOLS_LOCK_OWNER:-${OPENCODE_SESSION_ID:-}}
+if [[ -n "$lock_owner" ]]; then
+    for path in "${staged[@]}"; do
+        case "$path" in docs/*|.tools-lock/*) continue ;; esac
+        tool_path=$root/$path
+        [[ "$tool_path" == /root/workspaces/tools/* ]] || continue
+        lock_output=$("$(dirname -- "$0")/tools-lock" check "$tool_path" --writer "$lock_owner" 2>&1)
+        lock_rc=$?
+        if [[ $lock_rc -eq 75 ]]; then
+            lock_message="ATOM-GATE: TOOLS_BUSY $lock_output"
+            printf '%s\n' "$lock_message" >&2
+            if gate_decision B atom-gate-tools-lock 2; then
+                { printf '%s\n' "$lock_message" >> "$(dirname -- "$0")/../state/gates.log"; } 2>/dev/null || :
+            else
+                exit "$?"
+            fi
+        fi
+    done
+fi
+
 card=
 if [[ -n ${ATOM_CARD:-} ]]; then
     card=$ATOM_CARD

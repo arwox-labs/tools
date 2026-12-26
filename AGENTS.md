@@ -1,5 +1,14 @@
 # Agent Instructions
 
+## Tools file locks
+
+Before editing a file in `tools/`, run `bin/tools-lock acquire <path> --atom <ID>`.
+The owner is `TOOLS_LOCK_OWNER`, falling back to `OPENCODE_SESSION_ID`.
+On a foreign session's `TOOLS_BUSY`, read the file and propose changes through documentation or a PR.
+Do not edit the locked file. Documentation in `docs/` and markers in `.tools-lock/` are exempt from the commit check.
+The default TTL is 30 minutes.
+Emergency override: `--force-with-owner OWNER --reason TEXT`.
+
 ## Wrapper command and archive recovery
 
 Use `/root/workspaces/tools/bin/code-agent` as the only installed wrapper for live implementation, audit, or delivery work. This is the OpenCode-backed project wrapper. Codex subagent delegation uses Codex's native subagent tool and does not invoke this wrapper automatically. Never invoke `/root/workspaces/tools/bin/code-channel`; it is retired and must fail closed. Never run `opencode run` directly as a replacement for the wrapper.

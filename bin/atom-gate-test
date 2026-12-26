@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -u
 unset ATOM_CARD
+unset TOOLS_LOCK_OWNER OPENCODE_SESSION_ID
 export GATES_MODE=strict
 
 gate=$(cd -- "$(dirname -- "$0")" && pwd)/atom-gate
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/atom-gate-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
 passed=0
-total=15
+total=22
 check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
 init_repo() {
     mkdir -p "$1"
@@ -172,6 +173,51 @@ printf '%s\n' '## Roadmap' '- [ ] Первый пункт' '- [ ] Второй �
 git -C "$repo8" add change .agent-work/atoms/work.md
 output=$("$gate" "$repo8" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: weak card'* ]] && echo 1 || echo 0 )"
+
+export TOOLS_LOCK_DIR=$tmp/locks
+locker=${gate%/*}/tools-lock
+lock_repo=$tmp/tools-lock
+init_repo "$lock_repo"
+valid_card "$tmp/lock-card.md"
+mkdir -p "$lock_repo/bin" "$lock_repo/docs" "$lock_repo/.tools-lock"
+printf x >"$lock_repo/bin/some-tool"
+"$locker" acquire "$lock_repo/bin/some-tool" --owner foreign-session --atom 25 >/dev/null || exit 2
+git -C "$lock_repo" add bin/some-tool
+
+tools_lock_blocks_foreign_commit() {
+    output=$(TOOLS_LOCK_OWNER=current-session ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
+    [[ $rc -eq 2 && "$output" == *'ATOM-GATE: TOOLS_BUSY '* && "$output" == *'owner=foreign-session'* ]]
+}
+check "$( tools_lock_blocks_foreign_commit && echo 1 || echo 0 )"
+
+output=$(OPENCODE_SESSION_ID=current-session ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 2 && "$output" == *'ATOM-GATE: TOOLS_BUSY '* ]] && echo 1 || echo 0 )"
+
+output=$(TOOLS_LOCK_OWNER=foreign-session OPENCODE_SESSION_ID=current-session ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* && "$output" != *TOOLS_BUSY* ]] && echo 1 || echo 0 )"
+
+output=$(ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* && "$output" != *TOOLS_BUSY* ]] && echo 1 || echo 0 )"
+
+output=$(GATES_MODE=warn TOOLS_LOCK_OWNER=current-session ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: TOOLS_BUSY '* && "$output" == *'ATOM-GATE: ok'* ]] && echo 1 || echo 0 )"
+
+git -C "$lock_repo" reset -q
+printf x >"$lock_repo/docs/x.md"
+"$locker" acquire "$lock_repo/docs/x.md" --owner foreign-session --atom 25 >/dev/null || exit 2
+git -C "$lock_repo" add docs/x.md
+tools_lock_allows_docs() {
+    output=$(TOOLS_LOCK_OWNER=current-session ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
+    [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* && "$output" != *TOOLS_BUSY* ]]
+}
+check "$( tools_lock_allows_docs && echo 1 || echo 0 )"
+
+git -C "$lock_repo" reset -q
+printf x >"$lock_repo/.tools-lock/marker.json"
+"$locker" acquire "$lock_repo/.tools-lock/marker.json" --owner foreign-session --atom 25 >/dev/null || exit 2
+git -C "$lock_repo" add .tools-lock/marker.json
+output=$(TOOLS_LOCK_OWNER=current-session ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
+check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* && "$output" != *TOOLS_BUSY* ]] && echo 1 || echo 0 )"
 
 echo "atom-gate-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]
