@@ -255,6 +255,12 @@ check_resolved(){
   # The tmp route already requires its entire tree to be under /tmp.
   if [[ ${2:-} != link && ! ( $cmd == tmp && $p == /tmp/* ) ]]; then
     roots=/tmp/opencode:/root/workspaces/projects:/root/workspaces/tools:/root/workspaces/sandbox:/home/gitmirror/state:/root/.claude/projects:/root/.local/share:/root/.local/state:/root/.cache:/root/.config:/root/.claude/skills:/root/.agents/skills:/root/.codex/packages/standalone/releases
+    # Allow only matching first components under /tmp, including their subtrees.
+    local tmp_component=${p#/tmp/}
+    tmp_component=${tmp_component%%/*}
+    if [[ $p == /tmp/* && ( $tmp_component == safe-delete-test-* || $tmp_component == safe-delete.* ) ]]; then
+      roots=/tmp/$tmp_component:$roots
+    fi
     [[ $file_policy ]] && roots=/root/workspaces:$roots
     roots=${SAFE_DELETE_ROOTS:-$roots}
     IFS=: read -ra rts <<< "$roots"
