@@ -46,7 +46,9 @@ for index, line in enumerate(lines):
         continue
     if claim.search(line):
         claims.append(index)
-    if number.search(line) and terms.search(line):
+    probe = re.sub(r'^\s*\d+[.)]\s+', '', line)
+    probe = re.sub(r'\d+(?:\.\d+){1,3}[a-z]?', '', probe)
+    if number.search(probe) and terms.search(probe):
         checked.append(index)
 
 sourced = 0
