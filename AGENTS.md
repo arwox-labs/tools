@@ -11,8 +11,8 @@ Emergency override: `--force-with-owner OWNER --reason TEXT`.
 
 ## Wrapper command and archive recovery
 
-Use `/root/workspaces/tools/bin/code-agent` as the only installed wrapper for live implementation, audit, or delivery work. This is the OpenCode-backed project wrapper. Codex subagent delegation uses Codex's native subagent tool and does not invoke this wrapper automatically. Never invoke `/root/workspaces/tools/bin/code-channel`; it is retired and must fail closed. Never run `opencode run` directly as a replacement for the wrapper.
-When restoring archived material, preserve the archive unchanged. Never run a wrapper or caller from the archive. Restore needed source into a working copy, update every active caller there to `/root/workspaces/tools/bin/code-agent`, and verify the installed wrapper with `--plan` before resuming. An archived relative `bin/code-agent` belongs to that copy and may also be obsolete.
+Use `/root/workspaces/tools/bin/codex-role` and `/root/workspaces/tools/bin/codex-swarm` for delegation. `/root/workspaces/tools/bin/code-agent` is legacy; do not use it for new work. `/root/workspaces/tools/bin/code-channel` is retired and must fail closed. Never run `opencode run` directly as a replacement for the wrappers.
+When restoring archived material, preserve the archive unchanged. Never run a wrapper or caller from the archive. Restore needed source into a working copy, update active callers there to `/root/workspaces/tools/bin/codex-role`, and verify the installed wrapper with `--plan` before resuming.
 
 ## Secrets & Tools — one place (owner, 12.09.2026, all providers)
 
@@ -66,6 +66,21 @@ cp -rf source dest          # NOT: cp -r source dest
 - `ssh` - use `-o BatchMode=yes` to fail instead of prompting
 - `apt-get` - use `-y` flag
 - `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
+
+## GitHub delivery (tools)
+
+- Remote: `arwox-labs/tools`; base: `main`; topic branch: `codex/<goal>-<atom>`.
+- Create the PR into `main` through `gh`.
+- Required steps from `.github/workflows/tools-smoke.yml`, in order:
+  1. `actions/checkout@11d5960a326750d5838078e36cf38b85af677262` (v4), `fetch-depth: 0`.
+  2. `actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065` (v5), `python-version: "3.12"`.
+  3. `python3 tests/test_agent_tools.py`
+  4. `npx --yes jscpd@5.4.1 --baseline-from-ref origin/main --fail-on-new-clones=0 bin scripts`
+  5. `bash bin/code-channel-test`
+  6. `bash bin/code-agent-compat-test`
+  7. `bash bin/place-files-test`
+- Merge only after required checks succeed on the exact PR head being reviewed.
+- Force-push and `--delete` are forbidden.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->
 ## Beads Issue Tracker
