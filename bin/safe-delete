@@ -234,7 +234,17 @@ check_tree(){
     check_protected_components "$e" "$operation_root"
     if [[ -L $e ]]; then
       local target
-      target=$(realpath -e -- "$e") || refuse PATH "неразрешимая ссылка: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      if ! target=$(realpath -e -- "$e"); then
+        local rel rec mode type blob actual
+        if [[ $cmd == worktree && $e == "$operation_root"/.agents/skills/superpowers-* && /$e/ != */.codex/* ]]; then
+          rel=${e#"$operation_root"/}
+          rec=$(git -C "$operation_root" --literal-pathspecs ls-tree HEAD -- "$rel") || rec=
+          read -r mode type blob <<< "${rec%%$'\t'*}"
+          actual=$(readlink -n -- "$e" | git -C "$operation_root" hash-object --stdin) || actual=
+          [[ $mode == 120000 && $type == blob && -n $actual && $blob == "$actual" ]] && continue
+        fi
+        refuse PATH "неразрешимая ссылка: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
+      fi
       [[ $cmd == dir || $cmd == worktree || $target == "$operation_root" || $target == "$operation_root"/* ]] || refuse PATH "ссылка вне дерева: $e" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
       check_protected_components "$target" "$operation_root"
     fi
@@ -1242,6 +1252,12 @@ case "$cmd" in
       fi
       okr=; IFS=: read -ra rts <<< "$roots"
       for r in "${rts[@]}"; do [[ $p == "$r" || $p == "$r"/* ]] && { okr=1; break; }; done
+      if [[ -z $okr && ${p##*/} == superpowers-* && ${p%/*} == */.agents/skills && /$p/ != */.codex/* && -z ${SAFE_DELETE_ROOTS:-} ]]; then
+        pproj=${p%/.agents/skills/*}
+        if [[ $(git -C "$pproj" rev-parse --show-toplevel 2>/dev/null) == "$pproj" && $(git rev-parse --show-toplevel 2>/dev/null) == "$pproj" ]]; then
+          okr=1
+        fi
+      fi
       [[ $okr ]] || refuse ROOT "вне разрешённых корней: $p" -- safe-delete retain -- "${p:-${wt:-${br:-${1:-.}}}}"
     fi
     t=$(readlink -- "$p") || exit 1
