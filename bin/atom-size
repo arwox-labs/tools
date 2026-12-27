@@ -116,7 +116,7 @@ if commands > 6:
     fail("CMDS")
 
 ids = [line for line in card.splitlines() if line.startswith("id:")]
-if len(ids) != 1 or not re.fullmatch(r"id: [0-9]+(?:\.[0-9]+){1,3}", ids[0]):
+if len(ids) != 1 or not re.fullmatch(r"id: [0-9]+(?:\.[0-9]+){1,3}[a-z]?", ids[0]):
     fail("ID")
 atom_id = ids[0][len("id: "):]
 
