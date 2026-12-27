@@ -874,6 +874,14 @@ run_attempt() {
         release_role_memory
         return "$budget_rc"
     fi
+    if [[ -n ${astra_claim:-} ]] && ! (set -o noclobber; : >"$astra_claim") 2>/dev/null; then
+        kill "$codex_pid" 2>/dev/null || true
+        systemctl stop "$mem_unit" >/dev/null 2>&1 || true
+        wait "$codex_pid" 2>/dev/null || true
+        release_role_memory
+        mem_refuse astra_question_used
+        return 29
+    fi
     : >"$mem_ticket.go"
     if [[ ${CODEX_ROLE_PROGRESS:-0} == 1 ]]; then
         hb_start=$SECONDS
@@ -985,6 +993,41 @@ PY
         "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')" "$transcript"
 }
 
+astra_claim=
+case "$role" in
+    plan|critic|designer)
+        astra_dir=/root/workspaces/tools/state/codex-role-astra
+        mkdir -p "$astra_dir" || exit 2
+        astra_goal=$(awk '/^Цель:/ { print; exit }' "$atom") || exit 2
+        if [[ -n "$astra_goal" ]]; then
+            astra_key=$(printf '%s\0%s' "$project_real" "$astra_goal" | sha256sum | cut -d' ' -f1) || exit 2
+        else
+            astra_key=$atom_sha
+        fi
+        astra_claim=$astra_dir/$astra_key.claim
+        if [[ -e "$astra_claim" ]]; then
+            mem_refuse astra_question_used
+            printf '%s\n' "$runner_line"
+            exit 29
+        fi
+        ;;
+esac
+
+reuse_dir=/root/workspaces/tools/state/codex-role-reuse
+mkdir -p "$reuse_dir" || exit 2
+reuse_tree=$(role_tree_fingerprint)
+reuse_key=$(printf '%s\0' "$role" "$model" "$(realpath -- "$atom")" "$atom_sha" "$artifact" "$reuse_tree" | sha256sum | cut -d' ' -f1)
+reuse_file=$reuse_dir/$reuse_key
+if [[ -f "$reuse_file" && -s "$artifact" ]] &&
+    grep -Fxq -- "role=$role" "$reuse_file" &&
+    grep -Fxq -- "model=$model" "$reuse_file" &&
+    grep -Fxq -- "atom_sha=$atom_sha" "$reuse_file" &&
+    grep -Fxq -- "artifact=$artifact" "$reuse_file"; then
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s reused=1 out=%s tree=%s\n' \
+        "$role" "$model" "$launch_sandbox" "$(wc -c <"$artifact")" "$atom_sha" "$artifact" "$reuse_tree"
+    exit 0
+fi
+
 run_attempt
 rc=$?
 if (( attempt_reserved == 1 )); then
@@ -996,6 +1039,12 @@ if (( attempt_reserved == 1 )); then
         printf 'codex-role: failed to record launch result (rc=%s)\n' "$record_rc" >&2
         (( rc != 0 )) || rc=$record_rc
     fi
+fi
+if (( rc == 0 )); then
+    reuse_tmp=$(mktemp "$reuse_dir/.${reuse_key}.XXXXXX") || exit 2
+    printf 'role=%s\nmodel=%s\natom_sha=%s\nartifact=%s\ntree=%s\n' \
+        "$role" "$model" "$atom_sha" "$artifact" "$reuse_tree" >"$reuse_tmp" &&
+        mv -f -- "$reuse_tmp" "$reuse_file" || exit 2
 fi
 printf '%s' "${runner_line:-}"
 exit "$rc"
