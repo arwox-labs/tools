@@ -14,6 +14,8 @@ Emergency override: `--force-with-owner OWNER --reason TEXT`.
 Use `/root/workspaces/tools/bin/codex-role` and `/root/workspaces/tools/bin/codex-swarm` for delegation. `/root/workspaces/tools/bin/code-agent` is legacy; do not use it for new work. `/root/workspaces/tools/bin/code-channel` is retired and must fail closed. Never run `opencode run` directly as a replacement for the wrappers.
 When restoring archived material, preserve the archive unchanged. Never run a wrapper or caller from the archive. Restore needed source into a working copy, update active callers there to `/root/workspaces/tools/bin/codex-role`, and verify the installed wrapper with `--plan` before resuming.
 
+`gpt-6.2-astra` (roles `plan`/`critic`/`designer`) is invoked only pointwise for 1 narrow question: confirm or reject a prepared plan, finding or risk.
+Research, implementation and cleanup belong to junior models (`explorer`/`analyst`: `gpt-6-luna`; `builder`/`tester`: `gpt-6.1-sol`, low effort); do not use Astra for reconnaissance, exploring alternatives or routine checks.
 ## Secrets & Tools — one place (owner, 12.09.2026, all providers)
 
 - This directory is THE single home for reusable scripts, wrappers and utilities (`/root/workspaces/tools/`). Project-local wrappers stay in their project; temporary files go to the session scratchpad or `/tmp`, never here.
