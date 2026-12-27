@@ -36,14 +36,81 @@ except (OSError, ValueError, KeyError, TypeError) as error:
 PY19
 }
 
+contract_checks() {
+    python3 -B - <<'PYCONTRACT'
+from pathlib import Path
+import re
+import subprocess
+import os
+import sys
+
+failed = False
+root = Path(os.environ.get("CONTOUR_CHECK_ROOT", "/"))
+def mapped(path):
+    return root / path.lstrip("/")
+
+def check(name, ok):
+    global failed
+    failed |= not bool(ok)
+    print(f"{name} {int(bool(ok))}")
+
+def section(text, number):
+    match = re.search(rf"(?m)^## Rule {number}\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    return match.group(1) if match else ''
+
+agents = mapped('/root/.config/opencode/AGENTS.md').read_text()
+report = mapped('/root/.config/opencode/REPORT-FORMAT.md').read_text()
+for number, link, terms in [
+    (19, 'REPORT-FORMAT.md#rule-19', ('tail-guard', 'Rule 45')),
+    (21, 'docs/agent-rules/global/research.md#rule-21', ('executable check', 'tools/bin/')),
+    (22, 'docs/agent-rules/global/research.md#rule-22', ('before writing code', 'ready package')),
+    (23, 'docs/agent-rules/global/context.md#rule-23', ('project-init', '.agent/init.json')),
+    (24, 'docs/agent-rules/global/context.md#rule-24', ('не пишет файлы', 'codex-role', 'codex-swarm')),
+]:
+    line = re.search(rf'(?m)^{number}\..*$', agents)
+    targets = (re.findall(r'\]\(([^)]+)\)', line.group()) if number == 19 else
+               re.findall(r'(?<!\S)([^\s]+#rule-\d+)(?=\s|$)', line.group())) if line else []
+    target = targets[0] if len(targets) == 1 else ''
+    file, _, anchor = target.partition('#')
+    path = mapped('/root/.config/opencode' if number == 19 else '/root/workspaces/projects') / file
+    text = path.read_text() if path.is_file() else ''
+    anchored = (f'## Rule {number}\n' in text if number == 19
+                else f'<a id="{anchor}"></a>' in text)
+    body = section(text, number)
+    check(f'правило-{number}-opencode', target == link and anchored
+          and all(term in body for term in terms))
+check('формат-темы-канон',
+      'For ≥2 topics start each with a bold heading without hashes (`**Раздел**`).' in report)
+body = section(report, 45)
+check('формат-rule-45', 'статусные и промежуточные ответы заканчиваются фактом, без блока' in body)
+for name, text, expected in [
+    ('две-темы', '**Краткое**\nПроверено 2 файла.\n\n**Раздел**\nПункт открыт.\n', 0),
+    ('статус', 'Проверено 2 файла, пункт открыт.\n', 0),
+    ('список-отказ', '**Дальше**\n1. шаг\n', 1),
+    ('запрос-владельцу', '**Дальше** Выберите вариант A или B.\n', 0),
+    ('ложная-финализация', '✅ Проверки пройдены.\n', 1),
+]:
+    result = subprocess.run(['/root/workspaces/tools/bin/tail-guard', '-'],
+                            input=text, text=True, capture_output=True)
+    check(f'формат-{name}', result.returncode == expected)
+init = mapped('/root/.agents/skills/project-init/SKILL.md').read_text()
+check('инит-зовёт-шлюз', bool(re.search(
+    r'Preserve skill-add gating:.*?check each with `[^`]*skill-add gate <directory>`.*?'
+    r'propose/install only a `PASS` result with no findings', init, re.S)))
+sys.exit(int(failed))
+PYCONTRACT
+}
+
 case "${1-}" in
     verify-rule19-layers) rule19_layers; exit $? ;;
+    verify-contract) contract_checks; exit $? ;;
     --help)
         cat <<'HELP'
 Usage: contour-check [--help | verify-dedup-files [tree] | verify-dedup-entries [tree] |
                       verify-dedup-ratchet [--write-baseline]]
   With no arguments      Run the existing contour checks.
   verify-rule19-layers    Reject legacy rule 19 in all loaded instruction layers.
+  verify-contract         Check linked rules, format canon and tail-guard examples.
   CONTOUR_CHECK_ROOT     Prefix absolute layer/config paths (default: /).
   verify-dedup-files     Report tracked files with identical Git blobs.
   verify-dedup-entries   Check *-test files for missing components and identical copies.
@@ -324,53 +391,7 @@ r23c=$(grep -c 'Project init on entry' /root/.codex/AGENTS.md); chk "прави�
 r24c=$(grep -c 'Delegation budget' /root/.codex/AGENTS.md); chk "правило-24-codex" "$r24c" "1"
 r22c=$(grep -c 'Ready solutions first' /root/.codex/AGENTS.md); chk "правило-22-codex" "$r22c" "1"
 # Validate the linked norm, its anchor and its own section, not title counts.
-contract_results=$(python3 -B - <<'PYCONTRACT'
-from pathlib import Path
-import re
-import subprocess
-
-def check(name, ok):
-    print(f"{name} {int(bool(ok))}")
-
-def section(text, number):
-    match = re.search(rf"(?m)^## Rule {number}\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-    return match.group(1) if match else ''
-
-agents = Path('/root/.config/opencode/AGENTS.md').read_text()
-report = Path('/root/.config/opencode/REPORT-FORMAT.md').read_text()
-for number, link, terms in [
-    (19, 'REPORT-FORMAT.md#rule-19', ('tail-guard', 'Rule 45')),
-    (21, 'docs/agent-rules/global/research.md#rule-21', ('executable check', 'tools/bin/')),
-    (22, 'docs/agent-rules/global/research.md#rule-22', ('before writing code', 'ready package')),
-    (23, 'docs/agent-rules/global/context.md#rule-23', ('project-init', '.agent/init.json')),
-    (24, 'docs/agent-rules/global/context.md#rule-24', ('не пишет файлы', 'codex-role', 'codex-swarm')),
-]:
-    line = re.search(rf'(?m)^{number}\..*$', agents)
-    file, anchor = link.split('#')
-    path = Path('/root/.config/opencode' if number == 19 else '/root/workspaces/projects') / file
-    text = path.read_text() if path.is_file() else ''
-    anchored = (f'## Rule {number}\n' in text if number == 19
-                else f'<a id="{anchor}"></a>' in text)
-    body = section(text, number)
-    check(f'правило-{number}-opencode', line and re.search(re.escape(link) + r'(?![\w/#-])', line.group()) and anchored
-          and all(term in body for term in terms))
-body = section(report, 45)
-check('формат-rule-45', 'статусные и промежуточные ответы заканчиваются фактом, без блока' in body)
-for name, text, expected in [
-    ('статус', 'Проверено 2 файла, пункт открыт.\n', 0),
-    ('список-отказ', '**Дальше**\n1. шаг\n', 1),
-    ('запрос-владельцу', '**Дальше** Выберите вариант A или B.\n', 0),
-    ('ложная-финализация', '✅ Проверки пройдены.\n', 1),
-]:
-    result = subprocess.run(['/root/workspaces/tools/bin/tail-guard', '-'],
-                            input=text, text=True, capture_output=True)
-    check(f'формат-{name}', result.returncode == expected)
-init = Path('/root/.agents/skills/project-init/SKILL.md').read_text()
-check('инит-зовёт-шлюз', bool(re.search(
-    r'Preserve skill-add gating:.*?check each with `[^`]*skill-add gate <directory>`.*?'
-    r'propose/install only a `PASS` result with no findings', init, re.S)))
-PYCONTRACT
-)
+contract_results=$(contract_checks)
 contract_rc=$?
 chk "контракт-проверок" "$contract_rc" "0"
 while read -r name result; do chk "$name" "$result" "1"; done <<< "$contract_results"

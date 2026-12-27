@@ -25,9 +25,9 @@ def check(ok, label):
     failed += not ok
     passed += bool(ok)
 
-def run(root):
+def run(root, mode='verify-rule19-layers'):
     env = dict(os.environ, CONTOUR_CHECK_ROOT=str(root))
-    return subprocess.run([str(checker), 'verify-rule19-layers'], env=env,
+    return subprocess.run([str(checker), mode], env=env,
                           text=True, capture_output=True)
 
 root = Path(tempfile.mkdtemp(prefix='contour-rule19-'))
@@ -36,6 +36,39 @@ try:
         copy = root / path.relative_to('/')
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_bytes(content)
+    for path in [Path('/root/.config/opencode/REPORT-FORMAT.md'),
+                 Path('/root/workspaces/projects/docs/agent-rules/global/research.md'),
+                 Path('/root/workspaces/projects/docs/agent-rules/global/context.md'),
+                 Path('/root/.agents/skills/project-init/SKILL.md')]:
+        copy = root / path.relative_to('/')
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(path.read_bytes())
+    result = run(root, 'verify-contract')
+    check(result.returncode == 0, 'clean contract rc=0')
+    agents_copy = root / 'root/.config/opencode/AGENTS.md'
+    clean_agents = agents_copy.read_text()
+    for link in ['REPORT-FORMAT.md#rule-19',
+                 'docs/agent-rules/global/research.md#rule-21',
+                 'docs/agent-rules/global/research.md#rule-22',
+                 'docs/agent-rules/global/context.md#rule-23',
+                 'docs/agent-rules/global/context.md#rule-24']:
+        agents_copy.write_text(clean_agents.replace(link, 'missing-dir/' + link))
+        result = run(root, 'verify-contract')
+        number = link.rsplit('-', 1)[1]
+        check(result.returncode == 1 and f'правило-{number}-opencode 0' in result.stdout,
+              f'broken link rule {number} rejected')
+        agents_copy.write_text(clean_agents)
+    report_copy = root / 'root/.config/opencode/REPORT-FORMAT.md'
+    clean_report = report_copy.read_text()
+    report_copy.write_text(clean_report.replace(
+        'For ≥2 topics start each with a bold heading without hashes (`**Раздел**`).', ''))
+    result = run(root, 'verify-contract')
+    check(result.returncode == 1 and 'формат-темы-канон 0' in result.stdout,
+          'missing topic heading requirement rejected')
+    report_copy.write_text(clean_report)
+    result = run(root, 'verify-contract')
+    check(result.returncode == 0 and 'формат-две-темы 1' in result.stdout,
+          'restored canon and two-topic example rc=0')
     result = run(root)
     check(result.returncode == 0 and 'RULE19_FINDINGS 0' in result.stdout, 'clean copy rc=0')
     for path in paths:
