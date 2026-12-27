@@ -1,0 +1,17 @@
+{
+  "contract": "1",
+  "contract_sha": "8d31390a85fc7dfb72ae0ec274660cc447263a88451917eb1098f7c6e448df7d",
+  "hash": "",
+  "stack": [
+    "python",
+    "node.js"
+  ],
+  "version": 1,
+  "files": [
+    "AGENTS.md",
+    "docs/agents/session-poll-template.md"
+  ],
+  "skills": [],
+  "init_at": "2026-12-27T12:05:48.006177+00:00",
+  "by": "init-flag"
+}
