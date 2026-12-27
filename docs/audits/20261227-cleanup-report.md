@@ -300,3 +300,36 @@ Executed exactly 1 deletion command: `/root/workspaces/tools/bin/safe-delete cac
 | Missing tracked files | 0 | 0 |
 
 Acceptance checks: `ls /root/workspaces/tools/bin/__pycache__` returned `No such file or directory` (expected absence). The exact assigned `find` excluding `.git`, `state`, `.agent-work`, `.worktrees`, `*-venv`, `.venv*` and `kimi-cli`, piped to `wc -l`, returned `0`. `git status --porcelain` matched the pre-operation baseline shown in the atom-tools-fix-5c section; `git ls-files --deleted` returned no paths. Existing unrelated changes were preserved. Implementation result: **implemented**; this records executor checks for caller review, not independent verifier acceptance.
+
+
+## Legacy empty directories (owner approved)
+
+Date: 2026-12-27T18:26:49.703825+00:00; atom: atom-close-tools-M.
+
+Micro-brief: delete only the 3 approved empty directories sequentially through safe-delete dir, rechecking canonical path and emptiness immediately before each call; stop on refusal; append outcomes to this report.
+
+- `/root/workspaces/tools/.agent-work/legacy-bin-emptygit-20261210`: realpath exact, within tools, non-symlink directory; find exit 0, empty output. safe-delete exit 0.
+
+```text
+удалено: /root/workspaces/tools/.agent-work/legacy-bin-emptygit-20261210 | основание: пустой каталог | восстановить: safe-delete restore 269439
+```
+
+- `/root/workspaces/tools/.agent-work/legacy-config-emptygit-20261210`: realpath exact, within tools, non-symlink directory; find exit 0, empty output. safe-delete exit 0.
+
+```text
+удалено: /root/workspaces/tools/.agent-work/legacy-config-emptygit-20261210 | основание: пустой каталог | восстановить: safe-delete restore 269440
+```
+
+- `/root/workspaces/tools/.agent-work/legacy-docs-emptygit-20261210`: realpath exact, within tools, non-symlink directory; find exit 0, empty output. safe-delete exit 0.
+
+```text
+удалено: /root/workspaces/tools/.agent-work/legacy-docs-emptygit-20261210 | основание: пустой каталог | восстановить: safe-delete restore 269441
+```
+
+### Verification
+
+- `/root/workspaces/tools/.agent-work/legacy-bin-emptygit-20261210`: absent=true, ls -d exit 2.
+- `/root/workspaces/tools/.agent-work/legacy-config-emptygit-20261210`: absent=true, ls -d exit 2.
+- `/root/workspaces/tools/.agent-work/legacy-docs-emptygit-20261210`: absent=true, ls -d exit 2.
+
+Git commands were not run, following the explicit atom prohibition. The requested git status tracked-file comparison is unverified and must be performed by the caller. No source structural exploration, index mutation, Git write, Beads mutation, Goal operation, delegation or passport.
