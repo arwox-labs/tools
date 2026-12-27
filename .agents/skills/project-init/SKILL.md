@@ -172,7 +172,7 @@ For `AGENTS.md`, the checker uses `.agent/init.json` key `agents_max_lines`; if 
 
 Also check `.agent/init.off` and preserve existing `init-flag` semantics without correcting the flag on your own. If `init.off` exists, end the run without questions or changes. Run `/root/workspaces/tools/bin/init-flag check .` and consider both its code and `STATE`/`REASON`: `ready` means the contract is current; `needs` requires checking the passport and needs; `missing` (code `10`) in `FULL` leads to creating the first flag after stack confirmation; `resync` (code `11`) permits synchronization only in `FULL`; `invalid` preserves the flag and reason. A reported `STATE=conflict` returns code `0` and requires diagnosis. The conflict exit code `3` belongs to the checker and upgrade mode. Use the exit code together with the reported state.
 
-When the verdict is `READY` and the recorded stack contains `pending-decision`, run `/root/workspaces/tools/bin/init-flag write . --contract <n> --stack <confirmed>` once, then repeat `/root/workspaces/tools/bin/init-flag check .`. Never change the state to `needs` by hand.
+When the verdict is `READY` and the recorded stack contains `pending-decision`, in FULL only, run `/root/workspaces/tools/bin/init-flag write . --contract <n> --stack <confirmed>` once, then repeat `/root/workspaces/tools/bin/init-flag check .`. In `--dry-run`, do not write the flag; only report `pending-decision` and the proposed confirmed stack. Never change the state to `needs` by hand.
 
 ## Classification
 
