@@ -45,6 +45,9 @@ try:
         check(result.returncode == 1 and (f'{path}:' in result.stdout or f'~/{path.relative_to("/root")}:' in result.stdout),
               f'injection {path} rc={result.returncode}')
         copy.write_bytes(original[path])
+        result = run(root)
+        check(result.returncode == 0 and 'RULE19_FINDINGS 0' in result.stdout,
+              f'restored {path} rc=0')
     result = run(root)
     check(result.returncode == 0, 'restored copy rc=0')
     result = run('/')
