@@ -10,6 +10,8 @@ unset CODEX_SWARM_MAX
 export CODEX_SWARM_TIMEOUT_SECONDS=10
 export CODEX_SWARM_ROLE_BIN=$tmp/role
 export SWARM_TEST_DELAY=0.3 SWARM_TEST_GATE=0
+export CODEX_SWARM_RETRY_SECONDS=4 CODEX_SWARM_RETRY_INTERVAL_SECONDS=1
+unset SWARM_TEST_REASON SWARM_TEST_RETRIES SWARM_TEST_NO_OUT
 
 cat >"$CODEX_SWARM_ROLE_BIN" <<'STUB'
 #!/usr/bin/env bash
@@ -29,7 +31,20 @@ case "$id" in
     *) sleep "$SWARM_TEST_DELAY" ;;
 esac
 printf 'end %s\n' "$id" >>"$SWARM_TEST_EVENTS"
-[[ "$id" != 01-quota.md ]] || exit 29
+if [[ "$id" == 01-quota.md ]]; then
+    count_file=$SWARM_TEST_EVENTS.count
+    count=0
+    [[ ! -f "$count_file" ]] || read -r count <"$count_file"
+    printf '%s\n' "$((count + 1))" >"$count_file"
+    if (( count < ${SWARM_TEST_RETRIES:-999} )); then
+        printf 'RUNNER rc=29 reason=stale\n'
+        printf 'RUNNER rc=29 reason=%s\n' "${SWARM_TEST_REASON-daily_budget_exceeded}"
+        exit 29
+    fi
+fi
+if [[ ${SWARM_TEST_NO_OUT:-0} == 0 ]]; then
+    printf 'RUNNER rc=0 out=%s/artifact\n' "${SWARM_TEST_EVENTS%/*}"
+fi
 STUB
 chmod +x "$CODEX_SWARM_ROLE_BIN"
 
@@ -64,7 +79,7 @@ expect() {
 make_disjoint_cards() {
     local index
     for ((index = 1; index <= $1; index++)); do
-        printf 'Role: builder\n## Files\n- file-%s (edit)\n' "$index" >"$base/atoms/$index.md"
+        printf 'id: 1.%s\nGoal: Update file\nRole: builder\n## Files\n- file-%s (edit)\n' "$index" "$index" >"$base/atoms/$index.md"
     done
 }
 
@@ -89,9 +104,9 @@ expect_peak 4
 passed=$((passed + 1))
 
 fixture overlap
-printf '## Files\n- `shared file` (create)\n' >"$base/atoms/01-hold.md"
-printf '## Files\n- ./shared file (edit)\n' >"$base/atoms/02-wait.md"
-printf '## Other\n- shared file (edit)\n' >"$base/atoms/03-empty.md"
+printf 'Role: builder\nid: 2.101\nGoal: Update file\n## Files\n- `shared file` (create)\n' >"$base/atoms/01-hold.md"
+printf 'Role: builder\nid: 2.102\nGoal: Update file\n## Files\n- ./shared file (edit)\n' >"$base/atoms/02-wait.md"
+printf 'Role: builder\nid: 2.103\nGoal: Update file\n## Files\n- independent (edit)\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/03-empty.md"
 SWARM_TEST_GATE=2 run_swarm --role builder
 expect 0 'SWARM total=3 ok=3 failed=0 lock=0 queued=0 stopped=done'
 active=0
@@ -128,13 +143,13 @@ for invalid in 3 9 19; do
     passed=$((passed + 1))
 done
 
-fixture quota
-printf '## Files\n- shared (edit)\n' >"$base/atoms/01-quota.md"
-printf '## Files\n- ./shared (edit)\n' >"$base/atoms/02-wait.md"
+fixture stop_daily_budget
+printf 'Role: builder\nid: 2.104\nGoal: Update file\n## Files\n- shared (edit)\n' >"$base/atoms/01-quota.md"
+printf 'Role: builder\nid: 2.105\nGoal: Update file\n## Files\n- ./shared (edit)\n' >"$base/atoms/02-wait.md"
 run_swarm --role builder
-expect 1 'SWARM total=2 ok=0 failed=1 lock=0 queued=1 stopped=quota'
+expect 1 'SWARM total=2 ok=0 failed=1 lock=0 queued=1 stopped=daily_budget_exceeded'
 [[ $(<"$SWARM_TEST_EVENTS") == $'start 01-quota.md builder\nend 01-quota.md' ]] || fail "queue started after quota"
-[[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-quota.md 29' ]] || fail "missing quota result"
+[[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-quota.md 29 daily_budget_exceeded' ]] || fail "missing quota result"
 passed=$((passed + 1))
 
 fixture ceiling
@@ -154,8 +169,8 @@ passed=$((passed + 1))
 fixture dry_and_empty
 run_swarm --dry-run
 expect 2
-printf 'Role: builder\n' >"$base/atoms/01-reviewer.md"
-printf '# Filename role\n' >"$base/atoms/02-log-auditor.md"
+printf 'id: 2.106\nGoal: Update file\nRole: builder\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/01-reviewer.md"
+printf 'Role: log-auditor\nid: 2.107\nGoal: Update file\n# Filename role\n\n## Files\n- auditor-file (edit)\n' >"$base/atoms/02-log-auditor.md"
 run_swarm --dry-run
 expect 0
 expected=$(printf 'SWARM dry-run total=2 parallel=4 project=%s\nbuilder %s\nlog-auditor %s\n' \
@@ -166,8 +181,8 @@ expect_no_launch
 passed=$((passed + 1))
 
 fixture mixed_roles
-printf 'Role:\tbuilder \nRole: builder\n' >"$base/atoms/01-reviewer.md"
-printf '# Filename role\n' >"$base/atoms/02-log-auditor.md"
+printf 'id: 2.108\nGoal: Update file\nRole:\tbuilder \nRole: builder\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/01-reviewer.md"
+printf 'Role: log-auditor\nid: 2.109\nGoal: Update file\n# Filename role\n\n## Files\n- auditor-file (edit)\n' >"$base/atoms/02-log-auditor.md"
 run_swarm
 expect 0 'SWARM total=2 ok=2 failed=0 lock=0 queued=0 stopped=done'
 grep -Fxq 'start 01-reviewer.md builder' "$SWARM_TEST_EVENTS" || fail "stub did not receive Role line"
@@ -186,42 +201,252 @@ expect_role_error() {
 
 fixture unknown_role
 make_disjoint_cards 1
-printf 'Role: swarm-test-unknown\n' >"$base/atoms/99-builder.md"
+printf 'id: 2.110\nGoal: Update file\nRole: swarm-test-unknown\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/99-builder.md"
 expect_role_error 'unknown role'
 expect_role_error 'unknown role' --dry-run
 
 fixture unknown_explicit_role
-printf '# No filename role\n' >"$base/atoms/99.md"
-expect_role_error 'unknown role' --role swarm-test-unknown
+printf 'id: 2.111\nGoal: Update file\n# No filename role\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/99.md"
+expect_role_error 'missing role' --role swarm-test-unknown
 
 fixture missing_role
 make_disjoint_cards 1
-printf '# No filename role\n' >"$base/atoms/99-rebuilder.md"
+printf 'id: 2.112\nGoal: Update file\n# No filename role\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/99-rebuilder.md"
 expect_role_error 'missing role'
 
 fixture conflicting_roles
 make_disjoint_cards 1
-printf 'Role: builder\nRole: reviewer\n' >"$base/atoms/99.md"
+printf 'id: 2.113\nGoal: Update file\nRole: builder\nRole: reviewer\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/99.md"
 expect_role_error 'conflicting Role lines'
 
 fixture conflicting_explicit_role
 make_disjoint_cards 1
-printf '# Filename role\n' >"$base/atoms/99-reviewer.md"
+printf 'Role: reviewer\nid: 2.114\nGoal: Update file\n# Filename role\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/99-reviewer.md"
 expect_role_error 'role conflict' --role builder
 
 fixture ambiguous_filename
-printf '# Ambiguous filename roles\n' >"$base/atoms/99-builder-reviewer.md"
+printf 'id: 2.115\nGoal: Update file\n# Ambiguous filename roles\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/99-builder-reviewer.md"
 expect_role_error 'missing role'
-run_swarm --role builder
-expect 0 'SWARM total=1 ok=1 failed=0 lock=0 queued=0 stopped=done'
-grep -Fxq 'start 99-builder-reviewer.md builder' "$SWARM_TEST_EVENTS" || fail "stub did not receive fallback role"
-passed=$((passed + 1))
+expect_role_error 'missing role' --role builder
 
 fixture timeout
-: >"$base/atoms/01-timeout.md"
+printf 'id: 3.1\nGoal: Update file\nRole: builder\n## Files\n- timeout-file (edit)\n' >"$base/atoms/01-timeout.md"
 CODEX_SWARM_TIMEOUT_SECONDS=1 run_swarm --role builder
 expect 1 'SWARM total=1 ok=0 failed=1 lock=0 queued=0 stopped=done'
-[[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-timeout.md 124' ]] || fail "missing timeout result"
+[[ $(<"$base/out/swarm-results.txt") == 'RESULT 01-timeout.md 124 none' ]] || fail "missing timeout result"
 passed=$((passed + 1))
 
+for reason in mem_low parallel_budget_exceeded; do
+    if [[ "$reason" == mem_low ]]; then fixture retry_mem_low; else fixture retry_parallel_budget; fi
+    printf 'id: 2.116\nGoal: Update file\nRole: builder\n## Files\n- shared (edit)\n' >"$base/atoms/01-quota.md"
+    printf 'id: 2.117\nGoal: Update file\nRole: builder\n## Files\n- independent (edit)\n' >"$base/atoms/02-other.md"
+    SWARM_TEST_REASON=$reason SWARM_TEST_RETRIES=1 run_swarm
+    expect 0 'SWARM total=2 ok=2 failed=0 lock=0 queued=0 stopped=done'
+    [[ $(grep -c "^RESULT 01-quota.md 29 $reason$" "$base/out/swarm-results.txt") == 1 ]] || fail 'missing retry reason'
+    [[ $(grep -c '^RESULT 01-quota.md 0 none$' "$base/out/swarm-results.txt") == 1 ]] || fail 'missing successful retry'
+    [[ $(<"$base/out/results/01-quota.md.result") == "RESULT 01-quota.md 0 none out=$base/artifact" ]] || fail 'incorrect final result'
+    [[ $(find "$base/out/results" -name '*.result' | wc -l) == 2 ]] || fail 'incorrect result count'
+    # The independent card must finish before the retry starts.
+    [[ $(sed -n '4p' "$SWARM_TEST_EVENTS") == 'end 02-other.md' || $(sed -n '3p' "$SWARM_TEST_EVENTS") == 'end 02-other.md' ]] || fail 'independent card blocked'
+    passed=$((passed + 1))
+done
+
+fixture retry_before_deadline
+printf 'id: 2.118\nGoal: Update file\nRole: builder\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/01-quota.md"
+SWARM_TEST_REASON=mem_low SWARM_TEST_RETRIES=2 run_swarm
+expect 0 'SWARM total=1 ok=1 failed=0 lock=0 queued=0 stopped=done'
+[[ $(wc -l <"$base/out/swarm-results.txt") == 3 ]] || fail 'retry count incorrect'
+passed=$((passed + 1))
+
+fixture retry_deadline_expired
+printf 'id: 2.119\nGoal: Update file\nRole: builder\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/01-quota.md"
+CODEX_SWARM_RETRY_SECONDS=1 SWARM_TEST_REASON=parallel_budget_exceeded run_swarm
+expect 1 'SWARM total=1 ok=0 failed=0 lock=0 queued=1 stopped=retry_deadline'
+[[ $(<"$base/out/results/01-quota.md.result") == 'RESULT 01-quota.md 29 parallel_budget_exceeded out=none' ]] || fail 'deadline lost reason'
+[[ $(wc -l <"$base/out/swarm-results.txt") == 1 ]] || fail 'retried past deadline'
+passed=$((passed + 1))
+
+for reason in astra_question_used ''; do
+    fixture unknown_29_reason
+    printf 'id: 2.120\nGoal: Update file\nRole: builder\n\n## Files\n- fixture-file (edit)\n' >"$base/atoms/01-quota.md"
+    SWARM_TEST_REASON=$reason run_swarm
+    expect 1 'SWARM total=1 ok=0 failed=1 lock=0 queued=0 stopped=unknown_29_reason'
+    [[ $(wc -l <"$base/out/swarm-results.txt") == 1 ]] || fail 'unknown reason retried'
+    passed=$((passed + 1))
+done
+
+fixture success_without_out
+make_disjoint_cards 1
+SWARM_TEST_NO_OUT=1 run_swarm
+expect 1 'SWARM total=1 ok=0 failed=1 lock=0 queued=0 stopped=done'
+passed=$((passed + 1))
+
+for variable in CODEX_SWARM_RETRY_SECONDS CODEX_SWARM_RETRY_INTERVAL_SECONDS; do
+    for value in 0 -1 bad 3601 999999999999999999999; do
+        fixture invalid_retry_setting
+        make_disjoint_cards 1
+        export "$variable=$value"
+        run_swarm
+        unset "$variable"
+        expect 2
+        expect_no_launch
+        passed=$((passed + 1))
+    done
+done
+
+
+for mode in normal dry; do
+    args=()
+    [[ "$mode" == normal ]] || args+=(--dry-run)
+    fixture missing_files_section
+    make_disjoint_cards 1
+    printf 'id: 9.1\nGoal: Update file\nRole: builder\n' >"$base/atoms/99-builder.md"
+    run_swarm "${args[@]}"
+    expect 2
+    [[ $(<"$base/stderr") == 'codex-swarm: invalid atom card 9.1: missing ## Files' ]] || fail 'incorrect missing Files diagnostic'
+    [[ ! -s "$base/stdout" ]] || fail 'dry-run output before validation'
+    expect_no_launch
+    passed=$((passed + 1))
+
+    for declaration in '' '- file (delete)' '-  (edit)'; do
+        fixture empty_files_section
+        printf 'id: 9.2\nGoal: Update file\nRole: builder\n## Files\n%s\n' "$declaration" >"$base/atoms/99.md"
+        run_swarm "${args[@]}"
+        expect 2
+        expect_no_launch
+        passed=$((passed + 1))
+    done
+done
+
+fixture atom_size_compatible_cards
+printf 'id: 9.3\nGoal: Update file\nRole: builder\n## Files\n- sample (edit)\n' >"$base/atoms/1.md"
+"$here/atom-size" "$base/atoms/1.md" >"$base/size-check" || fail 'atom-size rejected compatible card'
+run_swarm --dry-run --role builder
+expect 0
+expect_no_launch
+passed=$((passed + 1))
+for field in id Goal Role; do
+    for value in '' invalid; do
+        fixture atom_size_compatible_cards
+        printf 'id: 9.4\nGoal: Update file\nRole: builder\n## Files\n- sample (edit)\n' >"$base/atoms/1.md"
+        sed -i "s/^$field:.*/$field: $value/" "$base/atoms/1.md"
+        # A nonempty Goal has no verb-count rule in atom-size.
+        [[ "$field" != Goal || "$value" != invalid ]] || continue
+        run_swarm --dry-run
+        expect 2
+        expect_no_launch
+        passed=$((passed + 1))
+    done
+done
+for declaration in '- sample (new)' 'Work only in `sample`' 'Edit only: sample'; do
+    fixture atom_size_compatible_cards
+    printf 'id: 9.5\nGoal: Update file\nRole: builder\n## Files\n%s\n' "$declaration" >"$base/atoms/1.md"
+    run_swarm --dry-run
+    expect 0
+    expect_no_launch
+    passed=$((passed + 1))
+done
+
+for mode in normal dry; do
+    args=()
+    [[ "$mode" == normal ]] || args+=(--dry-run)
+    for pair in 'plan critic' 'designer plan' 'critic critic'; do
+        fixture astra_single_card_limit
+        index=0
+        for role in $pair; do
+            index=$((index + 1))
+            printf 'id: 10.%s\nGoal: Review file\nRole: %s\nЗадача: Review prepared change\n## Files\n- file-%s (edit)\n' "$index" "$role" "$index" >"$base/atoms/$index.md"
+        done
+        run_swarm "${args[@]}"
+        expect 2
+        [[ $(<"$base/stderr") == 'codex-swarm: only one Astra card per run' ]] || fail 'incorrect Astra limit diagnostic'
+        [[ ! -s "$base/stdout" ]] || fail 'output before validation'
+        expect_no_launch
+        passed=$((passed + 1))
+    done
+
+    for role in plan critic designer; do
+        fixture astra_card_requires_task
+        printf 'id: 10.3\nGoal: Review file\nRole: %s\n## Files\n- sample (edit)\n' "$role" >"$base/atoms/1.md"
+        for task in missing empty; do
+            [[ "$task" == missing ]] || printf 'Задача: \t\n' >>"$base/atoms/1.md"
+            run_swarm "${args[@]}"
+            expect 2
+            [[ $(<"$base/stderr") == 'codex-swarm: invalid atom card 10.3: missing Задача' ]] || fail 'incorrect task diagnostic'
+            [[ ! -s "$base/stdout" ]] || fail 'output before validation'
+            expect_no_launch
+            passed=$((passed + 1))
+        done
+    done
+
+    for size in 2500 2501; do
+        fixture "card_byte_limit_${mode}_${size}"
+        python3 - "$base/atoms/1.md" "$size" <<'CARD'
+import sys
+from pathlib import Path
+card = 'id: 10.4\nGoal: Update file\nRole: builder\n## Files\n- sample (edit)\n'.encode()
+size = int(sys.argv[2])
+padding = size - len(card)
+Path(sys.argv[1]).write_bytes(card + 'я'.encode() * (padding // 2) + b'x' * (padding % 2))
+CARD
+        run_swarm "${args[@]}"
+        if (( size == 2500 )); then
+            expect 0
+        else
+            expect 2
+            [[ $(<"$base/stderr") == 'codex-swarm: invalid atom card 10.4: card too large' ]] || fail 'incorrect byte limit diagnostic'
+            [[ ! -s "$base/stdout" ]] || fail 'output before validation'
+            expect_no_launch
+        fi
+        passed=$((passed + 1))
+    done
+done
+
+for mode in normal dry; do
+    args=()
+    [[ "$mode" == normal ]] || args+=(--dry-run)
+    for role in plan critic designer; do
+        for size in 2001 2000; do
+            fixture "astra_card_byte_limit_${mode}_${role}_${size}"
+            python3 - "$base/atoms" "$role" "$size" <<'CARD'
+import sys
+from pathlib import Path
+atoms, role, size = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+junior = 'id: 10.6\nGoal: Update file\nRole: builder\n## Files\n- junior (edit)\n'.encode()
+astra = f'id: 10.7\nGoal: Review file\nRole: {role}\nЗадача: Review prepared change\n## Files\n- senior (edit)\n'.encode()
+for path, card, limit in [(atoms / '1.md', junior, 2500), (atoms / '2.md', astra, size)]:
+    padding = limit - len(card)
+    payload = card + 'я'.encode() * (padding // 2) + b'x' * (padding % 2)
+    assert len(payload) == limit
+    path.write_bytes(payload)
+CARD
+            run_swarm "${args[@]}"
+            if (( size == 2001 )); then
+                expect 2
+                [[ $(<"$base/stderr") == 'codex-swarm: invalid atom card 10.7: astra card exceeds 2000 bytes' ]] || fail 'incorrect Astra byte limit diagnostic'
+                [[ ! -s "$base/stdout" ]] || fail 'output before validation'
+                expect_no_launch
+            elif [[ "$mode" == normal ]]; then
+                expect 0 'SWARM total=2 ok=2 failed=0 lock=0 queued=0 stopped=done'
+                [[ $(grep -c '^start ' "$SWARM_TEST_EVENTS") == 2 ]] || fail 'boundary cards did not launch'
+            else
+                expect 0
+                [[ $(<"$base/stdout") == SWARM\ dry-run\ total=2* ]] || fail 'missing dry-run output'
+                expect_no_launch
+            fi
+            passed=$((passed + 1))
+        done
+    done
+done
+
+for role in plan critic designer; do
+    fixture astra_single_card_allowed
+    make_disjoint_cards 1
+    printf 'id: 10.5\nGoal: Review file\nRole: %s\nЗадача: Review prepared change\n## Files\n- review-file (edit)\n' "$role" >"$base/atoms/2.md"
+    run_swarm
+    expect 0 'SWARM total=2 ok=2 failed=0 lock=0 queued=0 stopped=done'
+    passed=$((passed + 1))
+done
+
 printf 'swarm-test: %s passed\n' "$passed"
+printf 'PASS\n'

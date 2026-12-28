@@ -52,12 +52,25 @@ check "$( [[ "$help_output" == *'--model ID'* && "$help_output" == *'--effort lo
     'help lists both override flags'
 
 mkdir -p "$tmp/bin" "$tmp/project" "$tmp/out"
+real_runner=$runner
+runner=$tmp/bin/runner
+cat >"$runner" <<EOF
+#!/usr/bin/env bash
+export CODEX_ROLE_TEST_ASTRA_DIR=\${CODEX_ROLE_TEST_ASTRA_DIR:-$tmp/astra-\$\$}
+export CODEX_ROLE_TEST_REUSE_DIR=\${CODEX_ROLE_TEST_REUSE_DIR:-$tmp/reuse-\$\$}
+exec "$real_runner" "\$@"
+EOF
+chmod +x "$runner"
 ln -s -- "$runner" "$tmp/bin/codex-role" || exit 2
 cat >"$tmp/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 # Keep the explicit identity fixture intact; normalize the empty test identity.
 if [[ ${2:-} == --opencode-session-id && -z ${3:-} ]]; then
     set -- "$1" "${@:4}"
+fi
+if [[ " $* " == *' --help '* ]]; then
+    [[ ${CODEX_TEST_UNSUPPORTED:-0} != 1 ]]
+    exit $?
 fi
 printf '%s\n' "$@" >"$CODEX_ARGS_LOG"
 if [[ -n ${CODEX_TEST_IDENTITY_LOG:-} ]]; then
@@ -93,6 +106,7 @@ printf '%s\n' "${CODEX_TEST_VERDICT-PASS}"
 EOF
 cat >"$tmp/bin/systemd-run" <<'EOF'
 #!/usr/bin/env bash
+[[ -z ${CODEX_TEST_SCOPE_LOG:-} ]] || printf '%s\n' "$@" >"$CODEX_TEST_SCOPE_LOG"
 while [[ ${1:-} != bash ]]; do (( $# )) || exit 2; shift; done
 exec "$@"
 EOF
@@ -130,6 +144,7 @@ check "$( [[ $rc -eq 2 ]] && echo 1 || echo 0 )"
 
 cat >"$tmp/with-roadmap.md" <<'EOF'
 # Atom
+Задача: fixture
 ## Goal
 Make the change.
 ## Roadmap
@@ -157,7 +172,7 @@ check "$( [[ $(grep -c '^Worker contract:' "$explorer_args") -eq 1 &&
     $(<"$explorer_args") == *$'\n\n'"$expected_brief"$'\n'* ]] && echo 1 || echo 0 )" \
     'one shared contract, fixed blocks, quoted canonical root and intact task card'
 check "$( [[ $(sed -n '5p' "$explorer_args") == gpt-6-luna &&
-    $(sed -n '12,17p' "$explorer_args") == $'-s\nread-only\n--ignore-user-config\n--skip-git-repo-check\n-C\n'"$tmp/out" ]] &&
+    $(sed -n '12,18p' "$explorer_args") == $'-s\nread-only\n--no-subagents\n--ignore-user-config\n--skip-git-repo-check\n-C\n'"$tmp/out" ]] &&
     grep -Fxq 'model_reasoning_effort=low' "$explorer_args" &&
     grep -q '^SANDBOX: read-only\.' "$explorer_args" &&
     grep -Fq 'Границы: Не устанавливай причину за analyst' "$explorer_args" && echo 1 || echo 0 )" \
@@ -299,7 +314,7 @@ output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$t
 check "$( [[ $rc -eq 2 && "$output" == *'абсолютный путь'* ]] && echo 1 || echo 0 )"
 
 write_card() {
-    cat "$tmp/with-roadmap.md" >"$tmp/$1.md"
+    sed "s/^Задача:.*/Задача: $1/" "$tmp/with-roadmap.md" >"$tmp/$1.md"
     printf '\n%s\n' "$2" >>"$tmp/$1.md"
 }
 
@@ -476,7 +491,7 @@ for hook in flock atom-attempts; do
     printf '#!/bin/sh\necho called >>"$ADMISSION_HOOK_LOG"\nexit 99\n' >"$admission/hooks/$hook"
 done
 chmod +x "$admission/hooks/"*
-admission_runner_sha=$(sha256sum "$runner" | cut -d' ' -f1)
+admission_runner_sha=$(sha256sum "$real_runner" | cut -d' ' -f1)
 
 refuses_admission() {
     local expected=$1 case_role=$2 card_body=$3 output rc
@@ -599,6 +614,115 @@ check "$( [[ $rc == 0 && $(<"$quota_count") == 3 && $(wc -l <"$quota/models") ==
     ! -e "$quota/budget/locks/slot-1.lock" ]] &&
     cmp -s "$quota/args" "$quota/original.args" && echo 1 || echo 0 )" \
     'freeing the slot resumes the same atom exactly once with identical provider and model arguments'
+
+# Discipline regression cases use shared, isolated state only where required.
+write_card discipline 'Discipline regression atom.'
+run_discipline() {
+    env CODEX_ARGS_LOG="$tmp/discipline.args" PATH="$tmp/bin:$PATH" "$@" \
+        "$runner" plan "$tmp/discipline.md" --project "$tmp/project" --out "$tmp/out"
+}
+output=$(run_discipline CODEX_ROLE_MEM_LIMIT_MB_PLAN=128 CODEX_ROLE_MEM_LIMIT_MB=999999 \
+    CODEX_TEST_SCOPE_LOG="$tmp/scope.args" 2>&1); rc=$?
+check "$( [[ $rc == 0 ]] && grep -Fxq 'MemoryMax=128M' "$tmp/scope.args" && \
+    grep -Fxq 'MemorySwapMax=0' "$tmp/scope.args" && echo 1 || echo 0 )" role_memory_limit
+invalid_ok=1
+for invalid in 0 1000000 nope ''; do
+    output=$(run_discipline CODEX_ROLE_MEM_LIMIT_MB_PLAN="$invalid" 2>&1); rc=$?
+    [[ $rc == 2 ]] || invalid_ok=0
+done
+check "$invalid_ok" 'role memory limit rejects invalid values'
+check "$( [[ $(grep -xc -- --no-subagents "$tmp/discipline.args") == 1 ]] && echo 1 || echo 0 )" no_subagents_flag
+# 7168 MiB admits 3072+768 only after a live pending reservation clears.
+printf 'MemAvailable: 7340032 kB\nSwapFree: 2048000 kB\n' >"$tmp/7168.meminfo"
+mkdir -p "$tmp/pending-memory"
+printf '%s 3840 synthetic.scope\n' "$$" >"$tmp/pending-memory/held.reservation"
+output=$(run_discipline CODEX_ROLE_TEST_MEMINFO="$tmp/7168.meminfo" \
+    CODEX_ROLE_TEST_MEM_DIR="$tmp/pending-memory" CODEX_ROLE_MEM_LIMIT_MB_PLAN=3072 \
+    CODEX_ROLE_MEM_RESERVE_MB=768 CODEX_ARGS_LOG="$tmp/pending.args" 2>&1); pending_rc=$?
+: >"$tmp/pending-memory/held.reservation"
+output=$(run_discipline CODEX_ROLE_TEST_MEMINFO="$tmp/7168.meminfo" \
+    CODEX_ROLE_TEST_MEM_DIR="$tmp/pending-memory" CODEX_ROLE_MEM_LIMIT_MB_PLAN=3072 \
+    CODEX_ROLE_MEM_RESERVE_MB=768 2>&1); rc=$?
+check "$( [[ $pending_rc == 29 && ! -e "$tmp/pending.args" && $rc == 0 ]] && echo 1 || echo 0 )" \
+    '7168 MiB pending reservation blocks admission until release'
+before_attempts=$(attempt_count)
+output=$(run_discipline CODEX_ROLE_MEM_LIMIT_MB_PLAN=999999 \
+    ATOM_ATTEMPTS_DIR="$quota/attempts" CODEX_LAUNCH_RIGHT_OFF=0 \
+    CODEX_ARGS_LOG="$tmp/memory-refused.args" CODEX_ROLE_TEST_ASTRA_DIR="$tmp/memory-astra" 2>&1); rc=$?
+check "$( [[ $rc == 29 && $output == *reason=mem_low* && \
+    $(attempt_count) == "$before_attempts" && ! -e "$tmp/memory-refused.args" && \
+    -z $(find "$tmp/memory-astra" -name '*.claim') ]] && echo 1 || echo 0 )" memory_admission_before_attempt
+write_card unsupported 'Unsupported flag regression atom.'
+output=$(env CODEX_TEST_UNSUPPORTED=1 CODEX_ARGS_LOG="$tmp/unsupported.args" \
+    CODEX_LAUNCH_RIGHT_OFF=0 ATOM_ATTEMPTS_DIR="$quota/attempts" PATH="$tmp/bin:$PATH" \
+    "$runner" plan "$tmp/unsupported.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc == 2 && $output == *'codex-role: codex CLI does not support --no-subagents'* && \
+    ! -e "$tmp/unsupported.args" && ! -e "$tmp/out/02-plan-unsupported.md" && \
+    $(attempt_count) == "$before_attempts" ]] && echo 1 || echo 0 )" unsupported_no_subagents
+export CODEX_ROLE_TEST_ASTRA_DIR="$tmp/shared-astra" CODEX_ROLE_TEST_REUSE_DIR="$tmp/shared-reuse"
+output=$(run_discipline CODEX_TEST_MODEL_LOG="$tmp/reuse.models" 2>&1); first_rc=$?
+output=$(run_discipline CODEX_TEST_MODEL_LOG="$tmp/reuse.models" 2>&1); rc=$?
+check "$( [[ $first_rc == 0 && $rc == 0 && $output == *reused=1* && \
+    $(wc -l <"$tmp/reuse.models") == 1 ]] && echo 1 || echo 0 )" astra_reuse_before_claim
+printf 'tampered\nPASS\n' >"$tmp/out/02-plan-discipline.md"
+output=$(run_discipline CODEX_TEST_MODEL_LOG="$tmp/reuse.models" 2>&1); rc=$?
+check "$( [[ $rc == 29 && $output == *reason=astra_question_used* && \
+    $(wc -l <"$tmp/reuse.models") == 1 ]] && echo 1 || echo 0 )" reuse_artifact_hash_mismatch
+unset CODEX_ROLE_TEST_ASTRA_DIR CODEX_ROLE_TEST_REUSE_DIR
+
+# Astra admission uses bytes, not characters, and rejects before any CLI execution.
+byte_ok=1
+task_ok=1
+for astra_role in plan critic designer; do
+    python3 - "$tmp/with-roadmap.md" "$tmp/astra-limit.md" <<'PYCARD'
+import pathlib, sys
+base = pathlib.Path(sys.argv[1]).read_bytes() + "\n# я".encode()
+pathlib.Path(sys.argv[2]).write_bytes(base + b"x" * (2000 - len(base)))
+PYCARD
+    output=$(CODEX_ARGS_LOG="$tmp/astra-boundary-$astra_role.args" PATH="$tmp/bin:$PATH" \
+        "$runner" "$astra_role" "$tmp/astra-limit.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+    [[ $rc == 0 && -s "$tmp/astra-boundary-$astra_role.args" ]] || byte_ok=0
+    printf x >>"$tmp/astra-limit.md"
+    output=$(CODEX_ARGS_LOG="$tmp/astra-over-$astra_role.args" PATH="$tmp/bin:$PATH" \
+        "$runner" "$astra_role" "$tmp/astra-limit.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+    [[ $rc == 2 && $output == 'codex-role: astra card exceeds 2000 bytes' &&
+        ! -e "$tmp/astra-over-$astra_role.args" ]] || byte_ok=0
+    for task_line in absent empty whitespace; do
+        sed '/^Задача:/d' "$tmp/with-roadmap.md" >"$tmp/astra-no-task.md"
+        case $task_line in
+            empty) printf 'Задача:\n' >>"$tmp/astra-no-task.md" ;;
+            whitespace) printf 'Задача: \t \n' >>"$tmp/astra-no-task.md" ;;
+        esac
+        output=$(CODEX_ARGS_LOG="$tmp/astra-no-task-$astra_role.args" PATH="$tmp/bin:$PATH" \
+            "$runner" "$astra_role" "$tmp/astra-no-task.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+        [[ $rc == 2 && $output == 'codex-role: astra card requires Задача: line' &&
+            ! -e "$tmp/astra-no-task-$astra_role.args" ]] || task_ok=0
+    done
+done
+check "$byte_ok" astra_card_byte_limit
+check "$task_ok" astra_task_key_required
+
+export CODEX_ROLE_TEST_ASTRA_DIR="$tmp/task-astra" CODEX_ROLE_TEST_REUSE_DIR="$tmp/task-reuse"
+write_card astra-task 'Цель: Shared goal'
+run_astra_task() {
+    env CODEX_ARGS_LOG="$tmp/task.args" CODEX_TEST_MODEL_LOG="$tmp/task.models" PATH="$tmp/bin:$PATH" \
+        "$runner" "$1" "$tmp/astra-task.md" --project "$2" --out "$tmp/out"
+}
+output=$(run_astra_task plan "$tmp/project" 2>&1); first_rc=$?
+# Changing role, question, goal and whitespace cannot grant another question.
+printf '\nЦель: Changed goal\nChanged question.\n' >>"$tmp/astra-task.md"
+sed -i 's/^Задача:.*/Задача:   astra-task  /' "$tmp/astra-task.md"
+output=$(run_astra_task critic "$tmp/project" 2>&1); repeated_rc=$?
+[[ $output == *'rc=29 reason=astra_question_used'* ]] && repeated_reason=1 || repeated_reason=0
+sed -i 's/^Задача:.*/Задача: 103.3/' "$tmp/astra-task.md"
+output=$(run_astra_task designer "$tmp/project" 2>&1); next_rc=$?
+mkdir -p "$tmp/another-project"
+output=$(run_astra_task plan "$tmp/another-project" 2>&1); project_rc=$?
+expected_key=$(printf '%s\0%s' "$(realpath "$tmp/project")" '103.3' | sha256sum | cut -d' ' -f1)
+check "$( [[ $first_rc == 0 && $repeated_rc == 29 && $repeated_reason == 1 &&
+    $next_rc == 0 && $project_rc == 0 && $(wc -l <"$tmp/task.models") == 3 &&
+    -e "$tmp/task-astra/$expected_key.claim" ]] && echo 1 || echo 0 )" astra_question_once_per_task
+unset CODEX_ROLE_TEST_ASTRA_DIR CODEX_ROLE_TEST_REUSE_DIR
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]

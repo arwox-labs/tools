@@ -91,5 +91,39 @@ if ((length < 200)) || ! grep -Eqi '^[[:space:]#*]*(Цель|Goal)' <<<"$content
     card_failed
 fi
 
+declare -A declared_files=() new_files=()
+in_files=0
+file_entry='^[[:space:]]*-[[:space:]]+`?([^`]+)`?[[:space:]]+\((create|edit|new)\)[[:space:]]*$'
+while IFS= read -r line; do
+    if [[ "$line" =~ ^##[[:space:]]+Files[[:space:]]*$ ]]; then
+        in_files=1
+        continue
+    fi
+    [[ "$line" =~ ^##[[:space:]] ]] && in_files=0
+    if ((in_files)) && [[ "$line" =~ $file_entry ]]; then
+        declared_files["${BASH_REMATCH[1]}"]=1
+    fi
+done <<<"$content"
+while IFS= read -r -d '' path; do
+    new_files["$path"]=1
+done < <(git -C "$root" diff --cached --name-only --diff-filter=A -z 2>/dev/null)
+while IFS= read -r -d '' path; do
+    if [[ -n ${new_files["$path"]:-} ]]; then
+        basename=${path##*/}
+        if [[ "$basename" =~ -(new|fix|tmp|old|bak|copy|v[0-9]+|[0-9]{2,4})(\.[^.]+)?$ ]]; then
+            printf 'ATOM-GATE: duplicate-like name %s\n' "$path"
+            exit 1
+        fi
+    fi
+    [[ -n ${declared_files["$path"]:-} ]] && continue
+    [[ "$root/$path" == "$card" || "$path" == docs/passport/*.md ]] && continue
+    if [[ -n ${new_files["$path"]:-} ]]; then
+        printf 'ATOM-GATE: undeclared new file %s\n' "$path"
+    else
+        printf 'ATOM-GATE: undeclared file %s\n' "$path"
+    fi
+    exit 1
+done < <(git -C "$root" diff --cached --name-only --diff-filter=AM -z 2>/dev/null)
+
 echo 'ATOM-GATE: ok'
 exit 0

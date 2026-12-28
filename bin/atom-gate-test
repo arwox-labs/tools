@@ -8,8 +8,14 @@ gate=$(cd -- "$(dirname -- "$0")" && pwd)/atom-gate
 tmp=$(mktemp -d "$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work/atom-gate-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$tmp"' EXIT
 passed=0
-total=22
-check() { [[ $1 -eq 1 ]] && passed=$((passed + 1)); }
+total=25
+check() {
+    if [[ $1 -eq 1 ]]; then
+        passed=$((passed + 1))
+    else
+        printf 'FAIL: line %s: %s\n' "${BASH_LINENO[0]}" "${output:-scenario failed}" >&2
+    fi
+}
 init_repo() {
     mkdir -p "$1"
     git -C "$1" init -q
@@ -19,6 +25,11 @@ valid_card() {
     mkdir -p -- "$(dirname -- "$1")"
     cat >"$1" <<'EOF'
 # Карточка атома
+## Files
+- `change` (create)
+- `bin/some-tool` (edit)
+- `docs/x.md` (new)
+- `.tools-lock/marker.json` (create)
 ## Цель
 Реализовать требуемое изменение и сохранить его границы.
 ## Проверки и критерии
@@ -37,6 +48,8 @@ english_card() {
     mkdir -p -- "$(dirname -- "$1")"
     cat >"$1" <<'EOF'
 # Atom card
+## Files
+- change (new)
 ## Goal
 Implement the requested change while preserving the agreed boundaries.
 ## Checks
@@ -54,6 +67,8 @@ EOF
 bold_russian_card() {
     mkdir -p -- "$(dirname -- "$1")"
     cat >"$1" <<'EOF'
+## Files
+- change (edit)
 **Цель:** Реализовать требуемое изменение и сохранить его границы.
 **Проверки:** Проверить обязательные сценарии, включая ошибочные входы.
 **Запреты:** Не менять другие файлы и не подключать гейт к хукам.
@@ -84,10 +99,10 @@ output=$("$gate" "$repo" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && "$output" == *'ATOM-GATE: no card'* && "$output" == *'UNBLOCK:'* ]] && echo 1 || echo 0 )"
 
 output=$(GATES_MODE=warn "$gate" "$repo" 2>&1); rc=$?
-check "$( [[ $rc -eq 0 && "$output" == *'GATE[warn] atom-gate rc=1'* ]] && echo 1 || echo 0 )"
+check "$( [[ $rc -eq 1 && "$output" == *'GATE[warn] atom-gate rc=1'* && "$output" == *'GATE[reject] atom-gate'* ]] && echo 1 || echo 0 )"
 
 output=$(GATES_MODE= "$gate" "$repo" 2>&1); rc=$?
-check "$( [[ $rc -eq 0 && "$output" == *'GATE[warn] atom-gate rc=1'* ]] && echo 1 || echo 0 )"
+check "$( [[ $rc -eq 1 && "$output" == *'GATE[warn] atom-gate rc=1'* && "$output" == *'GATE[reject] atom-gate'* ]] && echo 1 || echo 0 )"
 
 repo9=$tmp/no-roadmap
 init_repo "$repo9"
@@ -218,6 +233,43 @@ printf x >"$lock_repo/.tools-lock/marker.json"
 git -C "$lock_repo" add .tools-lock/marker.json
 output=$(TOOLS_LOCK_OWNER=current-session ATOM_CARD="$tmp/lock-card.md" "$gate" "$lock_repo" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* && "$output" != *TOOLS_BUSY* ]] && echo 1 || echo 0 )"
+
+undeclared_new_file_blocked() {
+    local repo=$tmp/undeclared-new output rc
+    init_repo "$repo"
+    valid_card "$repo/.agent-work/atoms/work.md"
+    printf x >"$repo/undeclared"
+    git -C "$repo" add undeclared .agent-work/atoms/work.md
+    output=$(GATES_MODE=warn "$gate" "$repo" 2>&1); rc=$?
+    [[ $rc -ne 0 && "$output" == *'ATOM-GATE: undeclared new file undeclared'* && "$output" != *'ATOM-GATE: ok'* ]]
+}
+check "$( undeclared_new_file_blocked && echo 1 || echo 0 )"
+
+duplicate_like_name_blocked() {
+    local repo=$tmp/duplicate-name output rc suffix
+    init_repo "$repo"
+    valid_card "$tmp/duplicate-card.md"
+    for suffix in new fix tmp old bak copy v1 v123 12 123 1234; do
+        printf x >"$repo/change-$suffix.sh"
+        printf '\n## Files\n- `change-%s.sh` (create)\n' "$suffix" >>"$tmp/duplicate-card.md"
+        git -C "$repo" add "change-$suffix.sh"
+        output=$(ATOM_CARD="$tmp/duplicate-card.md" "$gate" "$repo" 2>&1); rc=$?
+        [[ $rc -ne 0 && "$output" == *"ATOM-GATE: duplicate-like name change-$suffix.sh"* && "$output" != *'ATOM-GATE: ok'* ]] || return 1
+        git -C "$repo" reset -q
+    done
+}
+check "$( duplicate_like_name_blocked && echo 1 || echo 0 )"
+
+declared_file_allowed() {
+    local repo=$tmp/declared-file output rc
+    init_repo "$repo"
+    valid_card "$repo/.agent-work/atoms/work.md"
+    printf x >"$repo/change"
+    git -C "$repo" add change .agent-work/atoms/work.md
+    output=$("$gate" "$repo" 2>&1); rc=$?
+    [[ $rc -eq 0 && "$output" == *'ATOM-GATE: ok'* ]]
+}
+check "$( declared_file_allowed && echo 1 || echo 0 )"
 
 echo "atom-gate-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]

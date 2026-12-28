@@ -275,6 +275,21 @@ if [[ ${CODEX_ROLE_SNAPSHOT:-} != "$runner_sha" ]]; then
 fi
 project_real=$(realpath -e -- "$project") || exit 2
 card=$(cat -- "$atom") || exit 2
+astra_task=
+case "$role" in
+    plan|critic|designer)
+        card_bytes=$(wc -c <"$atom") || exit 2
+        if (( card_bytes > 2000 )); then
+            echo 'codex-role: astra card exceeds 2000 bytes' >&2
+            exit 2
+        fi
+        astra_task=$(awk '/^Задача:/ { sub(/^Задача:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$atom") || exit 2
+        if [[ -z "$astra_task" ]]; then
+            echo 'codex-role: astra card requires Задача: line' >&2
+            exit 2
+        fi
+        ;;
+esac
 if ! reason=$(python3 - "$project_real" "$sandbox" "${CODEX_SANDBOX:-$launch_sandbox}" "$write_passport" "${writable_dirs[@]}" 3<<<"$card" <<'PYTHON'
 import hashlib, re, sys
 from pathlib import Path
@@ -799,8 +814,14 @@ reserve_role_memory() {
     exec 6>"$mem_dir/admission.lock" || return 2
     flock -x 6 || return 2
     read -r available swap < <(awk '/^MemAvailable:/ {m=$2} /^SwapFree:/ {s=$2} END {if (m && s != "") print int(m/1024), int(s/1024)}' "$mem_info")
-    mem_mb=${CODEX_ROLE_MEM_LIMIT_MB:-$(( ${available:-0} / 2 ))}
-    if [[ ! $mem_mb =~ ^[1-9][0-9]{0,8}$ ]]; then flock -u 6; mem_refuse mem_low; return 29; fi
+    local role_var=CODEX_ROLE_MEM_LIMIT_MB_${role^^}
+    role_var=${role_var//-/_}
+    mem_mb=${!role_var-${CODEX_ROLE_MEM_LIMIT_MB-$(( ${available:-0} / 2 ))}}
+    if [[ ! $mem_mb =~ ^[1-9][0-9]{0,5}$ ]]; then
+        flock -u 6
+        echo 'codex-role: memory limit must be an integer in 1..999999' >&2
+        return 2
+    fi
     mem_reserve=${CODEX_ROLE_MEM_RESERVE_MB:-$((mem_mb / 4))}
     if [[ ! $mem_mb =~ ^[1-9][0-9]{0,8}$ || ! $mem_reserve =~ ^(0|[1-9][0-9]{0,8})$ || ! ${available:-} =~ ^[0-9]+$ || ! ${swap:-} =~ ^[0-9]+$ ]]; then
         flock -u 6; mem_refuse mem_low; return 29
@@ -828,6 +849,11 @@ release_role_memory() {
 }
 
 run_attempt() {
+    # Help parses flags without receiving a prompt or executing a role.
+    if ! "${codex_exec[@]}" --no-subagents --help >/dev/null 2>&1; then
+        echo 'codex-role: codex CLI does not support --no-subagents' >&2
+        return 2
+    fi
     before=$(role_tree_fingerprint)
     transcript_path=${artifact%.md}.transcript.jsonl
     for previous in "$artifact" "$artifact.err" "$transcript_path"; do
@@ -850,7 +876,7 @@ run_attempt() {
         -c model_reasoning_effort="$effort" \
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \
-        -s "$launch_sandbox" --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
+        -s "$launch_sandbox" --no-subagents --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
         -c 'mcp_servers.codebase-memory-mcp={command="/root/.local/bin/codebase-memory-mcp",args=[],env_vars=["CBM_CACHE_DIR","CBM_RUNTIME_DIR"],enabled_tools=["index_status","check_index_coverage","search_graph","query_graph","trace_path","get_code_snippet","get_file_outline","get_architecture","search_code","detect_changes","compare_graphs"]}' \
         8>&- </dev/null >"$artifact" 2>"$artifact.err" &
     codex_pid=$!
@@ -993,17 +1019,35 @@ PY
         "$role" "$model" "$launch_sandbox" "$bytes" "$atom_sha" "$runner_sha" "$artifact" "$after" "$([[ $from_stderr -eq 1 ]] && echo ' from=stderr')" "$transcript"
 }
 
+reuse_dir=/root/workspaces/tools/state/codex-role-reuse
+if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then
+    reuse_dir=${CODEX_ROLE_TEST_REUSE_DIR:-$reuse_dir}
+fi
+mkdir -p "$reuse_dir" || exit 2
+reuse_tree=$(role_tree_fingerprint)
+reuse_key=$(printf '%s\0' "$role" "$model" "$(realpath -- "$atom")" "$atom_sha" "$artifact" "$reuse_tree" | sha256sum | cut -d' ' -f1)
+reuse_file=$reuse_dir/$reuse_key
+if [[ -f "$reuse_file" && -s "$artifact" ]] &&
+    grep -Fxq -- "role=$role" "$reuse_file" &&
+    grep -Fxq -- "model=$model" "$reuse_file" &&
+    grep -Fxq -- "atom_sha=$atom_sha" "$reuse_file" &&
+    grep -Fxq -- "artifact=$artifact" "$reuse_file" &&
+    grep -Fxq -- "tree=$reuse_tree" "$reuse_file" &&
+    grep -Fxq -- "artifact_sha=$(sha256sum -- "$artifact" | cut -d' ' -f1)" "$reuse_file"; then
+    printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s reused=1 out=%s tree=%s\n' \
+        "$role" "$model" "$launch_sandbox" "$(wc -c <"$artifact")" "$atom_sha" "$artifact" "$reuse_tree"
+    exit 0
+fi
+
 astra_claim=
 case "$role" in
     plan|critic|designer)
         astra_dir=/root/workspaces/tools/state/codex-role-astra
-        mkdir -p "$astra_dir" || exit 2
-        astra_goal=$(awk '/^Цель:/ { print; exit }' "$atom") || exit 2
-        if [[ -n "$astra_goal" ]]; then
-            astra_key=$(printf '%s\0%s' "$project_real" "$astra_goal" | sha256sum | cut -d' ' -f1) || exit 2
-        else
-            astra_key=$atom_sha
+        if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then
+            astra_dir=${CODEX_ROLE_TEST_ASTRA_DIR:-$astra_dir}
         fi
+        mkdir -p "$astra_dir" || exit 2
+        astra_key=$(printf '%s\0%s' "$project_real" "$astra_task" | sha256sum | cut -d' ' -f1) || exit 2
         astra_claim=$astra_dir/$astra_key.claim
         if [[ -e "$astra_claim" ]]; then
             mem_refuse astra_question_used
@@ -1013,20 +1057,6 @@ case "$role" in
         ;;
 esac
 
-reuse_dir=/root/workspaces/tools/state/codex-role-reuse
-mkdir -p "$reuse_dir" || exit 2
-reuse_tree=$(role_tree_fingerprint)
-reuse_key=$(printf '%s\0' "$role" "$model" "$(realpath -- "$atom")" "$atom_sha" "$artifact" "$reuse_tree" | sha256sum | cut -d' ' -f1)
-reuse_file=$reuse_dir/$reuse_key
-if [[ -f "$reuse_file" && -s "$artifact" ]] &&
-    grep -Fxq -- "role=$role" "$reuse_file" &&
-    grep -Fxq -- "model=$model" "$reuse_file" &&
-    grep -Fxq -- "atom_sha=$atom_sha" "$reuse_file" &&
-    grep -Fxq -- "artifact=$artifact" "$reuse_file"; then
-    printf 'RUNNER role=%s model=%s sandbox=%s rc=0 bytes=%s atom_sha=%s reused=1 out=%s tree=%s\n' \
-        "$role" "$model" "$launch_sandbox" "$(wc -c <"$artifact")" "$atom_sha" "$artifact" "$reuse_tree"
-    exit 0
-fi
 
 run_attempt
 rc=$?
@@ -1042,8 +1072,8 @@ if (( attempt_reserved == 1 )); then
 fi
 if (( rc == 0 )); then
     reuse_tmp=$(mktemp "$reuse_dir/.${reuse_key}.XXXXXX") || exit 2
-    printf 'role=%s\nmodel=%s\natom_sha=%s\nartifact=%s\ntree=%s\n' \
-        "$role" "$model" "$atom_sha" "$artifact" "$reuse_tree" >"$reuse_tmp" &&
+    printf 'role=%s\nmodel=%s\natom_sha=%s\nartifact=%s\ntree=%s\nartifact_sha=%s\n' \
+        "$role" "$model" "$atom_sha" "$artifact" "$reuse_tree" "$(sha256sum -- "$artifact" | cut -d' ' -f1)" >"$reuse_tmp" &&
         mv -f -- "$reuse_tmp" "$reuse_file" || exit 2
 fi
 printf '%s' "${runner_line:-}"
