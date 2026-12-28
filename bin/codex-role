@@ -899,10 +899,12 @@ run_attempt() {
         bash "$mem_ticket" "$$" \
         timeout --signal=KILL "$timeout_s" "${codex_exec[@]}" -m "$model" "${provider_args[@]}" \
         -c model_reasoning_effort="$effort" \
+        -c project_doc_max_bytes=4096 \
+        -c tool_output_token_limit=2000 \
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \
         -s "$launch_sandbox" --no-subagents --ignore-user-config --skip-git-repo-check -C "$effective_workdir" "$prompt" \
-        -c 'mcp_servers.codebase-memory-mcp={command="/root/.local/bin/codebase-memory-mcp",args=[],env_vars=["CBM_CACHE_DIR","CBM_RUNTIME_DIR"],enabled_tools=["index_status","check_index_coverage","search_graph","query_graph","trace_path","get_code_snippet","get_file_outline","get_architecture","search_code","detect_changes","compare_graphs"]}' \
+        -c 'mcp_servers.codebase-memory-mcp={command="/root/.local/bin/codebase-memory-mcp",args=[],env_vars=["CBM_CACHE_DIR","CBM_RUNTIME_DIR"],enabled_tools=["index_status","check_index_coverage","search_graph","get_code_snippet"]}' \
         8>&- </dev/null >"$artifact" 2>"$artifact.err" &
     codex_pid=$!
     mem_deadline=$((SECONDS + 10))
