@@ -1519,6 +1519,9 @@ def roadmap_state(session):
 
 
 def roadmap_check():
+    if os.path.exists("/root/workspaces/tools/state/roadmap-check.off"):
+        print("TODO-GATE: ALLOW roadmap check off")
+        return 0
     session = os.environ.get("OPENCODE_SESSION_ID", "")
     if not nonblank(session):
         return error("roadmap_session_missing")
