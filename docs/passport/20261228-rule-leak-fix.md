@@ -26,4 +26,11 @@
 VERDICT: FAIL
 
 
+## Delivery evidence (delegated integrator 139.5; re-verification 139.10)
+
+- Fix commit 930c52f5db7b073818d4f03b66a0aa80b022d0c0 was pushed to origin topic branch codex/wip-snapshot-20261225 by delegated integrator 139.5; `git ls-remote origin codex/wip-snapshot-20261225` returned the same SHA as local `git rev-parse HEAD`; receipt `/root/workspaces/tools/.agent-work/delivery-139.5.md`.
+- Integrator 139.5 returned VERDICT: FAIL only because its sandbox mounted tools/.git read-only, so the local tracking-ref could not update; the remote update itself succeeded.
+- Owner delegation-mode decision recorded at `/root/workspaces/tools/docs/decisions/00145-owner-delegation-mode.md`.
+- Delegated integrator 139.10 will verify and push the documentation commit after the session manager's canonical git commit and will quote the actual final SHA and ls-remote/HEAD equality in its report.
+
 PASSPORT: PASS: 4096 rule-truncation removed and full rules delivery verified; writer sandbox narrowed to card Files; detection-only Files guard independently verified (Case A rc=0, Case B rc=1 files_outside_card, no file overwrite)
