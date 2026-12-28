@@ -571,9 +571,9 @@ fi
 if [[ "$sandbox" == workspace-write && -z "$write_passport" ]]; then
     scope_files=$(awk '
         /^## / { in_files = /^## Files[[:space:]]*$/; next }
-        in_files && /^[[:space:]]*[-*][[:space:]]+.+[[:space:]]+\((create|edit)\)[[:space:]]*$/ {
+        in_files && /^[[:space:]]*[-*][[:space:]]+.+[[:space:]]+\((create|edit|new)\)[[:space:]]*$/ {
             sub(/^[[:space:]]*[-*][[:space:]]+/, "")
-            sub(/[[:space:]]+\((create|edit)\)[[:space:]]*$/, "")
+            sub(/[[:space:]]+\((create|edit|new)\)[[:space:]]*$/, "")
             if ($0 ~ /^`.*`$/) $0 = substr($0, 2, length($0) - 2)
             print
         }

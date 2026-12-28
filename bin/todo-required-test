@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+':' //; exec node "$0" "$@"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -200,12 +201,16 @@ await check("read, question and plan initialization need no roadmap", async () =
   await before("shell", "init-unseen")
 })
 
-await check("a list without an active item is denied in strict and warned in warn", async () => {
+await check("a work call without an active item is denied in strict", async () => {
   seed("inactive", 1, "completed", [{ status: "pending" }])
   await assert.rejects(before("write", "inactive"), noActive)
+})
+
+await check("a work call without an active item only warns in warn", async () => {
+  seed("inactive-warn", 1, "completed", [{ status: "pending" }])
   process.env.GATES_MODE = "warn"
   try {
-    await expectWarning(() => before("write", "inactive"), "no_active")
+    await expectWarning(() => before("write", "inactive-warn"), "no_active")
   } finally {
     process.env.GATES_MODE = "strict"
   }
@@ -259,6 +264,49 @@ await check("a list with all items completed is denied as inactive", async () =>
 await check("a list with an item in progress allows shell", async () => {
   seed("in-progress", 1, "completed", active)
   await before("shell", "in-progress")
+})
+
+await check("no_progress only warns in both modes and resets on roadmap changes", async () => {
+  for (const mode of ["warn", "strict"]) {
+    process.env.GATES_MODE = mode
+    const sessionID = `no-progress-${mode}`
+    let revision = 0
+    const item = { id: "current", content: "Check result", status: "in_progress" }
+    const pending = { id: "next", content: "Next item", status: "pending" }
+    const quiet = async (tool) => {
+      const report = console.error
+      const messages = []
+      console.error = (message) => messages.push(message)
+      try {
+        await before(tool, sessionID)
+      } finally {
+        console.error = report
+      }
+      assert.deepEqual(messages, [])
+    }
+    try {
+      for (const todos of [
+        [item, pending],
+        [{ ...item, content: "Check updated result" }, pending],
+        [{ ...item, content: "Check updated result" }, { ...pending, content: "Updated next item" }],
+        [{ ...item, status: "completed" }, { ...pending, status: "in_progress" }],
+      ]) {
+        seed(sessionID, ++revision, "completed", todos)
+        await quiet("shell")
+        await quiet("read")
+        // A different session must not advance this session's counter.
+        const peer = `${sessionID}-peer-${revision}`
+        seed(peer, 1, "completed", active)
+        await before("shell", peer)
+        await before("edit", peer)
+        await quiet("edit")
+        await expectWarning(() => before("execute", sessionID), "no_progress")
+        await expectWarning(() => before("bash", sessionID), "no_progress")
+      }
+    } finally {
+      process.env.GATES_MODE = "strict"
+    }
+  }
 })
 
 await check("a write request without a persisted part does not allow work", async () => {
@@ -319,12 +367,6 @@ await check("todowrite refuses to drop an open item", async () => {
   const replacement = { content: "Replacement", status: "pending" }
   seed(sessionID, 1, "completed", [open])
   await assert.rejects(before("todowrite", sessionID, [replacement]), droppedItem)
-  process.env.GATES_MODE = "warn"
-  try {
-    await assert.rejects(before("todowrite", sessionID, [replacement]), droppedItem)
-  } finally {
-    process.env.GATES_MODE = "strict"
-  }
 
   await before("todowrite", sessionID, [open], "keep-open")
   const openCount = opens.length
@@ -344,6 +386,16 @@ await check("todowrite refuses to drop an open item", async () => {
     unlinkSync(switchFile)
   }
   await assert.rejects(before("todowrite", sessionID, []), droppedItem)
+})
+
+await check("todowrite refuses to drop an open item in warn", async () => {
+  seed("drop-open-warn", 1, "completed", active)
+  process.env.GATES_MODE = "warn"
+  try {
+    await assert.rejects(before("todowrite", "drop-open-warn", []), droppedItem)
+  } finally {
+    process.env.GATES_MODE = "strict"
+  }
 })
 
 await check("todowrite allows dropping a completed item", async () => {
@@ -596,4 +648,4 @@ await check("todowrite warnings and gate failures follow the configured mode", a
 db.close()
 loader.deregister()
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
-process.exitCode = failed === 0 && passed === 36 ? 0 : 1
+process.exitCode = failed === 0 && passed === 39 ? 0 : 1

@@ -435,6 +435,36 @@ check "$( [[ $parallel -eq 1 && $first_rc -eq 0 && $second_rc -eq 0 &&
              ! -e "$lock_dir/second.lock" && ! -e "$lock_dir/second.files" ]] && echo 1 || echo 0 )" \
     'disjoint scopes run concurrently and release both locks'
 
+# Mixed declarations must reserve new paths before the worker creates them.
+for declaration in new create; do
+    write_card new_file_locked "## Files"$'\n- `a.php` (edit)\n- `b.php` ('"$declaration"')'
+    write_card new_file_overlap $'## Files\n- `b.php` (edit)'
+    run_builder new_file_locked CODEX_LOCK_SCOPE=new_file_locked \
+        CODEX_TEST_FILE="$tmp/project/new_file_locked.ready" \
+        CODEX_TEST_RELEASE="$tmp/new_file_locked.release" >"$tmp/new_file_locked.log" 2>&1 &
+    new_run=$!
+    deadline=$((SECONDS + 10))
+    while [[ ! -f "$tmp/project/new_file_locked.ready" ]]; do
+        (( SECONDS < deadline )) || break
+        sleep 0.05
+    done
+    registered=0
+    if [[ -f "$tmp/project/new_file_locked.ready" && -f "$lock_dir/new_file_locked.files" &&
+          $(cat "$lock_dir/new_file_locked.files") == $'a.php\nb.php' ]]; then
+        registered=1
+    fi
+    output=$(run_builder new_file_overlap CODEX_LOCK_SCOPE=new_file_overlap CODEX_LOCK_WAIT=0 2>&1); rc=$?
+    check "$( [[ $registered -eq 1 && $rc -eq 3 && "$output" == *'lock busy (pid '* &&
+        ! -e "$tmp/new_file_overlap.args" ]] && echo 1 || echo 0 )" \
+        "new_file_locked ($declaration): both files registered; overlapping edit waits for lock"
+    touch "$tmp/new_file_locked.release"
+    wait "$new_run"; rc=$?
+    check "$( [[ $rc -eq 0 && ! -e "$lock_dir/new_file_locked.lock" &&
+        ! -e "$lock_dir/new_file_locked.files" ]] && echo 1 || echo 0 )" \
+        "new_file_locked ($declaration): shared project lock released"
+    rm -f -- "$tmp/project/new_file_locked.ready" "$tmp/new_file_locked.release"
+done
+
 run_builder empty CODEX_LOCK_SCOPE=empty CODEX_TEST_FILE="$tmp/project/empty.txt" \
     CODEX_TEST_RELEASE="$tmp/empty.release" >"$tmp/empty.log" 2>&1 &
 empty_run=$!

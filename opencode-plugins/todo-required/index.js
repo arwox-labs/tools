@@ -32,7 +32,7 @@ async function rejectInStrictMode(sessionID) {
 }
 
 async function enforce({ code, message }, sessionID) {
-  if (code === "dropped_item" || await rejectInStrictMode(sessionID)) {
+  if (code !== "no_progress" && (code === "dropped_item" || await rejectInStrictMode(sessionID))) {
     throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
   }
 
@@ -97,7 +97,7 @@ function checkRoadmap(DatabaseSync, sessionID) {
     if (!todos.some((item) => item?.status === "in_progress")) {
       return { code: "no_active", message: instructions.no_active }
     }
-    return null
+    return { todos }
   } finally {
     db.close()
   }
@@ -107,6 +107,7 @@ async function setup(ctx) {
   try {
     if (typeof ctx?.tool?.hook !== "function") return
     let active = false
+    const progress = new Map()
     await ctx.tool.hook("execute.before", async (input, output) => {
       if (!active) return
       const { sessionID } = input ?? {}
@@ -127,6 +128,15 @@ async function setup(ctx) {
         if (statSync(switchFile, { throwIfNoEntry: false })) return
         const { DatabaseSync } = await import("node:sqlite")
         denial = checkRoadmap(DatabaseSync, sessionID)
+        if (denial.todos) {
+          const signature = JSON.stringify(denial.todos)
+          const previous = progress.get(sessionID)
+          const calls = previous?.signature === signature ? previous.calls + 1 : 1
+          progress.set(sessionID, { signature, calls })
+          denial = calls >= 3 ? { code: "no_progress" } : null
+        } else {
+          progress.delete(sessionID)
+        }
       } catch {
         denial = gateUnavailable("db_unreadable")
       }

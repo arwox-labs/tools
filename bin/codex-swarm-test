@@ -121,6 +121,15 @@ done <"$SWARM_TEST_EVENTS"
 expect_peak 2
 passed=$((passed + 1))
 
+fixture new_file_locked
+printf 'Role: builder\nid: 2.121\nGoal: Update files\n## Files\n- `a.php` (edit)\n- `b.php` (new)\n' >"$base/atoms/01-hold.md"
+printf 'Role: builder\nid: 2.122\nGoal: Update file\n## Files\n- `b.php` (edit)\n' >"$base/atoms/02-wait.md"
+run_swarm --role builder
+expect 0 'SWARM total=2 ok=2 failed=0 lock=0 queued=0 stopped=done'
+[[ $(<"$SWARM_TEST_EVENTS") == $'start 01-hold.md builder\nend 01-hold.md\nstart 02-wait.md builder\nend 02-wait.md' ]] || fail 'new_file_locked: overlapping edit started before new-file owner released'
+expect_peak 1
+passed=$((passed + 1))
+
 expect_no_launch() {
     [[ ! -s "$SWARM_TEST_EVENTS" && ! -e "$base/out" ]] || fail "unexpected launch or output directory"
 }
