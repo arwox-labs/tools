@@ -12,18 +12,15 @@ const instructions = {
   dropped_item: "keep every open item; mark completed or cancelled with reason",
 }
 
-async function enforce({ code, message }) {
-  if (code !== "no_progress" && process.env.GATES_MODE === "strict") {
-    throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
-  }
-
+async function enforce({ code, message }, warnOnly = false) {
   const warning = `TODO-REQUIRED[WARN] ${code}`
   console.error(warning)
   try {
     appendFileSync(logFile, `${new Date().toISOString()} ${warning}\n`)
   } catch {
-    // A logging failure must leave tools available in warn mode.
+    // A logging failure must not change the enforcement decision.
   }
+  if (!warnOnly) throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
 }
 
 function gateUnavailable(reason) {
@@ -63,7 +60,7 @@ function checkRoadmap(DatabaseSync, sessionID) {
   const db = new DatabaseSync(database, { readOnly: true })
   try {
     const row = db.prepare(`
-      SELECT json_extract(data, '$.state.input.todos') AS todos
+      SELECT time_updated, json_extract(data, '$.state.input.todos') AS todos
       FROM session_part
       WHERE session_id = ? AND type = 'tool'
         AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
@@ -75,6 +72,9 @@ function checkRoadmap(DatabaseSync, sessionID) {
     const todos = row ? JSON.parse(row.todos) : []
     if (!Array.isArray(todos)) return gateUnavailable("invalid_roadmap")
     if (!todos.length) return { code: "no_roadmap", message: "сначала создай карту задач" }
+    if (Date.now() / 1000 - row.time_updated / 1000 > 2700) {
+      return { code: "roadmap_stale", message: "update the roadmap after 45 minutes" }
+    }
     if (!todos.some((item) => item?.status === "in_progress")) {
       return { code: "no_active", message: instructions.no_active }
     }
@@ -104,7 +104,7 @@ async function setup(ctx) {
         const args = output?.args ?? input.args ?? input.input
         const proposed = Array.isArray(args?.todos) ? args.todos : undefined
         const denial = await checkWrite(sessionID, proposed)
-        if (denial) await enforce(denial)
+        if (denial) await enforce(denial, true)
         return
       }
       if (!workTools.has(tool)) return

@@ -35,7 +35,7 @@ DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
 TERMINAL = frozenset(("completed", "cancelled", "failed"))
 ROADMAP_FORMAT = "todo-roadmap/v1"
-MANDATORY_MODES = ("--claim", "--check-writes", "--mandatory", "--autoclose")
+MANDATORY_MODES = ("--roadmap-check", "--claim", "--check-writes", "--mandatory", "--autoclose")
 MANDATORY = any(flag in sys.argv[1:] for flag in MANDATORY_MODES)
 APPEND = "--append" in sys.argv[1:]
 RECOVER = "--recover-unproven" in sys.argv[1:]
@@ -102,7 +102,7 @@ def switch_on():
 
 
 # This precedes argument scope parsing, stdin, fd 3, and SQLite.
-if RECOVER or not RECONCILE:
+if "--roadmap-check" not in sys.argv[1:] and (RECOVER or not RECONCILE):
     report = error if MANDATORY or APPEND else warn
     try:
         disabled = switch_on()
@@ -1474,6 +1474,56 @@ def reconcile():
     for item_id in stale:
         print(f"TODO: STALE {item_id}")
     return 3 if stale else 0
+
+
+def roadmap_check():
+    session = os.environ.get("OPENCODE_SESSION_ID", "")
+    if not nonblank(session):
+        return error("roadmap_session_missing")
+    if os.environ.get("TODO_SESSION_ID", session) != session:
+        return error("roadmap_session_mismatch")
+    try:
+        with closing(open_database(os.environ.get("TODO_GATE_DB", DATABASE))) as db:
+            rows = db.execute(
+                """SELECT time_updated, json_extract(data, '$.state.input.todos'),
+                          json_extract(data, '$.state.status')
+                   FROM session_part WHERE session_id = ? AND type = 'tool'
+                     AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
+                   ORDER BY time_updated DESC, ordinal DESC""", (session,))
+            latest = None
+            changed_at = None
+            for revision, raw, status in rows:
+                if status != "completed" or type(revision) is not int or revision < 0:
+                    return error("roadmap_unreadable")
+                items = decode_record(raw)
+                if not isinstance(items, list) or any(
+                    not isinstance(item, dict) or not nonblank(item.get("content"))
+                    or item.get("status") not in STATUSES for item in items
+                ):
+                    return error("roadmap_unreadable")
+                content = [(item["content"], item["status"]) for item in items]
+                if latest is None:
+                    if not content:
+                        return error("roadmap_empty")
+                    latest = content
+                elif content != latest:
+                    break
+                changed_at = revision
+        if changed_at is None:
+            return error("roadmap_empty_or_other_session")
+        age = time() - changed_at / 1000
+        if age < 0:
+            return error("roadmap_future_timestamp")
+        if age > STALE_SECONDS:
+            return error(f"roadmap_stale age_seconds={int(age)} limit_seconds={STALE_SECONDS}")
+        print(f"TODO-GATE: ALLOW roadmap age_seconds={int(age)}")
+        return 0
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+        return error("roadmap_unreadable")
+
+
+if "--roadmap-check" in sys.argv[1:]:
+    sys.exit(roadmap_check())
 
 
 if RECOVER:

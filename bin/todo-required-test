@@ -117,13 +117,9 @@ const noActive = {
   code: "no_active",
   message: "TODO-REQUIRED[DENY]: no_active: mark the current item in_progress",
 }
-const droppedItem = {
-  code: "dropped_item",
-  message: /^TODO-REQUIRED\[DENY\]: dropped_item: .*\nTODO-GATE: DENY reason=dropped_item\b/,
-}
 function seed(sessionID, time, status, todos, name = "todowrite", type = "tool") {
   db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, 0, ?)").run(
-    sessionID, type, time, time, JSON.stringify({ name, state: { status, input: { todos } } }),
+    sessionID, type, Date.now() + time, Date.now() + time, JSON.stringify({ name, state: { status, input: { todos } } }),
   )
 }
 
@@ -206,11 +202,11 @@ await check("a work call without an active item is denied in strict", async () =
   await assert.rejects(before("write", "inactive"), noActive)
 })
 
-await check("a work call without an active item only warns in warn", async () => {
+await check("a work call without an active item is denied in warn", async () => {
   seed("inactive-warn", 1, "completed", [{ status: "pending" }])
   process.env.GATES_MODE = "warn"
   try {
-    await expectWarning(() => before("write", "inactive-warn"), "no_active")
+    await assert.rejects(before("write", "inactive-warn"), noActive)
   } finally {
     process.env.GATES_MODE = "strict"
   }
@@ -240,18 +236,42 @@ await check("the environment kill switch skips the roadmap check for work tools"
   await assert.rejects(before("shell", "missing"), noRoadmap)
 })
 
-await check("shell warns in the default and warn modes and denies in strict", async () => {
-  seed("warn-active", 1, "completed", active)
+await check("shell denies in the default, warn and strict modes", async () => {
   try {
     for (const mode of [undefined, "", "warn"]) {
       if (mode === undefined) delete process.env.GATES_MODE
       else process.env.GATES_MODE = mode
-      await expectWarning(() => before("shell", "missing"), "no_roadmap")
-      await before("shell", "warn-active")
+      await assert.rejects(before("shell", "missing"), noRoadmap)
+      seed(`warn-active-${mode}`, 1, "completed", active)
+      await before("shell", `warn-active-${mode}`)
     }
     process.env.GATES_MODE = "strict"
     await assert.rejects(before("shell", "missing"), noRoadmap)
   } finally {
+    process.env.GATES_MODE = "strict"
+  }
+})
+
+await check("stale roadmaps deny work in both modes and fresh todowrite recovers", async () => {
+  const now = Date.now
+  Date.now = () => 1800000000000
+  try {
+    for (const mode of ["warn", "strict"]) {
+      process.env.GATES_MODE = mode
+      const sessionID = `stale-${mode}`
+      seed(sessionID, -2700000, "completed", active)
+      await before("shell", sessionID)
+      Date.now = () => 1800000000001
+      seed(sessionID, 1, "pending", active)
+      seed(sessionID, 2, "error", active)
+      await assert.rejects(before("shell", sessionID), { code: "roadmap_stale" })
+      await before("todowrite", sessionID, active)
+      seed(sessionID, 3, "completed", active)
+      await before("shell", sessionID)
+      Date.now = () => 1800000000000
+    }
+  } finally {
+    Date.now = now
     process.env.GATES_MODE = "strict"
   }
 })
@@ -266,7 +286,7 @@ await check("a list with an item in progress allows shell", async () => {
   await before("shell", "in-progress")
 })
 
-await check("no_progress only warns in both modes and resets on roadmap changes", async () => {
+await check("no_progress denies in both modes and resets on roadmap changes", async () => {
   for (const mode of ["warn", "strict"]) {
     process.env.GATES_MODE = mode
     const sessionID = `no-progress-${mode}`
@@ -300,8 +320,8 @@ await check("no_progress only warns in both modes and resets on roadmap changes"
         await before("shell", peer)
         await before("edit", peer)
         await quiet("edit")
-        await expectWarning(() => before("execute", sessionID), "no_progress")
-        await expectWarning(() => before("bash", sessionID), "no_progress")
+        await assert.rejects(before("execute", sessionID), { code: "no_progress" })
+        await assert.rejects(before("bash", sessionID), { code: "no_progress" })
       }
     } finally {
       process.env.GATES_MODE = "strict"
@@ -332,12 +352,11 @@ await check("parts from another session, tool or type do not satisfy the roadmap
 
 const deniedShellSession = "acceptance-denied-shell"
 const allowedShellSession = "acceptance-allowed-shell"
-await check("shell without a roadmap is warned in warn and denied in strict", async () => {
+await check("shell without a roadmap is denied in both modes", async () => {
   try {
     for (const mode of ["warn", "strict"]) {
       process.env.GATES_MODE = mode
-      if (mode === "warn") await expectWarning(() => before("shell", deniedShellSession), "no_roadmap")
-      else await assert.rejects(before("shell", deniedShellSession), noRoadmap)
+      await assert.rejects(before("shell", deniedShellSession), noRoadmap)
     }
   } finally {
     process.env.GATES_MODE = "strict"
@@ -350,8 +369,7 @@ await check("the same shell call is allowed after the first todowrite part in bo
       process.env.GATES_MODE = mode
       const sessionID = `${allowedShellSession}-${mode}`
       const runShell = () => before("shell", sessionID)
-      if (mode === "warn") await expectWarning(runShell, "no_roadmap")
-      else await assert.rejects(runShell, noRoadmap)
+      await assert.rejects(runShell, noRoadmap)
       await before("todowrite", sessionID, [])
       seed(sessionID, 1, "completed", active)
       await runShell()
@@ -361,16 +379,16 @@ await check("the same shell call is allowed after the first todowrite part in bo
   }
 })
 
-await check("todowrite refuses to drop an open item", async () => {
+await check("todowrite warns without blocking when dropping an open item", async () => {
   const sessionID = "drop-open"
   const open = { content: "Original", status: "in_progress" }
   const replacement = { content: "Replacement", status: "pending" }
   seed(sessionID, 1, "completed", [open])
-  await assert.rejects(before("todowrite", sessionID, [replacement]), droppedItem)
+  await expectWarning(() => before("todowrite", sessionID, [replacement]), "dropped_item")
 
   await before("todowrite", sessionID, [open], "keep-open")
   const openCount = opens.length
-  await assert.rejects(before("todowrite", sessionID, []), droppedItem)
+  await expectWarning(() => before("todowrite", sessionID, []), "dropped_item")
   assert.equal(opens.length, openCount)
 
   process.env.TODO_REQUIRED_OFF = "1"
@@ -385,7 +403,7 @@ await check("todowrite refuses to drop an open item", async () => {
   } finally {
     unlinkSync(switchFile)
   }
-  await assert.rejects(before("todowrite", sessionID, []), droppedItem)
+  await expectWarning(() => before("todowrite", sessionID, []), "dropped_item")
 })
 
 await check("todowrite warns when dropping an open item in warn", async () => {
@@ -414,7 +432,7 @@ await check("the file switch bypasses todowrite and every work tool", async () =
   }
 })
 
-await check("mandatory todo-required cannot deny in warn", async () => {
+await check("mandatory todo-required denies work but keeps todowrite available in warn", async () => {
   const config = join(gateModeRoot, "config")
   mkdirSync(config, { recursive: true })
   writeFileSync(join(config, "mandatory-gates"), "todo-required\n")
@@ -422,8 +440,8 @@ await check("mandatory todo-required cannot deny in warn", async () => {
   seed("mandatory-drop", 1, "completed", active)
   process.env.GATES_MODE = "warn"
   try {
-    await expectWarning(() => before("shell", "missing"), "no_roadmap")
-    await expectWarning(() => before("shell", "mandatory-inactive"), "no_active")
+    await assert.rejects(before("shell", "missing"), noRoadmap)
+    await assert.rejects(before("shell", "mandatory-inactive"), noActive)
     await expectWarning(() => before("todowrite", "mandatory-drop", []), "dropped_item")
   } finally {
     process.env.GATES_MODE = "strict"
@@ -460,10 +478,10 @@ await check("todowrite distinguishes ids with the same content", async () => {
   await before("todowrite", "drop-shared-content", [kept])
 
   seed("deny-shared-content", 1, "completed", [kept, removed])
-  await assert.rejects(before("todowrite", "deny-shared-content", [kept]), droppedItem)
-  await assert.rejects(before("todowrite", "deny-shared-content", [kept, {
+  await expectWarning(() => before("todowrite", "deny-shared-content", [kept]), "dropped_item")
+  await expectWarning(() => before("todowrite", "deny-shared-content", [kept, {
     content: removed.id, status: "pending",
-  }]), droppedItem)
+  }]), "dropped_item")
 })
 
 await check("todowrite allows renaming an item with the same id", async () => {
@@ -521,9 +539,9 @@ await check("todowrite allows cancellation with a reason and a replacement", asy
     await before("todowrite", sessionID, [replacement])
   }
   seed("cancel-no-reason", 1, "completed", [{ ...cancelled, replacement_id: replacement.id }, replacement])
-  await assert.rejects(before("todowrite", "cancel-no-reason", [replacement]), droppedItem)
+  await expectWarning(() => before("todowrite", "cancel-no-reason", [replacement]), "dropped_item")
   seed("cancel-no-replacement", 1, "completed", [{ ...cancelled, reason: "Superseded" }, replacement])
-  await assert.rejects(before("todowrite", "cancel-no-replacement", [replacement]), droppedItem)
+  await expectWarning(() => before("todowrite", "cancel-no-replacement", [replacement]), "dropped_item")
 })
 
 for (const rejectHook of [false, true]) {
@@ -608,13 +626,13 @@ await check("the roadmap denial gives a recovery step without shell", async () =
   await before("shell", sessionID)
 })
 
-await check("a SQLite error reading the roadmap follows the configured mode", async () => {
+await check("a SQLite error reading the roadmap denies work in both modes", async () => {
   db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
   const openCount = opens.length
   try {
     await assert.rejects(before("shell", "roadmap-db-error"), { code: "gate_unavailable" })
     process.env.GATES_MODE = "warn"
-    await expectWarning(() => before("edit", "roadmap-db-error"), "gate_unavailable")
+    await assert.rejects(before("edit", "roadmap-db-error"), { code: "gate_unavailable" })
     assert.deepEqual(opens.slice(openCount), [readOnlyDB, readOnlyDB])
   } finally {
     process.env.GATES_MODE = "strict"
@@ -622,12 +640,12 @@ await check("a SQLite error reading the roadmap follows the configured mode", as
   }
 })
 
-await check("a SQLite error reading parts warns and the roadmap check recovers", async () => {
+await check("a SQLite error denies work, warns on todowrite and recovers", async () => {
   const openCount = opens.length
   db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
   process.env.GATES_MODE = "warn"
   try {
-    await expectWarning(() => before("shell", "db-error"), "gate_unavailable")
+    await assert.rejects(before("shell", "db-error"), { code: "gate_unavailable" })
     await expectWarning(() => before("todowrite", "db-error", []), "gate_unavailable")
   } finally {
     process.env.GATES_MODE = "strict"
@@ -641,7 +659,7 @@ await check("a SQLite error reading parts warns and the roadmap check recovers",
   await before("shell", "db-error")
 })
 
-await check("todowrite warnings and gate failures follow the configured mode", async () => {
+await check("todowrite warnings and gate failures never block in either mode", async () => {
   const execGate = gateExec
   const appendLog = fixture.append
   const denial = "TODO-GATE: DENY reason=dropped_item"
@@ -661,7 +679,7 @@ await check("todowrite warnings and gate failures follow the configured mode", a
       })
       const write = () => before("todowrite", "unseen", [])
       process.env.GATES_MODE = "strict"
-      await assert.rejects(write, { code: reason })
+      await expectWarning(write, reason)
       process.env.GATES_MODE = "warn"
       await expectWarning(write, reason)
     }
@@ -680,4 +698,4 @@ await check("todowrite warnings and gate failures follow the configured mode", a
 db.close()
 loader.deregister()
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
-process.exitCode = failed === 0 && passed === 41 ? 0 : 1
+process.exitCode = failed === 0 && passed === 42 ? 0 : 1
