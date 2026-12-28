@@ -2,21 +2,23 @@
 # Schedule atom cards concurrently when their declared file sets are disjoint.
 set -uo pipefail
 
-MAX_PARALLEL=4
+MAX_PARALLEL=8
 explicit_role=
 project=$PWD
 out=""
 dry=0
+ready_list=
 
 usage() {
     cat <<'TXT'
-usage: codex-swarm <atoms-dir> [--role ROLE] [--project DIR] [--out DIR] [--parallel N] [--dry-run]
+usage: codex-swarm <atoms-dir> [--ready-list FILE] [--role ROLE] [--project DIR] [--out DIR] [--parallel N] [--dry-run]
 
 Атомы: *.md в каталоге. Пересечения по разделу ## Files ждут освобождения путей.
+--ready-list FILE: полный список готовых независимых ID менеджера, по 1 ID на строку.
 Роль: обязательная строка Role:; --role допускается только при совпадении.
-Параллельность: 4..8, по умолчанию 4. CODEX_SWARM_MAX дополнительно ограничивает пул.
+Параллельность: 1–8, по умолчанию 8. CODEX_SWARM_MAX дополнительно ограничивает пул.
 Отказы rc=29: временные причины повторяются до deadline; дневной бюджет останавливает очередь.
-Лимит роли: CODEX_SWARM_TIMEOUT_SECONDS (целое число секунд, по умолчанию 2100).
+Лимит роли: CODEX_SWARM_TIMEOUT_SECONDS (целое число секунд, по умолчанию 240 для младших ролей, 2100 для Astra).
 Итог: строка SWARM total=… ok=… failed=… lock=… queued=… stopped=done|daily_budget_exceeded|unknown_29_reason|retry_deadline.
 queued — число атомов, оставшихся в очереди.
 TXT
@@ -34,29 +36,37 @@ while [[ $# -gt 0 ]]; do
             explicit_role=$2; shift 2 ;;
         --project)  project=${2:?}; shift 2 ;;
         --out)      out=${2:?}; shift 2 ;;
+        --ready-list)
+            [[ -n ${2-} && -r $2 && -f $2 ]] || { echo 'codex-swarm: --ready-list requires a readable file' >&2; exit 2; }
+            ready_list=$2; shift 2 ;;
         --parallel)
-            [[ $# -ge 2 ]] || { echo "codex-swarm: --parallel must be between 4 and 8" >&2; exit 2; }
+            [[ $# -ge 2 ]] || { echo "codex-swarm: --parallel must be between 1 and 8" >&2; exit 2; }
             MAX_PARALLEL=$2; shift 2 ;;
         --dry-run)  dry=1; shift ;;
         *) echo "codex-swarm: лишний аргумент '$1'" >&2; exit 2 ;;
     esac
 done
 
-parallel_range='^0*([4-8])$'
+parallel_range='^0*([1-8])$'
 if [[ ! "$MAX_PARALLEL" =~ $parallel_range ]]; then
-    printf 'codex-swarm: --parallel must be between 4 and 8 (got %q)\n' "$MAX_PARALLEL" >&2
+    printf 'codex-swarm: --parallel must be between 1 and 8 (got %q)\n' "$MAX_PARALLEL" >&2
     exit 2
 fi
 MAX_PARALLEL=${BASH_REMATCH[1]}
 if [[ -v CODEX_SWARM_MAX ]]; then
     if [[ ! "$CODEX_SWARM_MAX" =~ $parallel_range ]]; then
-        printf 'codex-swarm: CODEX_SWARM_MAX must be between 4 and 8 (got %q)\n' "$CODEX_SWARM_MAX" >&2
+        printf 'codex-swarm: CODEX_SWARM_MAX must be between 1 and 8 (got %q)\n' "$CODEX_SWARM_MAX" >&2
         exit 2
     fi
     if (( MAX_PARALLEL > BASH_REMATCH[1] )); then
         MAX_PARALLEL=${BASH_REMATCH[1]}
     fi
 fi
+
+role_cap=${CODEX_ROLE_MAX_PARALLEL:-$MAX_PARALLEL}
+[[ "$role_cap" =~ ^[1-8]$ ]] || { echo 'codex-swarm: CODEX_ROLE_MAX_PARALLEL must be between 1 and 8' >&2; exit 2; }
+(( MAX_PARALLEL <= role_cap )) || MAX_PARALLEL=$role_cap
+export CODEX_ROLE_MAX_PARALLEL=$role_cap
 
 here=$(cd "$(dirname "$0")" && pwd)
 role_bin=${CODEX_SWARM_ROLE_BIN:-$here/codex-role}
@@ -95,14 +105,30 @@ section = re.search(r"^## Files[ \t]*\n(.*?)(?=^#{1,2} |\Z)", card, re.M | re.S)
 if section is None:
     invalid("missing ## Files")
 paths = []
-for line in section[1].splitlines():
-    declaration = re.fullmatch(r"- (`[^`]+`|[^`]+?) \((?:create|edit|new)\)[ \t]*", line)
-    restriction = re.fullmatch(r"(?:- )?(?:Work only in|Edit only):?[ \t]+(`[^`]+`|[^`]+?)[ \t]*", line)
-    match = declaration or restriction
+base = Path(project).resolve()
+for raw_line in section[1].splitlines():
+    line = re.sub(r"^[-*]\s+", "", raw_line.strip())
+    if not line:
+        continue
+    if line.startswith("Work only in"):
+        values = re.findall(r"`([^`]+)`", line) or [re.sub(r"^Work only in\s*:?\s*", "", line)]
+        base = (Path(project) / values[0]).resolve()
+        continue
+    mode = "r" if line.startswith("Read-only:") else "w"
+    match = re.fullmatch(r"(?:`([^`]+)`|([^`]+?))\s+\((edit|create|new|read|read-only)\)", line)
     if match:
-        value = match[1].strip().removeprefix("`").removesuffix("`")
-        if value:
-            paths.append(os.path.abspath(os.path.join(project, value)))
+        values = [match[1] or match[2]]
+        mode = "r" if match[3] in {"read", "read-only"} else "w"
+    elif line.startswith(("Read-only:", "Edit only", "Write only:")):
+        values = re.findall(r"`([^`]+)`", line) or [line.split(":", 1)[-1].strip()]
+    else:
+        invalid("invalid path declaration")
+    for value in values:
+        if not value or "\t" in value:
+            invalid("invalid path declaration")
+        paths.append(mode + "\t" + str((base / value).resolve()))
+if not paths and base != Path(project).resolve():
+    paths.append("w\t" + str(base))
 if not paths:
     invalid("empty ## Files or invalid path declaration")
 if len(ids) != 1 or not re.fullmatch(r"id: [0-9]+(?:\.[0-9]+){1,3}[a-z]?", ids[0]):
@@ -133,7 +159,7 @@ print("\n".join(paths))
 CARD
 }
 
-role_timeout=${CODEX_SWARM_TIMEOUT_SECONDS:-2100}
+role_timeout=${CODEX_SWARM_TIMEOUT_SECONDS:-240}
 [[ "$role_timeout" =~ ^[1-9][0-9]{0,5}$ ]] || {
     echo "codex-swarm: CODEX_SWARM_TIMEOUT_SECONDS must be between 1 and 999999" >&2
     exit 2
@@ -179,6 +205,37 @@ for index in "${!files[@]}"; do
     content_ids[$digest]=$id
 done
 
+if [[ -n "$ready_list" ]]; then
+    # Compare against an independent manager inventory, before either dispatch path.
+    omitted=$(python3 - "$ready_list" "${files[@]}" <<'READY'
+import re
+import sys
+from pathlib import Path
+
+try:
+    ready = Path(sys.argv[1]).read_text().splitlines()
+    wave = {re.search(r"^id: (.+)$", Path(p).read_text(), re.M)[1]
+            for p in sys.argv[2:]}
+    for atom_id in ready:
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}[a-z]?", atom_id):
+            raise ValueError(f"invalid ready ID: {atom_id!r}")
+    for atom_id in dict.fromkeys(ready):
+        if atom_id not in wave:
+            print(f"codex-swarm: omitted ready card {atom_id}")
+except (OSError, UnicodeError, ValueError) as error:
+    print(f"codex-swarm: ready-list: {error}", file=sys.stderr)
+    sys.exit(2)
+READY
+    ) || exit 2
+    if [[ -n "$omitted" ]]; then
+        printf '%s\n' "$omitted" >&2
+        if [[ -r "$here/gates-mode" ]]; then
+            source "$here/gates-mode"
+            gate_decision B swarm-ready-wave 2 || exit 2
+        fi
+    fi
+fi
+
 if (( dry )); then
     printf 'SWARM dry-run total=%s parallel=%s project=%s\n' "$total" "$MAX_PARALLEL" "$project"
     for index in "${!files[@]}"; do
@@ -189,20 +246,28 @@ fi
 
 declare -A busy_files=()
 paths_available() {
-    local path
-    while IFS= read -r path; do
-        [[ -z "$path" || ! ${busy_files["$path"]+held} ]] || return 1
+    local mode path key held_mode held_path
+    while IFS=$'\t' read -r mode path; do
+        [[ -n "$path" ]] || continue
+        for key in "${!busy_files[@]}"; do
+            held_mode=${key%%$'\t'*}; held_path=${key#*$'\t'}
+            [[ "$mode$held_mode" != rr ]] || continue
+            if [[ "$path" == "$held_path" || "$path" == "${held_path%/}/"* || "$held_path" == "${path%/}/"* ]]; then return 1; fi
+        done
     done <<<"$1"
 }
 
 mark_paths() {
-    local path
-    while IFS= read -r path; do
-        [[ -n "$path" ]] || continue
+    local key count
+    while IFS= read -r key; do
+        [[ -n "$key" ]] || continue
+        count=${busy_files[$key]:-0}
         if [[ "$2" == reserve ]]; then
-            busy_files["$path"]=1
+            busy_files["$key"]=$((count + 1))
+        elif (( count > 1 )); then
+            busy_files["$key"]=$((count - 1))
         else
-            unset 'busy_files[$path]'
+            unset 'busy_files[$key]'
         fi
     done <<<"$1"
 }
@@ -236,11 +301,6 @@ while (( ${#running[@]} > 0 )) || { (( queued > 0 )) && [[ "$stopped" == done ]]
     for index in "${!running[@]}"; do
         pid=${running[$index]}
         if kill -0 "$pid" 2>/dev/null; then
-            if (( SECONDS >= deadlines[index] )); then
-                echo "codex-swarm: worker wait deadline exceeded" >&2
-                mismatch=1
-                break 2
-            fi
             continue
         fi
         rc=0
@@ -302,8 +362,12 @@ while (( ${#running[@]} > 0 )) || { (( queued > 0 )) && [[ "$stopped" == done ]]
             f=${pending[index]}
             card_role=${card_roles[index]}
             id=${f##*/}
+            role_timeout=${CODEX_SWARM_TIMEOUT_SECONDS:-240}
+            case "$card_role" in
+                plan|critic|designer) role_timeout=${CODEX_SWARM_TIMEOUT_SECONDS:-2100} ;;
+            esac
             mark_paths "${file_sets[index]}" reserve
-            timeout --kill-after=5 "$role_timeout" "$role_bin" "$card_role" "$f" "${rolargs[@]}" >"$logdir/$id.attempt.log" 2>&1 &
+            CODEX_ROLE_TIMEOUT="$role_timeout" "$role_bin" "$card_role" "$f" "${rolargs[@]}" >"$logdir/$id.attempt.log" 2>&1 &
             running[$index]=$!
             deadlines[$index]=$((SECONDS + role_timeout + 7))
             unset 'pending[index]'

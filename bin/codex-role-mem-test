@@ -57,17 +57,17 @@ grep -q reason=daily_budget_exceeded "$tmp/daily"
 unset CODEX_ROLE_DAILY_LIMIT
 CODEX_ROLE_MAX_PARALLEL=1
 printf '%s\n' "$$" >"$budget_lock_dir/slot-1.lock"
-# Replace sleep only in this test shell to advance the existing 30-second deadline.
-sleep() { SECONDS=$((SECONDS + 31)); }
-if acquire_codex_role_budget >"$tmp/parallel" 2>&1; then exit 1; else [[ $? == 29 ]]; fi
+# The queue now waits for occupied slots instead of refusing them.
+sleep() { : >"$budget_lock_dir/slot-1.lock"; }
+if acquire_codex_role_budget reserve; then :; else exit 1; fi
 unset -f sleep
-grep -q reason=parallel_budget_exceeded "$tmp/parallel"
+release_codex_role_budget
 [[ $(cat "$count_file") == 0 ]]
 # Exercise the actual launch wiring, not a reconstruction of its admission order.
-source <(sed -n '/^run_attempt() {/,/^run_attempt$/p' "$runner" | sed '$d')
+source <(sed -n '/^run_attempt() {/,/^}$/p' "$runner")
 role_tree_fingerprint() { echo unchanged; }
 artifact=$tmp/result.md snapshot=$tmp/snapshot budget_applies=1
-model=test effort=low launch_sandbox=read-only sandbox=read-only
+timeout_s=10 model=test effort=low launch_sandbox=read-only sandbox=read-only
 provider_args=() codex_sandbox_config=() codex_exec=("$CODEX_ROLE_EXEC_STUB")
 effective_workdir=$tmp prompt=test atom_sha=test runner_sha=test write_passport= repo=
 mem_cgroup=$tmp/controllers
@@ -80,7 +80,7 @@ run_attempt
 export FAIL_SCOPE=1
 if run_attempt >"$tmp/scope-fail" 2>&1; then exit 1; else [[ $? == 29 ]]; fi
 grep -q reason=cgroup_unavailable "$tmp/scope-fail"
-[[ $(cat "$count_file") == 1 && ! -s $mem_ticket && $(wc -l <"$tmp/executed") == 2 ]]
+[[ $(cat "$count_file") == 1 && ! -s $mem_ticket && $(wc -l <"$tmp/executed") == 4 ]]
 unset FAIL_SCOPE
 # Race independent admissions against the same available memory.
 for contender in 1 2; do
@@ -94,4 +94,32 @@ for contender in 1 2; do
 done
 wait
 [[ $(sort "$tmp/"race-*.rc | paste -sd ,) == 0,29 ]]
-printf 'PASS\n'  
+# Default reservations exactly fill 7040 MiB; the next request must refuse.
+unset CODEX_ROLE_MEM_LIMIT_MB CODEX_ROLE_MEM_RESERVE_MB CODEX_ROLE_MEM_LIMIT_MB_TESTER
+tickets=()
+printf 'MemAvailable: 7208960 kB\nSwapFree: 2048000 kB\n' >"$tmp/meminfo"
+for reservation in {1..8}; do
+    reserve_role_memory
+    [[ $mem_mb == 704 && $mem_reserve == 176 ]]
+    read -r _ amount _ <"$mem_ticket"
+    [[ $amount == 880 ]]
+    tickets+=("$mem_ticket")
+done
+if reserve_role_memory >"$tmp/ninth" 2>&1; then exit 1; else [[ $? == 29 ]]; fi
+grep -q reason=mem_low "$tmp/ninth"
+for mem_ticket in "${tickets[@]}"; do release_role_memory; done
+# Dry runs check the default and each independently configured pool ceiling.
+unset CODEX_ROLE_MAX_PARALLEL CODEX_SWARM_MAX
+mkdir -p "$tmp/atoms"
+printf 'id: 131.2\nRole: builder\nGoal: Exercise pool limits\n## Files\n- `%s` (edit)\n' "$tmp/target" >"$tmp/atoms/131.2.md"
+swarm=${runner%/*}/codex-swarm
+"$swarm" "$tmp/atoms" --project "$tmp" --dry-run >"$tmp/pool"
+grep -q 'total=1 parallel=8 ' "$tmp/pool"
+for cap in CODEX_SWARM_MAX CODEX_ROLE_MAX_PARALLEL; do
+    env "$cap=2" "$swarm" "$tmp/atoms" --project "$tmp" --dry-run >"$tmp/pool"
+    grep -q 'total=1 parallel=2 ' "$tmp/pool"
+done
+CODEX_SWARM_MAX=2 CODEX_ROLE_MAX_PARALLEL=3 "$swarm" "$tmp/atoms" --project "$tmp" --parallel 1 --dry-run >"$tmp/pool"
+grep -q 'total=1 parallel=1 ' "$tmp/pool"
+printf 'PASS\n'
+
