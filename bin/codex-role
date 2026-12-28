@@ -276,10 +276,14 @@ project_real=$(realpath -e -- "$project") || exit 2
 card=$(cat -- "$atom") || exit 2
 case "$role" in
     builder|tester|integrator)
+        # After the architect returns VERDICT: APPROVED for this exact card version,
+        # the session manager (lead) writes docs/decisions/<5>-architect-approve-<card-basename>.md
+        # with VERDICT: APPROVED, the card sha256 and project. Card content changes require a new verdict.
         if ! /root/workspaces/tools/bin/architect-gate --atom "$atom" --project "$project"; then
             printf 'RUNNER role=%s rc=1 reason=no-architect-verdict\n' "$role"
             printf 'Expected architect verdict: %s/docs/decisions/<5>-architect-approve-%s.md\n' \
                 "${project%/}" "$(basename -- "${atom%.md}")" >&2
+            printf '%s\n' 'The session manager (lead) writes this approval file only after receiving VERDICT: APPROVED from the architect for this exact card version; record VERDICT: APPROVED, the card sha256 and project. After card content changes, obtain a new architect verdict.' >&2
             exit 1
         fi
         ;;

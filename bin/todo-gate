@@ -35,7 +35,7 @@ DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
 TERMINAL = frozenset(("completed", "cancelled", "failed"))
 ROADMAP_FORMAT = "todo-roadmap/v1"
-MANDATORY_MODES = ("--roadmap-check", "--claim", "--check-writes", "--mandatory", "--autoclose")
+MANDATORY_MODES = ("--roadmap-hook", "--roadmap-check", "--claim", "--check-writes", "--mandatory", "--autoclose")
 MANDATORY = any(flag in sys.argv[1:] for flag in MANDATORY_MODES)
 APPEND = "--append" in sys.argv[1:]
 RECOVER = "--recover-unproven" in sys.argv[1:]
@@ -1476,12 +1476,7 @@ def reconcile():
     return 3 if stale else 0
 
 
-def roadmap_check():
-    session = os.environ.get("OPENCODE_SESSION_ID", "")
-    if not nonblank(session):
-        return error("roadmap_session_missing")
-    if os.environ.get("TODO_SESSION_ID", session) != session:
-        return error("roadmap_session_mismatch")
+def roadmap_state(session):
     try:
         with closing(open_database(os.environ.get("TODO_GATE_DB", DATABASE))) as db:
             rows = db.execute(
@@ -1494,32 +1489,59 @@ def roadmap_check():
             changed_at = None
             for revision, raw, status in rows:
                 if status != "completed" or type(revision) is not int or revision < 0:
-                    return error("roadmap_unreadable")
+                    return {"code": "gate_unavailable", "diagnostic": "roadmap_unreadable"}
                 items = decode_record(raw)
                 if not isinstance(items, list) or any(
                     not isinstance(item, dict) or not nonblank(item.get("content"))
                     or item.get("status") not in STATUSES for item in items
                 ):
-                    return error("roadmap_unreadable")
+                    return {"code": "gate_unavailable", "diagnostic": "roadmap_unreadable"}
                 content = [(item["content"], item["status"]) for item in items]
                 if latest is None:
                     if not content:
-                        return error("roadmap_empty")
+                        return {"code": "no_roadmap", "diagnostic": "roadmap_empty"}
                     latest = content
                 elif content != latest:
                     break
                 changed_at = revision
         if changed_at is None:
-            return error("roadmap_empty_or_other_session")
+            return {"code": "no_roadmap", "diagnostic": "roadmap_empty_or_other_session"}
         age = time() - changed_at / 1000
         if age < 0:
-            return error("roadmap_future_timestamp")
+            return {"code": "gate_unavailable", "diagnostic": "roadmap_future_timestamp"}
         if age > STALE_SECONDS:
-            return error(f"roadmap_stale age_seconds={int(age)} limit_seconds={STALE_SECONDS}")
-        print(f"TODO-GATE: ALLOW roadmap age_seconds={int(age)}")
-        return 0
+            return {"code": "roadmap_stale", "age_seconds": int(age), "signature": canonical_json(latest)}
+        return {"code": "ok" if any(status == "in_progress" for _, status in latest) else "no_active",
+                "age_seconds": int(age), "signature": canonical_json(latest)}
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
-        return error("roadmap_unreadable")
+        return {"code": "gate_unavailable", "diagnostic": "roadmap_unreadable"}
+
+
+
+def roadmap_check():
+    session = os.environ.get("OPENCODE_SESSION_ID", "")
+    if not nonblank(session):
+        return error("roadmap_session_missing")
+    if os.environ.get("TODO_SESSION_ID", session) != session:
+        return error("roadmap_session_mismatch")
+    result = roadmap_state(session)
+    if result["code"] in ("ok", "no_active"):
+        print(f"TODO-GATE: ALLOW roadmap age_seconds={result['age_seconds']}")
+        return 0
+    if result["code"] == "roadmap_stale":
+        return error(f"roadmap_stale age_seconds={result['age_seconds']} limit_seconds={STALE_SECONDS}")
+    return error(result["diagnostic"])
+
+
+if "--roadmap-hook" in sys.argv[1:]:
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--roadmap-hook", action="store_true")
+    parser.add_argument("--session", required=True)
+    args = parser.parse_args()
+    result = roadmap_state(args.session) if nonblank(args.session) else {
+        "code": "gate_unavailable", "diagnostic": "roadmap_session_missing"}
+    print(canonical_json(result))
+    sys.exit(0)
 
 
 if "--roadmap-check" in sys.argv[1:]:

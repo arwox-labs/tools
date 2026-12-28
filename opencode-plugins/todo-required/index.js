@@ -2,25 +2,27 @@ import { execFile } from "node:child_process"
 import { appendFileSync, statSync } from "node:fs"
 
 const gatePath = "/root/workspaces/tools/bin/todo-gate"
-const database = "/root/.local/share/opencode/opencode.db"
 const logFile = "/root/workspaces/tools/state/todo-required.log"
 const switchFile = "/root/workspaces/tools/state/todo-required.off"
 const workTools = new Set(["shell", "bash", "execute", "write", "edit"])
 
 const instructions = {
   no_active: "mark the current item in_progress",
+  no_roadmap: "сначала создай карту задач",
+  roadmap_stale: "update the roadmap after 45 minutes",
+  no_progress: "Зафиксируй фактический результат текущего пункта в TODO перед следующим рабочим вызовом",
   dropped_item: "keep every open item; mark completed or cancelled with reason",
 }
 
 async function enforce({ code, message }, warnOnly = false) {
-  const warning = `TODO-REQUIRED[WARN] ${code}`
+  const warning = `TODO-REQUIRED[${warnOnly ? "WARN" : "DENY"}]: ${code}: ${message}`
   console.error(warning)
   try {
     appendFileSync(logFile, `${new Date().toISOString()} ${warning}\n`)
   } catch {
     // A logging failure must not change the enforcement decision.
   }
-  if (!warnOnly) throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
+  if (!warnOnly) throw Object.assign(new Error(warning), { code })
 }
 
 function gateUnavailable(reason) {
@@ -56,31 +58,29 @@ async function checkWrite(sessionID, proposed) {
   }
 }
 
-function checkRoadmap(DatabaseSync, sessionID) {
-  const db = new DatabaseSync(database, { readOnly: true })
+async function checkRoadmap(sessionID) {
   try {
-    const row = db.prepare(`
-      SELECT time_updated, json_extract(data, '$.state.input.todos') AS todos
-      FROM session_part
-      WHERE session_id = ? AND type = 'tool'
-        AND lower(json_extract(data, '$.name')) IN ('todowrite', 'todo-write')
-        AND json_extract(data, '$.state.status') = 'completed'
-      ORDER BY time_updated DESC, ordinal DESC, rowid DESC
-      LIMIT 1
-    `).get(sessionID)
-
-    const todos = row ? JSON.parse(row.todos) : []
-    if (!Array.isArray(todos)) return gateUnavailable("invalid_roadmap")
-    if (!todos.length) return { code: "no_roadmap", message: "сначала создай карту задач" }
-    if (Date.now() / 1000 - row.time_updated / 1000 > 2700) {
-      return { code: "roadmap_stale", message: "update the roadmap after 45 minutes" }
-    }
-    if (!todos.some((item) => item?.status === "in_progress")) {
-      return { code: "no_active", message: instructions.no_active }
-    }
-    return { todos }
-  } finally {
-    db.close()
+    return await new Promise((resolve) => {
+      execFile(gatePath, ["--roadmap-hook", "--session", sessionID],
+        { env: process.env, timeout: 2000, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
+          if (error) return resolve(gateUnavailable(error.killed ? "gate_timeout" : error.code ?? error.signal ?? error.message))
+          try {
+            const result = JSON.parse(stdout)
+            if (stderr.trim() || !result || typeof result !== "object") throw new Error("bad_answer")
+            if (result.code === "gate_unavailable") {
+              return resolve(gateUnavailable(result.diagnostic || "missing_diagnostic"))
+            }
+            if (!["ok", "no_roadmap", "roadmap_stale", "no_active"].includes(result.code) ||
+                (result.code !== "no_roadmap" &&
+                 (typeof result.signature !== "string" || !result.signature.length))) throw new Error("bad_answer")
+            resolve({ ...result, message: instructions[result.code] })
+          } catch {
+            resolve(gateUnavailable("bad_answer"))
+          }
+        })
+    })
+  } catch (error) {
+    return gateUnavailable(error.code ?? error.name)
   }
 }
 
@@ -100,7 +100,7 @@ async function setup(ctx) {
       if (!sessionID) return
 
       const tool = input.tool ?? input.name
-      if (tool === "todowrite") {
+      if (tool === "todowrite" || tool === "todo-write") {
         const args = output?.args ?? input.args ?? input.input
         const proposed = Array.isArray(args?.todos) ? args.todos : undefined
         const denial = await checkWrite(sessionID, proposed)
@@ -109,23 +109,15 @@ async function setup(ctx) {
       }
       if (!workTools.has(tool)) return
 
-      let denial
-      try {
-        const { DatabaseSync } = await import("node:sqlite")
-        denial = checkRoadmap(DatabaseSync, sessionID)
-        if (denial.todos) {
-          const signature = JSON.stringify(denial.todos)
-          const previous = progress.get(sessionID)
-          const calls = previous?.signature === signature ? previous.calls + 1 : 1
-          progress.set(sessionID, { signature, calls })
-          denial = calls >= 3 ? { code: "no_progress" } : null
-        } else {
-          progress.delete(sessionID)
-        }
-      } catch {
-        denial = gateUnavailable("db_unreadable")
+      let denial = await checkRoadmap(sessionID)
+      if (denial.code === "ok") {
+        const signature = denial.signature
+        const previous = progress.get(sessionID)
+        const calls = previous?.signature === signature ? previous.calls + 1 : 1
+        progress.set(sessionID, { signature, calls })
+        denial = calls >= 3 ? { code: "no_progress", message: instructions.no_progress } : null
       }
-      if (denial) await enforce(denial)
+      if (denial) await enforce(denial, denial.code === "gate_unavailable")
     })
     active = true
   } catch {
