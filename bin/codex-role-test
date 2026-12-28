@@ -700,6 +700,26 @@ check "$( [[ $rc == 29 && $output == *reason=astra_question_used* && \
     $(wc -l <"$tmp/reuse.models") == 1 ]] && echo 1 || echo 0 )" reuse_artifact_hash_mismatch
 unset CODEX_ROLE_TEST_ASTRA_DIR CODEX_ROLE_TEST_REUSE_DIR
 
+# Both admission failures must precede execution of the CLI stub.
+astra_override_ok=1
+for astra_model in gpt-6.2-astra astra Astra; do
+    output=$(CODEX_ARGS_LOG="$tmp/astra-override-$astra_model.args" PATH="$tmp/bin:$PATH" \
+        "$runner" builder "$tmp/with-roadmap.md" --model "$astra_model" \
+        --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+    [[ $rc == 2 && $output == 'codex-role: модель Astra разрешена только ролям plan/critic/designer' &&
+        ! -e "$tmp/astra-override-$astra_model.args" ]] || astra_override_ok=0
+done
+check "$astra_override_ok" junior_astra_override_rejected
+python3 - "$tmp/with-roadmap.md" "$tmp/junior-limit.md" <<'PYCARD'
+import pathlib, sys
+base = pathlib.Path(sys.argv[1]).read_bytes() + "\n# я".encode()
+pathlib.Path(sys.argv[2]).write_bytes(base + b"x" * (2501 - len(base)))
+PYCARD
+output=$(CODEX_ARGS_LOG="$tmp/junior-over.args" PATH="$tmp/bin:$PATH" \
+    "$runner" analyst "$tmp/junior-limit.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc == 2 && $output == 'codex-role: card exceeds 2500 bytes' &&
+    ! -e "$tmp/junior-over.args" ]] && echo 1 || echo 0 )" junior_card_byte_limit
+
 # Astra admission uses bytes, not characters, and rejects before any CLI execution.
 byte_ok=1
 task_ok=1

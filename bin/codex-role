@@ -167,6 +167,14 @@ if (( check_opencode_session )) || [[ ${OPENCODE:-} == 1 ]]; then
         exit 2
     fi
 fi
+case "${model_override,,}" in
+    *astra*)
+        case "$role" in
+            plan|critic|designer) ;;
+            *) echo 'codex-role: модель Astra разрешена только ролям plan/critic/designer' >&2; exit 2 ;;
+        esac
+        ;;
+esac
 case "$role" in
     builder|tester|integrator)
         architect_gate=$(dirname "$0")/architect-gate
@@ -286,6 +294,13 @@ case "$role" in
         astra_task=$(awk '/^Задача:/ { sub(/^Задача:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$atom") || exit 2
         if [[ -z "$astra_task" ]]; then
             echo 'codex-role: astra card requires Задача: line' >&2
+            exit 2
+        fi
+        ;;
+    *)
+        card_bytes=$(wc -c <"$atom") || exit 2
+        if (( card_bytes > 2500 )); then
+            echo 'codex-role: card exceeds 2500 bytes' >&2
             exit 2
         fi
         ;;
