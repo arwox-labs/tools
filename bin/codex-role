@@ -390,35 +390,116 @@ if [[ "$sandbox" == "read-only" ]]; then
     effective_workdir=$out
     sandbox_roots=("$out")
 else
-    # Preserve the existing workspace-write role permissions unchanged.
-    # contour: Codex may edit the OpenCode config so config work is delegated, never done by the lead
-    sandbox_roots=(
-        "$project" "$project/.agent-work" /root/workspaces/projects/.beads
-        /root/workspaces/tools/{.beads,.tools-lock,bin,config,docs,state,.agents,templates,tests}
-        /root/.local/share/opencode/log /root/.config/opencode /root/.agents
-        /root/.local/state/opencode /root/.codex
-    )
-fi
-if (( ${#writable_dirs[@]} )); then
-    roots_config=$(python3 - "${sandbox_roots[@]}" "$project" "${writable_dirs[@]}" <<'PY'
+    effective_workdir=$out
+    if ! writer_roots=$(python3 - "$reservation_paths" "$out" <<'PYTHON'
 import json
 import os
 import sys
 
-roots = dict.fromkeys(os.path.abspath(path) for path in sys.argv[1:])
-print(json.dumps(list(roots), ensure_ascii=False).replace("\x7f", r"\u007f"))
-PY
-    ) || exit 2
-else
-    # Keep the existing Codex argument byte-for-byte when no roots were added.
-    printf -v roots_config '"%s",' "${sandbox_roots[@]}"
-    roots_config="[${roots_config%,}]"
+targets = [path for mode, path in json.loads(sys.argv[1]) if mode == "w"]
+if not targets:
+    sys.exit(1)
+roots = [sys.argv[2]] + [path if os.path.isdir(path) else os.path.dirname(path) for path in targets]
+print("\n".join(dict.fromkeys(roots)))
+PYTHON
+    ); then
+        printf 'RUNNER role=%s rc=1 reason=files_boundary_unavailable\n' "$role" >&2
+        exit 1
+    fi
+    mapfile -t sandbox_roots <<<"$writer_roots"
 fi
+roots_config=$(python3 - "${sandbox_roots[@]}" <<'PYTHON'
+import json
+import sys
+print(json.dumps(sys.argv[1:], ensure_ascii=False))
+PYTHON
+) || exit 2
+
+# Detection only: never restore source files, including concurrent edits.
+files_guard() {
+    python3 - "$1" "$out/.files-guard-snapshot.json" "$reservation_paths" "$out" "$project_real" <<'PYTHON'
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+mode, snapshot_name, reservations, out, project = sys.argv[1:]
+snapshot = Path(snapshot_name)
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], stderr=subprocess.DEVNULL)
+def status(repo):
+    fields = iter(git(repo, "status", "--porcelain", "-z", "-uall").split(b"\0"))
+    paths = set()
+    for field in fields:
+        if not field:
+            continue
+        paths.add(os.fsdecode(field[3:]))
+        if b"R" in field[:2] or b"C" in field[:2]:
+            paths.add(os.fsdecode(next(fields)))
+    return paths
+def digest(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+if mode == "snapshot":
+    targets = [str(Path(path).resolve()) for access, path in json.loads(reservations) if access == "w"]
+    targets.append(str(Path(out).resolve()))
+    directories = [path for path in targets if Path(path).is_dir()]
+    repos = {}
+    for target in targets[:-1]:
+        parent = Path(target) if Path(target).is_dir() else Path(target).parent
+        while not parent.exists() and parent != parent.parent:
+            parent = parent.parent
+        try:
+            repo = os.fsdecode(git(str(parent), "rev-parse", "--show-toplevel")).strip()
+        except subprocess.CalledProcessError:
+            continue
+        if repo in ("/root", "/root/.codex"):
+            continue
+        if not repo.startswith("/root/") and repo != project and repo != str(parent):
+            continue
+        if repo not in repos:
+            repos[repo] = {"pre_dirty": sorted(status(repo)), "tracked": [os.fsdecode(p) for p in git(repo, "ls-files", "-z").split(b"\0") if p]}
+    rules = ["/root/.codex/AGENTS.md", "/root/.config/opencode/AGENTS.md", "/root/.config/opencode/opencode.jsonc", "/root/workspaces/tools/config/mandatory-gates"]
+    protected = {path: digest(path) for path in rules if Path(path).is_file() and path not in targets}
+    snapshot.write_text(json.dumps({"targets": targets, "directories": directories, "repos": repos, "protected": protected}))
+else:
+    data = json.loads(snapshot.read_text())
+    def allowed(path):
+        return path in data["targets"] or any(Path(path).is_relative_to(root) for root in data["directories"])
+    violations = []
+    for repo, before in data["repos"].items():
+        tracked = set(before["tracked"])
+        for rel in status(repo) - set(before["pre_dirty"]):
+            path = os.path.abspath(os.path.join(repo, rel))
+            if allowed(path):
+                continue
+            if rel in tracked:
+                try:
+                    current = Path(path).read_bytes()
+                except FileNotFoundError:
+                    current = None
+                if current == git(repo, "show", "HEAD:" + rel):
+                    continue
+            violations.append(path)
+    for path, before in data["protected"].items():
+        if not allowed(path) and digest(path) != before:
+            violations.append(path)
+    snapshot.unlink(missing_ok=True)
+    if violations:
+        print(json.dumps(sorted(set(violations))))
+        sys.exit(3)
+PYTHON
+}
+
 codex_sandbox_config=()
 if (( live_checks )) || [[ "$launch_sandbox" != read-only ]]; then
     codex_sandbox_config+=(-c 'sandbox_workspace_write.network_access=true')
 fi
-if (( ! live_checks )); then
+if (( ! live_checks )) || [[ "$launch_sandbox" != read-only ]]; then
     codex_sandbox_config+=(-c "sandbox_workspace_write.writable_roots=$roots_config")
 fi
 
@@ -892,6 +973,12 @@ run_attempt() {
     if [[ ! -v CODEX_ROLE_EXEC_STUB ]] && list_codex_sessions >"$session_snapshot"; then
         session_snapshot_ok=1
     fi
+    if [[ "$launch_sandbox" != read-only ]]; then
+        if ! files_guard snapshot; then
+            printf 'RUNNER role=%s rc=1 reason=files_boundary_unavailable\n' "$role" >&2
+            return 1
+        fi
+    fi
     reserve_role_memory || return $?
     # The payload waits inside the configured scope before any quota is spent.
     systemd-run --scope --quiet --unit="$mem_unit" -p "MemoryMax=${mem_mb}M" -p MemorySwapMax=0 \
@@ -899,7 +986,6 @@ run_attempt() {
         bash "$mem_ticket" "$$" \
         timeout --signal=KILL "$timeout_s" "${codex_exec[@]}" -m "$model" "${provider_args[@]}" \
         -c model_reasoning_effort="$effort" \
-        -c project_doc_max_bytes=4096 \
         -c tool_output_token_limit=2000 \
         -c 'approval_policy="never"' \
         "${codex_sandbox_config[@]}" \
@@ -971,6 +1057,17 @@ PY
     fi
     wait "$codex_pid"; rc=$?
     release_role_memory
+    if [[ "$launch_sandbox" != read-only ]]; then
+        guard_rc=0
+        guard_details=$(files_guard check) || guard_rc=$?
+        if (( guard_rc == 3 )); then
+            printf 'FILES-GUARD: files_outside_card: %s\n' "$guard_details" >&2
+            printf 'RUNNER role=%s model=%s sandbox=%s rc=1 reason=files_outside_card out=%s\n' "$role" "$model" "$launch_sandbox" "$artifact"
+            exit 1
+        elif (( guard_rc != 0 )); then
+            printf 'WARN: files-guard internal error rc=%s\n' "$guard_rc" >&2
+        fi
+    fi
     transcript=none
     if [[ -v CODEX_ROLE_EXEC_STUB ]]; then
         : # A stub does not own any Codex transcripts.
