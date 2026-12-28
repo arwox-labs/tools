@@ -2,7 +2,6 @@ import { execFile } from "node:child_process"
 import { appendFileSync, statSync } from "node:fs"
 
 const gatePath = "/root/workspaces/tools/bin/todo-gate"
-const modePath = "/root/workspaces/tools/bin/gates-mode"
 const database = "/root/.local/share/opencode/opencode.db"
 const logFile = "/root/workspaces/tools/state/todo-required.log"
 const switchFile = "/root/workspaces/tools/state/todo-required.off"
@@ -13,26 +12,8 @@ const instructions = {
   dropped_item: "keep every open item; mark completed or cancelled with reason",
 }
 
-async function rejectInStrictMode(sessionID) {
-  try {
-    return await new Promise((resolve, reject) => {
-      const command = 'source "$1" || exit 2; gate_decision B todo-required 1'
-      const child = execFile("/bin/bash", ["-p", "-c", command, "todo-required", modePath], {
-        env: { ...process.env, OPENCODE_SESSION_ID: sessionID },
-        timeout: 2000,
-        killSignal: "SIGKILL",
-      }, (error, _stdout, stderr) => resolve(error?.code === 1 && stderr.trim() === "GATE[reject] todo-required"))
-      child.stdin.on("error", reject)
-      child.stdin.end()
-    })
-  } catch {
-    // Keep the tool available if the mode helper cannot give a decision.
-    return false
-  }
-}
-
-async function enforce({ code, message }, sessionID) {
-  if (code !== "no_progress" && (code === "dropped_item" || await rejectInStrictMode(sessionID))) {
+async function enforce({ code, message }) {
+  if (code !== "no_progress" && process.env.GATES_MODE === "strict") {
     throw Object.assign(new Error(`TODO-REQUIRED[DENY]: ${code}: ${message}`), { code })
   }
 
@@ -109,7 +90,12 @@ async function setup(ctx) {
     let active = false
     const progress = new Map()
     await ctx.tool.hook("execute.before", async (input, output) => {
-      if (!active) return
+      if (!active || process.env.TODO_REQUIRED_OFF === "1") return
+      try {
+        if (statSync(switchFile, { throwIfNoEntry: false })) return
+      } catch {
+        // An unreadable switch does not disable enforcement.
+      }
       const { sessionID } = input ?? {}
       if (!sessionID) return
 
@@ -118,14 +104,13 @@ async function setup(ctx) {
         const args = output?.args ?? input.args ?? input.input
         const proposed = Array.isArray(args?.todos) ? args.todos : undefined
         const denial = await checkWrite(sessionID, proposed)
-        if (denial) await enforce(denial, sessionID)
+        if (denial) await enforce(denial)
         return
       }
-      if (!workTools.has(tool) || process.env.TODO_REQUIRED_OFF === "1") return
+      if (!workTools.has(tool)) return
 
       let denial
       try {
-        if (statSync(switchFile, { throwIfNoEntry: false })) return
         const { DatabaseSync } = await import("node:sqlite")
         denial = checkRoadmap(DatabaseSync, sessionID)
         if (denial.todos) {
@@ -140,7 +125,7 @@ async function setup(ctx) {
       } catch {
         denial = gateUnavailable("db_unreadable")
       }
-      if (denial) await enforce(denial, sessionID)
+      if (denial) await enforce(denial)
     })
     active = true
   } catch {

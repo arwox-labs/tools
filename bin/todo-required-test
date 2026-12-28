@@ -375,24 +375,56 @@ await check("todowrite refuses to drop an open item", async () => {
 
   process.env.TODO_REQUIRED_OFF = "1"
   try {
-    await assert.rejects(before("todowrite", sessionID, [], "env-bypass"), droppedItem)
+    await before("todowrite", sessionID, [], "env-bypass")
   } finally {
     delete process.env.TODO_REQUIRED_OFF
   }
   writeFileSync(switchFile, "")
   try {
-    await assert.rejects(before("todowrite", sessionID, [], "file-bypass"), droppedItem)
+    await before("todowrite", sessionID, [], "file-bypass")
   } finally {
     unlinkSync(switchFile)
   }
   await assert.rejects(before("todowrite", sessionID, []), droppedItem)
 })
 
-await check("todowrite refuses to drop an open item in warn", async () => {
+await check("todowrite warns when dropping an open item in warn", async () => {
   seed("drop-open-warn", 1, "completed", active)
   process.env.GATES_MODE = "warn"
   try {
-    await assert.rejects(before("todowrite", "drop-open-warn", []), droppedItem)
+    await expectWarning(() => before("todowrite", "drop-open-warn", []), "dropped_item")
+  } finally {
+    process.env.GATES_MODE = "strict"
+  }
+})
+
+await check("the file switch bypasses todowrite and every work tool", async () => {
+  seed("off-drop", 1, "completed", active)
+  const openCount = opens.length
+  const exec = gateExec
+  gateExec = () => { throw new Error("Disabled gate must not run") }
+  writeFileSync(switchFile, "")
+  try {
+    await before("todowrite", "off-drop", [])
+    for (const tool of workTools) await before(tool, "missing")
+    assert.equal(opens.length, openCount)
+  } finally {
+    unlinkSync(switchFile)
+    gateExec = exec
+  }
+})
+
+await check("mandatory todo-required cannot deny in warn", async () => {
+  const config = join(gateModeRoot, "config")
+  mkdirSync(config, { recursive: true })
+  writeFileSync(join(config, "mandatory-gates"), "todo-required\n")
+  seed("mandatory-inactive", 1, "completed", [{ status: "pending" }])
+  seed("mandatory-drop", 1, "completed", active)
+  process.env.GATES_MODE = "warn"
+  try {
+    await expectWarning(() => before("shell", "missing"), "no_roadmap")
+    await expectWarning(() => before("shell", "mandatory-inactive"), "no_active")
+    await expectWarning(() => before("todowrite", "mandatory-drop", []), "dropped_item")
   } finally {
     process.env.GATES_MODE = "strict"
   }
@@ -648,4 +680,4 @@ await check("todowrite warnings and gate failures follow the configured mode", a
 db.close()
 loader.deregister()
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
-process.exitCode = failed === 0 && passed === 39 ? 0 : 1
+process.exitCode = failed === 0 && passed === 41 ? 0 : 1
