@@ -9,8 +9,7 @@ const workTools = new Set(["shell", "bash", "execute", "write", "edit"])
 const instructions = {
   no_active: "mark the current item in_progress",
   no_roadmap: "сначала создай карту задач",
-  roadmap_stale: "update the roadmap after 45 minutes",
-  no_progress: "Зафиксируй фактический результат текущего пункта в TODO перед следующим рабочим вызовом",
+  roadmap_stale: "update the roadmap after 10 minutes",
   dropped_item: "keep every open item; mark completed or cancelled with reason",
 }
 
@@ -45,7 +44,7 @@ async function checkWrite(sessionID, proposed) {
           const denial = /^TODO-GATE: DENY (?:id=.* status=.* )?reason=(\w+)(?: item="(?:[^"\\]|\\.)*")?$/.exec(detail)
           const code = denial?.[1]
           if (error?.code === 1 && code && code !== "db_unreadable" && code !== "source_unavailable") {
-            const instruction = instructions[code]
+            const instruction = "copy the previous list verbatim, change only the status of the active item, add new items only at the end, never drop, rename, reorder or clear items"
             return resolve({ code, message: instruction ? `${instruction}\n${detail}` : detail })
           }
           const diagnostic = /^TODO-GATE: (?:ERROR|WARN) reason=(\w+)$/.exec(detail)?.[1]
@@ -101,7 +100,20 @@ async function setup(ctx) {
   try {
     if (typeof ctx?.tool?.hook !== "function") return
     let active = false
-    const progress = new Map()
+    const cache = new Map()
+    const signature = () => {
+      try {
+        const database = process.env.TODO_GATE_DB || "/root/.local/share/opencode/opencode.db"
+        return [database, `${database}-wal`].map(path => {
+          const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+          return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "missing"
+        }).join("|")
+      } catch { return null }
+    }
+    // Never infer success from proposed TODOs. Read committed storage again.
+    await ctx.tool.hook("execute.after", async (input) => {
+      if (["todowrite", "todo-write"].includes(input?.tool ?? input?.name)) cache.delete(input.sessionID)
+    })
     await ctx.tool.hook("execute.before", async (input, output) => {
       if (!active || process.env.TODO_REQUIRED_OFF === "1") return
       try {
@@ -114,24 +126,33 @@ async function setup(ctx) {
 
       const tool = input.tool ?? input.name
       if (tool === "todowrite" || tool === "todo-write") {
+        cache.delete(sessionID)
         const args = output?.args ?? input.args ?? input.input
         const proposed = Array.isArray(args?.todos) ? args.todos : undefined
         const denial = await checkWrite(sessionID, proposed)
-        if (denial) await enforce(denial, true)
+        if (denial) await enforce(denial, denial.code === "gate_unavailable")
         return
       }
       if (!workTools.has(tool)) return
 
-      let denial = await checkRoadmap(sessionID)
-      if (denial.code === "ok") {
-        const signature = denial.signature
-        const previous = progress.get(sessionID)
-        const calls = previous?.signature === signature ? previous.calls + 1 : 1
-        progress.set(sessionID, { signature, calls })
-        denial = calls >= 3 ? { code: "no_progress", message: instructions.no_progress } : null
+      const currentSignature = signature()
+      const previous = cache.get(sessionID)
+      let denial
+      if (currentSignature !== null && previous?.signature === currentSignature &&
+          Date.now() - previous.checkedAt < 30000) {
+        denial = previous.result
+      } else {
+        cache.delete(sessionID)
+        denial = await checkRoadmap(sessionID)
+        const afterSignature = signature()
+        if (denial.code !== "gate_unavailable" && currentSignature !== null &&
+            currentSignature === afterSignature) {
+          cache.set(sessionID, { signature: currentSignature, checkedAt: Date.now(), result: denial })
+        }
       }
+      if (denial.code === "ok") return
       if (denial) {
-        const warnOnly = denial.code === "gate_unavailable" || await gateAllows(sessionID)
+        const warnOnly = denial.code === "gate_unavailable" || denial.code === "roadmap_stale" || await gateAllows(sessionID)
         await enforce(denial, warnOnly)
       }
     })

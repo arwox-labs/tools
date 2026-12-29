@@ -39,7 +39,7 @@ MANDATORY_MODES = ("--roadmap-hook", "--roadmap-check", "--claim", "--check-writ
 MANDATORY = any(flag in sys.argv[1:] for flag in MANDATORY_MODES)
 APPEND = "--append" in sys.argv[1:]
 RECOVER = "--recover-unproven" in sys.argv[1:]
-STALE_SECONDS = 45 * 60
+STALE_SECONDS = 10 * 60
 RECONCILE = (sys.argv[1:2] == ["sync"]
              or sys.argv[1:2] == ["check"] and "--stale" in sys.argv[2:])
 
@@ -452,6 +452,21 @@ def retains_open_items(items, proposal):
         return False
 
     return all(assign(item, set()) for item in open_items)
+
+
+def preserves_open_order(items, proposal):
+    proposed = [write_identity(item) for item in proposal]
+    last = -1
+    for item in items:
+        if not open_reason(item):
+            continue
+        identity = write_identity(item)
+        index = next((index for index in range(last + 1, len(proposed))
+                      if same_write_item(identity, proposed[index])), None)
+        if index is None:
+            return False
+        last = index
+    return True
 
 
 class RoadmapRefusal(Exception):
@@ -998,6 +1013,8 @@ def check_writes():
             return 0
         if items and not retains_open_items(items, proposal):
             return deny("dropped_item")
+        if items and not preserves_open_order(items, proposal):
+            return deny("reordered_item")
 
         accepted = [write_identity(item) for item in items]
         matched = set()
@@ -1488,7 +1505,9 @@ def roadmap_state(session):
             latest = None
             changed_at = None
             for revision, raw, status in rows:
-                if status != "completed" or type(revision) is not int or revision < 0:
+                if status != "completed":
+                    continue
+                if type(revision) is not int or revision < 0:
                     return {"code": "gate_unavailable", "diagnostic": "roadmap_unreadable"}
                 items = decode_record(raw)
                 if not isinstance(items, list) or any(

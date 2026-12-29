@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Local-only benchmark. Retains scratch clones for audit; never pushes.
+set -euo pipefail
+[[ ${1:-} == baseline || ${1:-} == after ]] || { echo 'usage: time-first-test baseline|after' >&2; exit 2; }
+for tool in git python3 bash gitleaks; do command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 2; }; done
+[[ -x /root/.local/bin/pre-commit ]] || { echo 'missing tool: pre-commit' >&2; exit 2; }
+exec python3 - "$1" <<'PY'
+import hashlib, os, pathlib, subprocess as sp, sys, tempfile, time, math, shlex
+mode=sys.argv[1]
+roots=[pathlib.Path('/root/workspaces/tools'), pathlib.Path('/root/workspaces/projects')]
+out=roots[1]/'.agent-work/11986'/('metrics-119.92-'+('before' if mode=='baseline' else 'after')+'.md')
+base=pathlib.Path('/tmp/opencode'); base.mkdir(exist_ok=True)
+scratch=pathlib.Path(tempfile.mkdtemp(prefix='time-first-',dir=base))
+lines=['# 119.92 '+mode,'','Local-only; no push. Failed chains are not successful performance baselines.',f'Scratch: `{scratch}`','', 'Fixture v2 (UTF-8 BOM): benchmark-existing.txt: alpha -> beta; benchmark-new.txt: gamma.','Percentiles: nearest-rank, 3 samples. Timings include tracing overhead.','']
+started=time.monotonic()
+failed=False
+# Scratch-only instrumentation; the real dispatch and configs remain unchanged.
+(scratch/"sitecustomize.py").write_text("import time\nimport importlib.util\nif importlib.util.find_spec('pre_commit') is None:\n    r=None\nelse:\n    import pre_commit.commands.run as r\noriginal=r._run_single_hook if r else None\ndef measured(*args, **kwargs):\n    start=time.monotonic_ns()\n    try:\n        return original(*args, **kwargs)\n    finally:\n        print('BENCH_HOOK %s elapsed_ms=%.3f' % (args[1].id, (time.monotonic_ns()-start)/1e6), flush=True)\nif r: r._run_single_hook=measured\n")
+cleanenv={k:v for k,v in os.environ.items() if not k.startswith(('GIT_','OPENCODE','CODEX','ATOM_','TOOLS_LOCK'))}
+cleanenv.update(GIT_AUTOPUSH_OFF='1',GIT_TERMINAL_PROMPT='0',SECRET_WARN_LOG=str(scratch/'warnings.log'),PYTHONPATH=str(scratch))
+def run(cmd,cwd=None,env=None,data=None,timeout=45):
+    start=time.monotonic_ns()
+    try:
+        p=sp.run(cmd,cwd=cwd,env=env or cleanenv,input=data,stdout=sp.PIPE,stderr=sp.STDOUT,timeout=timeout)
+        return p.returncode,(time.monotonic_ns()-start)/1e6,p.stdout.decode(errors='replace')
+    except sp.TimeoutExpired:
+        return 124,(time.monotonic_ns()-start)/1e6,'timeout: chain incomplete'
+def must(cmd,cwd=None):
+    rc,_,text=run(cmd,cwd,timeout=25)
+    if rc: raise RuntimeError(f'{shlex.join(cmd)} rc={rc}: {text[:500]}')
+    return text.strip()
+def sha(data): return hashlib.sha256(data).hexdigest()
+for root in roots:
+    lines.append(f'{root} HEAD `{must(["git","-C",str(root),"rev-parse","HEAD"])}`')
+for path in [roots[0]/'git-hooks/dispatch',*(r/'.pre-commit-config.yaml' for r in roots)]:
+    lines.append(f'SHA256 `{path}`: `{sha(path.read_bytes())}`')
+lines+=['','## Commands, exit codes and raw timings','']
+rows=[]; fixture_hash=None
+try:
+    for root in roots:
+        repo=scratch/root.name
+        must(['git','clone','--shared','--no-checkout',str(root),str(repo)])
+        # Checkout tracked source only; never copy untracked files or credentials.
+        head=must(['git','-C',str(root),'rev-parse','HEAD'])
+        must(['git','-C',str(repo),'-c','core.hooksPath=/dev/null','checkout','-b','codex/bench',head])
+        (repo/'.pre-commit-config.yaml').write_bytes((root/'.pre-commit-config.yaml').read_bytes())
+        hooks=repo/'.git/bench-hooks'; hooks.mkdir()
+        for name in ['pre-commit','pre-push','commit-msg','post-commit']:
+            (hooks/name).write_bytes((roots[0]/'git-hooks/dispatch').read_bytes().replace(b'#!/bin/sh',b"#!/bin/bash -x\nPS4='+${EPOCHREALTIME} '",1)); (hooks/name).chmod(0o755)
+        must(['git','config','core.hooksPath',str(hooks)],repo)
+        must(['git','config','user.name','Local Benchmark'],repo)
+        must(['git','config','user.email','benchmark@example.invalid'],repo)
+        existing=repo/'benchmark-existing.txt'; existing.write_text('\ufeffalpha\n')
+        must(['git','add','benchmark-existing.txt'],repo)
+        must(['git','-c','core.hooksPath=/dev/null','commit','-m','benchmark fixture seed'],repo)
+        seed=must(['git','rev-parse','HEAD'],repo)
+        existing.write_text('\ufeffbeta\n'); (repo/'benchmark-new.txt').write_text('\ufeffgamma\n')
+        must(['git','add','benchmark-existing.txt','benchmark-new.txt'],repo)
+        diff=sp.check_output(['git','diff','--cached','--binary','--full-index'],cwd=repo,env=cleanenv)
+        digest=sha(diff)
+        if fixture_hash is None: fixture_hash=digest
+        assert fixture_hash==digest, 'fixture differs between repositories'
+        lines.append(f'{root.name} staged fixture SHA256 `{digest}`')
+        for client,extra in [('OpenCode',{'OPENCODE':'1','OPENCODE_SESSION_ID':'ses_bench'}),('Codex',{'CODEX_THREAD_ID':'bench'})]:
+            env=dict(cleanenv,**extra,PS4='+${EPOCHREALTIME} ')
+            lines.append(f'\n### {root.name} / {client}: `{shlex.join([k+"="+v for k,v in extra.items()])}`\n')
+            for kind,cmd,data in [('pre-commit',['bash','-x',str(hooks/'pre-commit')],None),('pre-push (local-only, empty ref input)',['bash','-x',str(hooks/'pre-push'),'benchmark',str(scratch/'remote.git')],''),('git commit (local-only)',['git','commit','-m','test(bench): measure local hooks [agent:codex model:bench]'],None)]:
+                must(['git','-c','core.hooksPath=/dev/null','reset','--soft',seed],repo)
+                values=[]; codes=[]
+                for i in range(3):
+                    # The exact staged diff is restored outside each measured command.
+                    if kind.startswith('git commit'):
+                        must(['git','-c','core.hooksPath=/dev/null','reset','--soft',seed],repo)
+                    assert sha(sp.check_output(['git','diff','--cached','--binary','--full-index'],cwd=repo,env=cleanenv))==digest
+                    rc,ms,log=run(cmd,repo,env,None if data is None else data.encode())
+                    values.append(ms); codes.append(rc); failed |= rc!=0
+                    if not kind.startswith('pre-push') and 'BENCH_HOOK ' not in log:
+                        failed=True; lines.append('BLOCKED: missing config-hook timings')
+                    lines.append(f'run {i+1}: `{shlex.join(cmd)}` rc={rc} total_ms={ms:.3f}')
+                    # Timestamped xtrace allows dispatch command elapsed-time estimates.
+                    import re
+                    trace=[(float(m[1]),m[2]) for line in log.splitlines() if (m:=re.match(r'^\+(\d+\.\d+) (.*)',line))]
+                    for (t,command),(end,_) in zip(trace,trace[1:]):
+                        if command.startswith(('/root/workspaces/tools/bin/','/root/.local/bin/pre-commit')):
+                            lines.append(f'dispatch hook `{command}` elapsed_ms={(end-t)*1000:.3f}')
+                    lines.extend(line for line in log.splitlines() if line.startswith('BENCH_HOOK '))
+                    # Keep diagnostics bounded, and do not claim unobserved config-hook timings.
+                    lines.extend(['```text',log[-1800:].replace('```','~~~'),'```'])
+                sorted_ms=sorted(values)
+                rows.append(f'|{root.name}|{client}|{kind}|'+','.join(f'{v:.3f}' for v in values)+f'|{sorted_ms[len(values)//2]:.3f}|{sorted_ms[-1]:.3f}|{codes}|')
+        rc,ms,log=run(['/root/.local/bin/pre-commit','run','--config','.pre-commit-config.yaml','--hook-stage','pre-push'],repo)
+        # Direct stage is diagnostic only; dispatch chains determine acceptance.
+        lines.extend([f'\n### {root.name} direct pre-push (informational): rc={rc} total_ms={ms:.3f}', '```text',log[-6000:].replace('```','~~~'),'```'])
+        lines.extend(line for line in log.splitlines() if line.startswith('BENCH_HOOK '))
+except Exception as exc:
+    failed=True; lines.append(f'BLOCKED: {type(exc).__name__}: {exc}')
+lines+=['','## Total timings (ms)','','|repo|client|chain|raw 3 runs|p50|p95|exit codes|','|---|---|---|---|---|---|---|',*rows,'','## Limitations','Dispatch elapsed estimates use timestamped xtrace; BENCH_HOOK measures config-hook execution including framework overhead. Scratch dispatch uses bash -x; source dispatch is unchanged.','Pre-push uses empty input and therefore does not measure scanning outgoing commits.','Dispatch-chain acceptance requires rc=0 and config-hook timings for pre-commit and git commit. Direct pre-push rc/time is informational and excluded from the verdict.',f'Runtime seconds: {time.monotonic()-started:.3f}', 'Verdict: BLOCKED' if failed else 'Verdict: measured chains returned rc=0']
+out.write_text('\n'.join(lines)+'\n')
+print(out)
+# Preserve failure evidence, rather than silently accepting a partial baseline.
+sys.exit(1 if failed else 0)
+PY

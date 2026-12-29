@@ -45,7 +45,7 @@ db.exec(`
 const switchFile = join(temp, "todo-required.off")
 const logFile = join(temp, "todo-required.log")
 fixture.append = (_path, line) => appendFileSync(logFile, line)
-fixture.stat = (_path, options) => statSync(switchFile, options)
+fixture.stat = (path, options) => statSync(path.endsWith("todo-required.off") ? switchFile : path.replace("/root/.local/share/opencode/opencode.db", database), options)
 const gateCLI = join(temp, "todo-gate")
 const gatesModeCLI = join(temp, "bin", "gates-mode")
 for (const directory of ["bin", "config", "state"]) mkdirSync(join(temp, directory))
@@ -104,7 +104,7 @@ async function capture(run) {
   const report = console.error
   console.error = (message) => messages.push(message)
   try { await run() } finally { console.error = report }
-  const appended = readFileSync(logFile).subarray(size).toString()
+  const appended = (statSync(logFile, { throwIfNoEntry: false }) ? readFileSync(logFile) : Buffer.alloc(0)).subarray(size).toString()
   assert.equal(appended.replace(/^\d{4}-\d{2}-\d{2}T\S+ /gm, ""),
     messages.length ? messages.join("\n") + "\n" : "")
   return messages
@@ -126,124 +126,149 @@ async function warned(run, diagnostic) {
   assert.ok(messages[0].includes(diagnostic))
 }
 delete process.env.TODO_REQUIRED_OFF
-await check("mandatory gate table: denials, unavailable gate and TODO recovery in both modes", async () => {
-  for (const mode of ["warn", "strict"]) {
+await check("no progress counter; repeated allowed calls spawn once", async () => {
+  assert.ok(!readFileSync(pluginURL, "utf8").includes("no_progress"))
+  seed("cached", 0, active)
+  const count = calls
+  for (let i = 0; i < 10; i++) await before("shell", "cached")
+  assert.equal(calls - count, 1)
+})
+await check("2 concurrent sessions retain independent decisions", async () => {
+  process.env.GATES_MODE = "strict"
+  seed("concurrent-active", 0, active)
+  await Promise.all([before("shell", "concurrent-active"), denied("concurrent-missing", "no_roadmap")])
+})
+await check("cached denial rechecks gate mode on every call", async () => {
+  seed("mode", 0, [{ content: "Waiting", status: "pending" }])
+  for (const mode of ["warn", "strict", "warn"]) {
     process.env.GATES_MODE = mode
-    for (const code of ["no_roadmap", "roadmap_stale", "no_active", "no_progress", "gate_unavailable", "recovery"]) {
-      const session = `${mode}-table-${code}`
-      if (code === "roadmap_stale") seed(session, -2700001, active)
-      if (code === "no_active") seed(session, 0, [{ content: "Waiting", status: "pending" }])
-      if (code === "no_progress" || code === "gate_unavailable" || code === "recovery") seed(session, 0, active)
-      if (code === "no_progress" || code === "gate_unavailable") {
-        await before("shell", session)
-        await before("edit", session)
-      }
-      if (code === "gate_unavailable") {
-        const count = calls
-        fixture.execFile = (_file, _args, _options, callback) => callback({ code: "ENOENT" }, "", "")
-        try { await warned(() => before("shell", session), "ENOENT") }
-        finally { fixture.execFile = realExec }
-        assert.equal(calls, count, `${mode}: unavailable gate skips enforcement call`)
-        await denied(session, "no_progress")
-      } else if (code === "recovery") {
-        const messages = await capture(() => before("todowrite", session, []))
-        assert.equal(messages.length, 1)
-        assert.ok(messages[0].startsWith("TODO-REQUIRED[WARN]: dropped_item:"))
-      } else {
-        const message = await denied(session, code)
-        if (code === "no_progress") assert.equal(message,
-          "TODO-REQUIRED[DENY]: no_progress: Зафиксируй фактический результат текущего пункта в TODO перед следующим рабочим вызовом")
-      }
-    }
+    // todo-required is mandatory in gates-mode: both modes deny.
+    await denied("mode", "no_active")
+    await denied("missing-mode", "no_roadmap")
   }
 })
-for (const mode of ["warn", "strict"]) {
-  process.env.GATES_MODE = mode
-  await check(`${mode}: exact stale boundary and same-card repeat`, async () => {
-    const session = `${mode}-boundary`
-    seed(session, -2700000, active)
-    await before("shell", session)
-    seed(session, 0, [{ ...active[0], id: "metadata-only" }])
-    const result = await runGate(["--roadmap-hook", "--session", session], session)
-    assert.equal(JSON.parse(result.stdout).age_seconds, 2700)
-    assert.equal(JSON.parse(result.stdout).code, "ok")
-    const stale = `${mode}-repeat-stale`
-    seed(stale, -2700001, active)
-    seed(stale, 0, active)
-    await denied(stale, "roadmap_stale")
-  })
-  await check(`${mode}: reads and other sessions do not count; metadata does not reset`, async () => {
-    const session = `${mode}-isolation`
-    seed(session, -10, active)
-    seed(`${session}-peer`, 0, active)
-    await before("shell", session)
+await check("external committed replacement invalidates permission", async () => {
+  seed("replace", -10, active)
+  await before("shell", "replace")
+  seed("replace", 0, [])
+  await denied("replace", "no_roadmap")
+})
+await check("external database file replacement invalidates cache immediately", async () => {
+  seed("file-replace", 0, active)
+  await before("shell", "file-replace")
+  const replacement = join(temp, "replacement.db")
+  const peer = new DatabaseSync(replacement)
+  peer.exec("CREATE TABLE session_part (session_id, type, time_created INTEGER, time_updated INTEGER, ordinal, data)")
+  peer.close()
+  const originalStat = fixture.stat
+  fixture.stat = (path, options) => path.endsWith("opencode.db") ? statSync(replacement, options) : originalStat(path, options)
+  fixture.execFile = (file, args, options, callback) => {
+    if (file === "bash") return realExec(file, args, options, callback)
+    calls++
+    return execFile("python3", [gateCLI, ...args], { ...options, env: { ...gateEnv(), TODO_GATE_DB: replacement } }, callback)
+  }
+  try { await denied("file-replace", "no_roadmap") }
+  finally { fixture.stat = originalStat; fixture.execFile = realExec }
+})
+await check("TTL expires within 30 seconds", async () => {
+  seed("ttl", 0, active)
+  await before("shell", "ttl")
+  const count = calls
+  const realNow = Date.now
+  Date.now = () => realNow() + 30001
+  try { await before("shell", "ttl") } finally { Date.now = realNow }
+  assert.equal(calls - count, 1)
+})
+await check("failed TODO never grants permission; successful write invalidates", async () => {
+  process.env.GATES_MODE = "strict"
+  await before("todowrite", "failed-todo", active)
+  await denied("failed-todo", "no_roadmap")
+  await callbacks.get("execute.after")({ tool: "todowrite", sessionID: "failed-todo" }, { error: "failed" })
+  await denied("failed-todo", "no_roadmap")
+  seed("write-ok", 0, active)
+  await before("shell", "write-ok")
+  await before("todowrite", "write-ok", active)
+  seed("write-ok", 0, [{ content: "Next", status: "in_progress" }])
+  await callbacks.get("execute.after")({ tool: "todowrite", sessionID: "write-ok" })
+  const count = calls
+  await before("shell", "write-ok")
+  assert.equal(calls - count, 1)
+})
+await check("checkWrite preserved for both names; denied proposal cannot grant permission", async () => {
+  for (const tool of ["todowrite", "todo-write"]) {
+    seed(tool, 0, active)
+    await before("shell", tool)
+    const messages = await capture(() => assert.rejects(before(tool, tool, []),
+      /TODO-REQUIRED\[DENY\]: dropped_item/))
+    assert.ok(messages[0].includes("copy the previous list verbatim"))
+    assert.ok(messages[0].includes("TODO-GATE: DENY"))
     const count = calls
-    for (const tool of ["read", "webfetch", "question"]) await before(tool, session)
-    assert.equal(calls, count)
-    await before("write", `${session}-peer`)
-    seed(session, 0, [{ ...active[0], priority: "high" }])
-    await before("edit", session)
-    await denied(session, "no_progress")
-    await denied(session, "no_progress", "execute")
-    seed(session, 0, [{ content: "Actual result recorded", status: "in_progress" }])
-    await before("bash", session)
-    await before("execute", session)
-    await denied(session, "no_progress")
-  })
-  await check(`${mode}: status change resets progress`, async () => {
-    const session = `${mode}-status`
-    seed(session, -10, [...active, { content: "Next", status: "pending" }])
-    await before("shell", session)
-    await before("shell", session)
-    seed(session, 0, [{ ...active[0], status: "completed" }, { content: "Next", status: "in_progress" }])
-    await before("shell", session)
-  })
-  await check(`${mode}: both TODO write names warn only`, async () => {
-    for (const tool of ["todowrite", "todo-write"]) {
-      const session = `${mode}-${tool}`
-      seed(session, 0, active)
-      const messages = await capture(() => before(tool, session, []))
-      assert.equal(messages.length, 1)
-      assert.ok(messages[0].startsWith("TODO-REQUIRED[WARN]: dropped_item:"))
-    }
-  })
-  for (const [label, error, stdout, stderr] of [
-    ["missing", { code: "ENOENT" }, "", ""],
-    ["timeout", { killed: true, signal: "SIGKILL" }, "", ""],
-    ["malformed", null, "not JSON", ""],
-    ["unknown", null, '{"code":"other"}', ""],
-    ["invalid signature", null, '{"code":"ok"}', ""],
-    ["stderr", null, '{"code":"no_roadmap"}', "unexpected"],
+    await before("shell", tool)
+    assert.equal(calls - count, 1)
+  }
+})
+for (const tool of ["todowrite", "todo-write"]) {
+  for (const [label, proposed, allowed] of [
+    ["identical", active, true],
+    ["append", [...active, { content: "Next", status: "pending" }], true],
+    ["status", active.map(item => ({ ...item, status: "completed" })), true],
+    ["rename", [{ content: "Renamed", status: "in_progress" }], false],
+    ["reorder", [{ content: "Next", status: "pending" }, ...active], false],
   ]) {
-    await check(`${mode}: ${label} warns and preserves counter`, async () => {
-      const session = `${mode}-fault-${label}`
-      seed(session, 0, active)
+    await check(`${tool}: ${label}`, async () => {
+      const session = `${tool}-${label}`
+      const original = [...active, { content: "Next", status: "pending" }]
+      seed(session, 0, label === "reorder" ? original : active)
       await before("shell", session)
-      fixture.execFile = (_file, _args, _options, callback) => callback(error, stdout, stderr)
-      try { await warned(() => before("shell", session), label === "missing" ? "ENOENT" : label === "timeout" ? "gate_timeout" : "bad_answer") }
-      finally { fixture.execFile = realExec }
+      const stored = db.prepare("SELECT data FROM session_part WHERE session_id = ?").all(session)
+      const messages = await capture(async () => {
+        if (allowed) await before(tool, session, proposed)
+        else await assert.rejects(before(tool, session, proposed), /TODO-REQUIRED\[DENY\]: /)
+      })
+      if (allowed) assert.deepEqual(messages, [])
+      else {
+        assert.ok(messages[0].includes("never drop, rename, reorder or clear items"))
+        assert.ok(messages[0].includes("TODO-GATE: DENY"))
+      }
+      assert.deepEqual(db.prepare("SELECT data FROM session_part WHERE session_id = ?").all(session), stored)
+      const count = calls
       await before("shell", session)
-      await denied(session, "no_progress")
+      assert.equal(calls - count, 1)
     })
   }
-  await check(`${mode}: database failure warns and counter survives`, async () => {
-    const session = `${mode}-db-error`
-    seed(session, 0, active)
-    await before("shell", session)
-    db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
-    try { await warned(() => before("shell", session), "roadmap_unreadable") }
-    finally { db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part") }
-    await before("shell", session)
-    await denied(session, "no_progress")
+}
+await check("stale roadmap warns after 10 minutes", async () => {
+  seed("stale", -600001, active)
+  const messages = await capture(() => before("shell", "stale"))
+  assert.ok(messages[0].startsWith("TODO-REQUIRED[WARN]: roadmap_stale:"))
+})
+for (const [label, error, stdout, stderr] of [
+  ["missing", { code: "ENOENT" }, "", ""],
+  ["timeout", { killed: true, signal: "SIGKILL" }, "", ""],
+  ["malformed", null, "not JSON", ""],
+  ["unknown", null, '{"code":"other"}', ""],
+  ["invalid signature", null, '{"code":"ok"}', ""],
+  ["stderr", null, '{"code":"no_roadmap"}', "unexpected"],
+]) {
+  await check(`${label} warns without caching permission`, async () => {
+    fixture.execFile = (_file, _args, _options, callback) => callback(error, stdout, stderr)
+    try { await warned(() => before("shell", `fault-${label}`), label === "missing" ? "ENOENT" : label === "timeout" ? "gate_timeout" : "bad_answer") }
+    finally { fixture.execFile = realExec }
+    await denied(`fault-${label}`, "no_roadmap")
   })
 }
+await check("database failure warns", async () => {
+  db.exec("ALTER TABLE session_part RENAME TO unavailable_session_part")
+  try { await warned(() => before("shell", "db-error"), "roadmap_unreadable") }
+  finally { db.exec("ALTER TABLE unavailable_session_part RENAME TO session_part") }
+})
 for (const [label, todos, offset, rc, diagnostic] of [
   ["missing", null, 0, 2, "roadmap_empty_or_other_session"],
   ["empty", [], 0, 2, "roadmap_empty"],
   ["active", active, 0, 0, "ALLOW roadmap age_seconds=0"],
   ["inactive", [{ content: "Next", status: "pending" }], 0, 0, "ALLOW roadmap age_seconds=0"],
-  ["boundary", active, -2700000, 0, "ALLOW roadmap age_seconds=2700"],
-  ["stale", active, -2700001, 2, "roadmap_stale age_seconds=2700 limit_seconds=2700"],
+  ["boundary", active, -600000, 0, "ALLOW roadmap age_seconds=600"],
+  ["stale", active, -600001, 2, "roadmap_stale age_seconds=600 limit_seconds=600"],
 ]) {
   await check(`roadmap-check compatibility: ${label}`, async () => {
     const session = `compat-${label}`

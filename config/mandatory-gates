@@ -1,3 +1,4 @@
 # Extend this list only by owner decision.
+# Disabled state is owned by gates-mode; .off alone never authorizes disabling.
 architect-gate
 todo-required

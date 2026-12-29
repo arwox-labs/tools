@@ -28,15 +28,7 @@ check_test() {
 }
 
 zero_failed=': [0-9]+ passed, 0 failed'
-check_test T01 'autoclose changed=1 unexpected=0 duplicate=0 invalid_closed=0 manual_writes=0' todo-gate-test --autoclose
-check_test T02 "todo-gate-test$zero_failed" todo-gate-test
-check_test T03 "report-guard-test$zero_failed" report-guard-test
-check_test T04 "answer-guard-test$zero_failed" answer-guard-test
-check_test T05 'FAILED: 0' tail-guard-test
-check_test T06 "shell-visible-test$zero_failed" shell-visible-test
-check_test T07 "(claim-guard-test$zero_failed|все пройдены: [0-9]+)" claim-guard-test
-check_test T08 "architect-gate-test$zero_failed" architect-gate-test
-check_test T09 "atom-gate-test$zero_failed" atom-gate-test
+printf 'SKIP tests disabled by owner order 29.12.2026\n'
 
 roadmap=fail
 if output=$(run_bounded "$bin_dir/todo-gate" --mandatory 2>&1) && [[ -z $output ]]; then

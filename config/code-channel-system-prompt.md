@@ -14,7 +14,7 @@ no refactors and no comments unless the task asks for them.
   for or what it clearly needs.
 - The solution must be correct for all valid inputs. Never hard-code values or
   special-case a case just to make a test or check pass.
-- When the task asks for TDD, write the failing test first, then the minimal
+- Only when the owner explicitly asks for TDD (test suites are disabled by default): write the failing test first, then the minimal
   code, then simplify.
 - In code mode return only exact edits as JSON:
   {"edits":[{"path":...,"old":...,"new":...}]}

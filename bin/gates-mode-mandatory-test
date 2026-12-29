@@ -14,7 +14,17 @@ sed -i \
     -e "s|/root/.config/opencode/plugins/todo-required/index.js|$scratch/plugins/todo-required/index.js|g" \
     -e "s|/root/workspaces/tools/opencode-plugins/todo-required/index.js|$scratch/expected/index.js|g" \
     "$scratch/bin/gates-mode"
+mkdir -p "$scratch/decisions"
+export GATES_TEST_DECISIONS_DIR=$scratch/decisions
 source "$scratch/bin/gates-mode"
+authorize() {
+    printf 'Gate: %s\nState: disabled\n' "$1" > "$scratch/decisions/$1-disabled.md"
+}
+disabled_check() {
+    local actual=0
+    bash "$scratch/bin/gates-mode" --gate-disabled "$1" || actual=$?
+    [[ $actual == "$2" ]] || { printf 'FAIL gate-disabled %s\n' "$1"; exit 1; }
+}
 state_check() {
     local expected=$1 output=$2 actual=0 result
     result=$(bash "$scratch/bin/gates-mode" --state-check) || actual=$?
@@ -43,14 +53,24 @@ while IFS= read -r gate || [[ -n $gate ]]; do
     gate=${BASH_REMATCH[1]}
     mandatory[$gate]=1
     : > "$scratch/state/$gate.off"
+    state_check 1 "GATES: INVALID_OFF $gate"
+    disabled_check "$gate" 1
+    check strict "$gate" 1 1 "$gate unauthorized off"
+    check warn "$gate" 1 1 "$gate unauthorized off warn"
+    authorize "$gate"
+    disabled_check "$gate" 0
+    check strict "$gate" 1 0 "$gate authorized off"
     state_check 1 "GATES: DISABLED $gate"
     "$root/bin/safe-delete" tmp "$scratch/state/$gate.off" >/dev/null
     state_check 0 'GATES: OK'
+    disabled_check "$gate" 1
     check warn "$gate" 1 1 "$gate mandatory"
     grep -q "gate=$gate .*rc=1 decision=reject" "$scratch/state/gates.log"
     grep -q 'GATE\[reject\]' "$scratch/stderr"
 done < "$root/config/mandatory-gates"
 : > "$scratch/state/gate.off"
+state_check 1 'GATES: INVALID_OFF gate'
+authorize gate
 state_check 1 'GATES: DISABLED gate'
 "$root/bin/safe-delete" tmp "$scratch/state/gate.off" >/dev/null
 state_check 0 'GATES: OK'
@@ -77,6 +97,9 @@ check warn test-first 1 1 'comment parsing'
 check warn test-last 1 1 'final line parsing'
 : > "$scratch/state/test-first.off"
 : > "$scratch/state/test-last.off"
+state_check 1 'GATES: INVALID_OFF test-first,test-last'
+authorize test-first
+authorize test-last
 state_check 1 'GATES: DISABLED test-first,test-last'
 : > "$scratch/config/mandatory-gates"
 check strict optional-gate 1 1 'empty list strict'

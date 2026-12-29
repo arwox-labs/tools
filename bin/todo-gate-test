@@ -1339,6 +1339,8 @@ with tempfile.TemporaryDirectory(prefix='a2a-cli-') as tmp:
                 dict(content='Extended 123456789012 description')]
     writes('writes retains by ID, normalised equality and containment', proposal)
     writes('writes denies a dropped open item', proposal[:-1], dropped)
+    writes('writes denies reordered open items', [proposal[1], proposal[0], proposal[2]],
+           (1, '', 'TODO-GATE: DENY reason=reordered_item\n'))
     writes('writes denies containment shorter than 12', [*proposal[:-1], dict(content='12345678901')], dropped)
     writes('writes passes without a roadmap', [], (0, 'TODO-GATE: PASS reason=no_roadmap\n', ''),
            session='missing')

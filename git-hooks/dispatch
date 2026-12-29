@@ -6,14 +6,6 @@ SG=/root/workspaces/tools/bin/secret-gate
 CG=/root/workspaces/tools/bin/commit-gate
 MIRROR_REPOS_DIR="/home/gitmirror/repos/"
 
-# U13: barrier only warns — never blocks commit/push. Prints a WARN to stderr
-# and appends a line to the log; a log write failure is ignored. Always exits 0.
-warn() {
-  echo "WARN: $1" >&2
-  { printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '?')" "$PWD" "$1"
-  } >>"${SECRET_WARN_LOG:-/root/workspaces/system/services/gitmirror/secret-warn.log}" 2>/dev/null || true
-}
-
 if [ "$name" = "pre-commit" ]; then
   /root/workspaces/tools/bin/dedup-guard --staged >&2 || exit $?
   if [ -x /root/workspaces/tools/bin/atom-gate ]; then
@@ -22,7 +14,8 @@ if [ "$name" = "pre-commit" ]; then
   [ -x "$CG" ] && { "$CG" pre-commit || exit $?; }
   [ -x /root/workspaces/tools/bin/todo-gate ] && { /root/workspaces/tools/bin/todo-gate || exit $?; }
   if ! "$SG" check --staged; then
-    warn "secret-gate check --staged"
+    echo "secret-gate: staged secret scan failed; commit refused" >&2
+    exit 1
   fi
   if [ "$(git rev-parse --is-bare-repository 2>/dev/null)" = "false" ]; then
     if [ -f "$(git rev-parse --show-toplevel)/.pre-commit-config.yaml" ]; then

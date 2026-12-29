@@ -198,6 +198,7 @@ sys.exit(1)
 ' <<< "$text"
 }
 
+# Text-only invocation: answer-guard warns on completion without calling back.
 # Detect repeated answer text before metadata and tail checks.
 answer_guard="$(dirname "${BASH_SOURCE[0]}")/answer-guard"
 printf '%s' "$text" | "$answer_guard" || exit "$?"

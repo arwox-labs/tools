@@ -2,7 +2,7 @@
 set -u
 
 runner=$(cd -- "$(dirname -- "$0")" && pwd)/codex-role
-tmp_root=${TMPDIR:-$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work}
+tmp_root=${TMPDIR:-$(cd -- "$(dirname -- "$0")/.." && pwd)/state}
 tmp=$(mktemp -d "$tmp_root/codex-role-test.XXXXXX") || exit 2
 trap '/root/workspaces/tools/bin/safe-delete retain -- "$tmp" >/dev/null' EXIT
 unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID ROADMAP_CHECK OPENCODE
@@ -130,6 +130,13 @@ if [[ -n ${CODEX_TEST_FILE:-} ]]; then
     while [[ ! -e "$CODEX_TEST_RELEASE" ]]; do
         (( SECONDS < deadline )) || exit 1
         sleep 0.05
+    done
+fi
+if [[ -n ${CODEX_TEST_MARKER_COUNT:-} ]]; then
+    marker=$(printf '%s\n' "$@" | sed -n 's/^\(codex-role-run=[0-9a-f]*\)$/\1/p')
+    [[ -n $marker ]] || exit 2
+    for ((i=0; i<CODEX_TEST_MARKER_COUNT; i++)); do
+        printf '%s\n' "$marker" >"$CODEX_ROLE_TEST_SESSIONS/rollout-$i.jsonl"
     done
 fi
 echo STUB
@@ -321,7 +328,7 @@ for role in builder tester integrator verifier; do
     check "$( [[ $rc -eq 0 && "$output" == *"RUNNER role=$role model=gpt-6-luna"* &&
         $(arg_value "$tmp/$role-override.args" -m) == gpt-6-luna &&
         $(arg_value "$tmp/$role-override.args" -c) == model_reasoning_effort=low ]] &&
-        cmp -s <(awk '/^-m$/ { getline; next } /^model_reasoning_effort=/ { next } { print }' "$tmp/$role-default.args") <(awk '/^-m$/ { getline; next } /^model_reasoning_effort=/ { next } { print }' "$tmp/$role-override.args") && echo 1 || echo 0 )" \
+        cmp -s <(awk '/^-m$/ { getline; next } /^model_reasoning_effort=/ { next } /^codex-role-run=[0-9a-f]+$/ { next } { print }' "$tmp/$role-default.args") <(awk '/^-m$/ { getline; next } /^model_reasoning_effort=/ { next } /^codex-role-run=[0-9a-f]+$/ { next } { print }' "$tmp/$role-override.args") && echo 1 || echo 0 )" \
         "$role accepts the override and keeps all other Codex arguments"
 done
 
@@ -579,7 +586,7 @@ refuses_admission() {
 }
 
 refuses_admission ambiguous_edit_paths builder $'## Files\n- Edit only: allowed/new.md'
-refuses_admission readonly_role_edit designer $'## Files\n- `allowed/new.md` (new)'
+refuses_admission astra_context_forbidden designer $'## Files\n- `allowed/new.md` (new)'
 refuses_admission readonly_role_edit verifier $'## Files\n- `other.md` (create)' \
     --write-passport "$admission/project/passport.md"
 refuses_admission readonly_role_edit verifier $'## Files\n- Write only: `passport.md` via --write-passport.' \
@@ -831,7 +838,7 @@ run_g1a() {
 for g1a_case in full-input pre-execution changed-card; do
     g1a_dir="$tmp/g1a-$g1a_case"
     mkdir -p "$g1a_dir/project" "$g1a_dir/out" "$g1a_dir/astra" "$g1a_dir/budget"
-    write_card "g1a-$g1a_case" 'Brief: brief.md'
+    write_card "g1a-$g1a_case" 'Prepared finding: accept this decision?'
     cp "$tmp/g1a-$g1a_case.md" "$g1a_dir/atom.md"
     printf 'Accepted G1a decision brief.\n' >"$g1a_dir/project/brief.md"
 done
@@ -881,6 +888,60 @@ for change in initial identical Files Checks Brief; do
     output=$(run_slot_case "$case_dir/card.md" "$change" 2>&1); rc=$?; [[ $change == identical ]] && expected_reuse=1 || expected_reuse=0; [[ $change == initial ]] && expected_launches=1; [[ $change == Files || $change == Checks || $change == Brief ]] && expected_launches=$((expected_launches + 1))
     check "$( [[ $rc == 0 && -f "$case_dir/models" && $(wc -l <"$case_dir/models") == "$expected_launches" ]] && { [[ $expected_reuse == 1 && $output == *reused=1* ]] || [[ $expected_reuse == 0 && $output != *reused=1* ]]; } && echo 1 || echo 0 )" "G3 analyst $change reuse invalidation"
 done
+
+# Direct transcript lookup is isolated by ID, including symlinked roots.
+python3 - "$real_runner" "$tmp" <<'PYEXTRA'
+import concurrent.futures, os, pathlib, subprocess, sys
+source = pathlib.Path(sys.argv[1]).read_text()
+root = pathlib.Path(sys.argv[2]) / "transcripts"
+root.mkdir()
+for identity in ("ses_A", "ses_B"):
+    (root / (identity + ".jsonl")).write_text(identity)
+link = root.parent / "sessions-link"
+link.symlink_to(root, target_is_directory=True)
+function = source[source.index("session_transcript() {"):source.index("\nlist_role_tree()")]
+def lookup(identity):
+    env = dict(os.environ, CODEX_ROLE_EXEC_STUB="stub", CODEX_ROLE_TEST_SESSIONS=str(link), OPENCODE_SESSION_ID=identity)
+    return subprocess.run(["bash", "-c", function + "\nexpected_opencode_session_id=; session_transcript"], env=env, capture_output=True, text=True)
+with concurrent.futures.ThreadPoolExecutor() as pool:
+    results = list(pool.map(lookup, ("ses_A", "ses_B")))
+assert all(r.returncode == 0 for r in results), results
+assert [pathlib.Path(r.stdout.strip()).read_text() for r in results] == ["ses_A", "ses_B"]
+assert lookup("").returncode == 2
+assert lookup("ses_Missing").returncode == 2
+PYEXTRA
+check "$( [[ $? == 0 ]] && echo 1 || echo 0 )" 'transcript ID parallel missing and symlink lookup'
+# Exercise the post-exec fallback with real-style filenames and PASS artifacts.
+for count in 1 0 2; do
+    write_card "marker-$count" 'Prepared question'
+    sessions="$tmp/marker-$count-sessions"; mkdir -p "$sessions"
+    output=$(CODEX_TEST_MARKER_COUNT="$count" CODEX_ROLE_TEST_SESSIONS="$sessions" PATH="$tmp/bin:$PATH" "$runner" analyst "$tmp/marker-$count.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+    artifact=$(printf '%s\n' "$output" | sed -n 's/.* out=\([^ ]*\).*/\1/p' | tail -1)
+    marker_ok=0
+    if [[ $rc == 0 && $output == *'rc=0 '* ]] && grep -qx PASS "$artifact"; then
+        if [[ $count == 1 ]]; then
+            cmp -s "${artifact%.md}.transcript.jsonl" "$sessions/rollout-0.jsonl" && marker_ok=1
+        elif [[ $output == *transcript=ambiguous* && ! -e ${artifact%.md}.transcript.jsonl ]]; then marker_ok=1; fi
+    fi
+    check "$marker_ok" "marker discovery $count matches preserves successful run"
+done
+write_card oversized-brief 'Brief: large-digest.md'
+head -c 102401 /dev/zero >"$tmp/project/large-digest.md"
+output=$(PATH="$tmp/bin:$PATH" "$runner" analyst "$tmp/oversized-brief.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc == 2 && $output == *'exceeds 102400 bytes'* ]] && echo 1 || echo 0 )" 'digest over 100KB refused'
+write_card astra-file $'## Files\n- `source.md` (read)'
+output=$(PATH="$tmp/bin:$PATH" "$runner" plan "$tmp/astra-file.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc == 2 && $output == *astra_context_forbidden* ]] && echo 1 || echo 0 )" 'Astra file context refused'
+write_card chain-limit 'Prepared question'
+chain_test="$tmp/chain-limit-state"; mkdir -p "$chain_test"
+chain_key=$(printf '%s\0%s' "$OPENCODE_SESSION_ID" chain-limit | sha256sum | cut -d' ' -f1)
+printf '901\n' >"$chain_test/$chain_key.seconds"
+output=$(CODEX_ROLE_TEST_CHAIN_DIR="$chain_test" PATH="$tmp/bin:$PATH" "$runner" analyst "$tmp/chain-limit.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc == 29 && $output == *chain_budget_exceeded* ]] && echo 1 || echo 0 )" 'chain elapsed budget refused'
+# Admission lock wait is fresh even after previous preprocessing deadline expired.
+function_text=$(sed -n '/^admission_flock() {/,/^}/p' "$real_runner")
+bash -c "$function_text"$'\nadmission_wait=0.1; admission_deadline=0; exec 9>"$1"; admission_flock 9' bash "$tmp/fresh-deadline.lock"
+check "$( [[ $? == 0 ]] && echo 1 || echo 0 )" 'fresh admission flock deadline'
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]

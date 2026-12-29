@@ -1,5 +1,23 @@
 #!/usr/bin/env bash
 
+# Decision records use <gate>-disabled.md with exact Gate/State fields.
+gate_disabled() {
+    local gate=$1 script_dir=${BASH_SOURCE[0]%/*}
+    local decisions=${GATES_TEST_DECISIONS_DIR:-/root/workspaces/projects/docs/decisions}
+    [[ $gate =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || return 1
+    [[ $script_dir != "${BASH_SOURCE[0]}" ]] || script_dir=.
+    [[ -e $script_dir/../state/$gate.off ]] || return 1
+    local record=$decisions/$gate-disabled.md
+    [[ -f $record ]] && grep -Fxq -- "Gate: $gate" "$record" &&
+        grep -Fxq -- 'State: disabled' "$record"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --gate-disabled ]]; then
+    [[ $# == 2 ]] || exit 1
+    gate_disabled "$2"
+    exit $?
+fi
+
 if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --state-check ]]; then
     script_dir=${BASH_SOURCE[0]%/*}
     [[ $script_dir != "${BASH_SOURCE[0]}" ]] || script_dir=.
@@ -7,12 +25,17 @@ if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --state-check ]]; then
         printf 'GATES: DISABLED mandatory-gates-missing\n'
         exit 1
     fi
-    disabled=()
+    disabled=() invalid=()
+    for off in "$script_dir/../state/"*.off; do
+        [[ -e $off ]] || continue
+        name=${off##*/}; name=${name%.off}
+        if ! gate_disabled "$name"; then invalid+=("$name"); fi
+    done
     while IFS= read -r entry || [[ -n $entry ]]; do
         entry=${entry%%#*}
         [[ $entry =~ ^[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]] || continue
         gate=${BASH_REMATCH[1]}
-        if [[ -e $script_dir/../state/$gate.off ]]; then
+        if gate_disabled "$gate"; then
             disabled+=("$gate")
         fi
         if [[ $gate == todo-required ]]; then
@@ -23,7 +46,11 @@ if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --state-check ]]; then
             fi
         fi
     done < "$script_dir/../config/mandatory-gates"
-    [[ ! -e $script_dir/../state/gate.off ]] || disabled+=(gate)
+    if gate_disabled gate; then disabled+=(gate); fi
+    if (( ${#invalid[@]} )); then
+        (IFS=,; printf 'GATES: INVALID_OFF %s\n' "${invalid[*]}")
+        exit 1
+    fi
     if (( ${#disabled[@]} )); then
         (IFS=,; printf 'GATES: DISABLED %s\n' "${disabled[*]}")
         exit 1
@@ -37,6 +64,7 @@ gate_decision() {
     local mode=${GATES_MODE:-warn} reason=check_failed decision=allow
     local script_dir=${BASH_SOURCE[0]%/*}
     [[ $script_dir != "${BASH_SOURCE[0]}" ]] || script_dir=.
+    gate_disabled "$gate" && return 0
     local mandatory=false entry
     if [[ -r $script_dir/../config/mandatory-gates ]]; then
         while IFS= read -r entry || [[ -n $entry ]]; do

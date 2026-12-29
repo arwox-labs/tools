@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Isolated dispatcher regression tests; never installs hooks or contacts a remote.
+set -euo pipefail
+mkdir -p /tmp/opencode
+scratch=$(mktemp -d /tmp/opencode/hooks-guard-test.XXXXXX)
+exec timeout 170s python3 - "$scratch" <<'PY'
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+source = Path('/root/workspaces/tools/git-hooks/dispatch').read_text()
+config = Path('/root/workspaces/projects/.pre-commit-config.yaml').read_text()
+env = {k: v for k, v in os.environ.items()
+       if not k.startswith(('GIT_', 'SECRET_GATE_', 'PRE_COMMIT_'))}
+env.update(HOME=str(root), GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+           GIT_TERMINAL_PROMPT='0', GIT_AUTHOR_NAME='Fixture',
+           GIT_AUTHOR_EMAIL='fixture@example.invalid', GIT_COMMITTER_NAME='Fixture',
+           GIT_COMMITTER_EMAIL='fixture@example.invalid')
+repo = root / 'repo'
+repo.mkdir()
+
+def run(args, data=None, extra=None):
+    return subprocess.run(args, cwd=repo, env={**env, **(extra or {})},
+                          input=data, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=15)
+
+def git(*args, data=None):
+    p = run(['git', *args], data)
+    if p.returncode:
+        raise RuntimeError(p.stdout[:300])
+    return p.stdout.strip()
+
+def executable(name, body):
+    p = root / name
+    p.write_text(body)
+    p.chmod(0o700)
+    return str(p)
+
+# Bypass unrelated contour gates only in the temporary copy. Target guard logic
+# and the real secret scanner remain unchanged; push content scan is out of scope.
+stub = executable('unrelated-gate', '#!/bin/sh\nexit 0\n')
+copy = source
+for path in ('/root/workspaces/tools/bin/dedup-guard',
+             '/root/workspaces/tools/bin/atom-gate',
+             '/root/workspaces/tools/bin/commit-gate',
+             '/root/workspaces/tools/bin/todo-gate',
+             '/root/.local/bin/gitleaks'):
+    copy = copy.replace(path, stub)
+secret_dir = root / 'synthetic-registry'
+secret_dir.mkdir()
+conf = root / 'scanner-config'
+conf.mkdir()
+synthetic = b'FixtureOnly1199222SyntheticDetectorValue'
+(secret_dir / '.secret-hashes').write_text(
+    hashlib.sha256(synthetic).hexdigest() + ' synthetic-fixture\n')
+env.update(SECRET_GATE_DIR=str(secret_dir), SECRET_GATE_CONF=str(conf),
+           SECRET_GATE_LOCK=str(root / 'scanner.lock'))
+precommit = executable('pre-commit', copy)
+prepush = executable('pre-push', copy)
+git('init', '-q', '--initial-branch=fixture')
+git('config', 'core.hooksPath', str(root / 'empty-hooks'))
+git('init', '--bare', '-q', str(root / 'repo' / 'remote.git'))
+# Objects and refs are created only in this throwaway repo, without commit hooks.
+tree = git('mktree', data='')
+a = git('commit-tree', tree, data='fixture A\n')
+b = git('commit-tree', tree, data='fixture B\n')
+git('update-ref', 'HEAD', a)
+(repo / 'fixture.txt').write_text('ordinary fixture\n')
+git('add', 'fixture.txt')
+zero = '0' * 40
+failed = 0
+
+def check(name, present, exercise):
+    global failed
+    if not present:
+        print(f'SKIP {name}: feature absent in dispatch/config', flush=True)
+        return
+    try:
+        exercise()
+        print(f'PASS {name}', flush=True)
+    except Exception as exc:
+        failed += 1
+        print(f'FAIL {name}: {exc}', flush=True)
+
+def expect(p, blocked, marker=''):
+    if (p.returncode != 0) != blocked or (marker and marker not in p.stdout):
+        raise AssertionError(f'rc={p.returncode}, expected blocked={blocked}, '
+                             f'marker={marker!r}; output={p.stdout[:350]!r}')
+
+def secret():
+    expect(run([precommit]), False)
+    (repo / 'fixture.txt').write_bytes(synthetic + b'\n')
+    git('add', 'fixture.txt')
+    try:
+        expect(run([precommit]), True, 'secret-gate: BLOCKED staged')
+    finally:
+        (repo / 'fixture.txt').write_text('ordinary fixture\n')
+        git('add', 'fixture.txt')
+
+def scanner_error():
+    expect(run([precommit]), False)
+    expect(run([precommit], extra={'SECRET_GATE_DIR': str(root / 'missing-registry')}),
+           True, 'registry missing')
+
+def protected():
+    # Use the installed official hook through pre-commit, with a local repository
+    # definition to avoid downloads and unrelated project hooks.
+    candidates = sorted(Path('/root/.cache/pre-commit').glob(
+        'repo*/py_env-*/bin/python'))
+    interpreter = None
+    for candidate in candidates:
+        if run([str(candidate), '-c', 'import pre_commit_hooks.no_commit_to_branch']).returncode == 0:
+            interpreter = candidate
+            break
+    if interpreter is None:
+        raise RuntimeError('installed no-commit-to-branch interpreter unavailable')
+    if '/root/.local/bin/pre-commit run' not in source:
+        raise RuntimeError('dispatch does not invoke pre-commit')
+    (repo / '.pre-commit-config.yaml').write_text(
+        'repos:\n- repo: local\n  hooks:\n  - id: no-commit-to-branch\n'
+        '    name: no-commit-to-branch\n    language: system\n'
+        f'    entry: {interpreter} -m pre_commit_hooks.no_commit_to_branch\n'
+        '    always_run: true\n    pass_filenames: false\n')
+    env['PRE_COMMIT_HOME'] = str(root / 'pre-commit-cache')
+    expect(run([precommit]), False)
+    git('symbolic-ref', 'HEAD', 'refs/heads/main')
+    git('update-ref', 'HEAD', a)
+    try:
+        expect(run([precommit]), True, 'Failed')
+    finally:
+        git('symbolic-ref', 'HEAD', 'refs/heads/fixture')
+
+def push(local, remote, branch):
+    return run([prepush, 'origin', 'remote.git'],
+               f'refs/heads/fixture {local} refs/heads/{branch} {remote}\n')
+
+def non_ff():
+    expect(push(a, a, 'feat/codex/fixture'), False)
+    expect(push(b, a, 'feat/codex/fixture'), True, 'non-fast-forward')
+
+def archive():
+    # A local bare remote exercises real ls-remote; relative URL keeps guard on.
+    # Only a foreign archive object exists: no archive of the deleted ref.
+    git('--git-dir=remote.git', 'fetch', '-q', str(repo), a, b)
+    git('--git-dir=remote.git', 'update-ref',
+        'refs/tags/archive/feat-codex-fixture-foreign', b)
+    expect(push(zero, a, 'feat/codex/fixture'), True, 'no archive tag')
+    git('--git-dir=remote.git', 'update-ref',
+        'refs/tags/archive/feat-codex-fixture-matching', a)
+    expect(push(zero, a, 'feat/codex/fixture'), False)
+
+def branch_name():
+    expect(push(a, zero, 'feat/codex/fixture'), False)
+    expect(push(a, zero, 'invalid-fixture'), True, 'недопустимо')
+
+check('secret-finding', '"$SG" check --staged' in source, secret)
+check('scanner-error', '"$SG" check --staged' in source, scanner_error)
+check('protected-branch', 'no-commit-to-branch' in config and 'pre-commit run' in source, protected)
+check('non-fast-forward', 'merge-base --is-ancestor' in source, non_ff)
+check('foreign-archive-sha', '"$tsha" = "$rsha"' in source, archive)
+check('branch-name', 'имя ветки' in source, branch_name)
+print(f'Fixtures retained: {root}; failures={failed}', flush=True)
+sys.exit(bool(failed))
+PY
