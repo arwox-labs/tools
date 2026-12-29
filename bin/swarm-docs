@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+TOOLS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+usage() {
+  printf 'Usage: swarm-docs --help\n       swarm-docs init <task-id> [--project DIR]\n'
+}
+fail() { printf 'swarm-docs: %s\n' "$*" >&2; exit 2; }
+if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
+[[ $# == 2 || $# == 4 ]] || { usage >&2; exit 2; }
+[[ $1 == init ]] || fail 'expected init'
+task=$2
+[[ $task =~ ^[A-Za-z0-9._-]+$ && $task != . && $task != .. ]] || fail 'invalid task-id'
+project=$PWD
+if [[ $# == 4 ]]; then
+  [[ $3 == --project && -n $4 ]] || fail 'expected --project DIR'
+  project=$4
+fi
+[[ ! -e $TOOLS/state/swarm.off ]] || fail 'disabled by kill-switch (state/swarm.off)'
+root=$(git -C "$project" rev-parse --show-toplevel 2>/dev/null) || fail 'project is not a git repository'
+day=$(date +%F)
+dest=$root/docs/$day/$task
+[[ ! -e $dest && ! -L $dest ]] || fail "directory already exists: $dest"
+mkdir -p -- "$root/docs/$day"
+mkdir -- "$dest" || fail "cannot create directory: $dest"
+cat > "$dest/design.md" <<DESIGN
+# $task
+
+## Goal
+
+## Decision (ADR/SDR)
+
+## Proof
+
+## Acceptance
+DESIGN
+cat > "$dest/passport.md" <<PASSPORT
+# Passport $task
+Date: $day
+
+## Task
+$task
+
+## Base
+
+## Diff
+
+## Checks
+
+PASSPORT: PENDING
+PASSPORT
+printf '%s\n' "$dest/design.md" "$dest/passport.md"
