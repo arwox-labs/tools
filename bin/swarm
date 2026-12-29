@@ -4,6 +4,7 @@ set -euo pipefail
 TOOLS="$(cd "$(dirname "$0")/.." && pwd)"
 FLAG="$TOOLS/state/swarm.off"
 PILOT_FLAG="$TOOLS/state/bitrixgpt-pilot.on"
+SHADOW_FLAG="$TOOLS/state/qwen-shadow.on"
 
 usage() {
     cat <<'USAGE'
@@ -12,11 +13,49 @@ Usage: swarm <role> <args...>
        swarm wave <args...>
        swarm off|on
        swarm pilot bitrix on|off
+       swarm shadow on|off
+       swarm shadow ask <file>
 USAGE
 }
 
 case "${1-}" in
     --help|-h) usage; exit 0 ;;
+    shadow)
+        case "${2-}" in
+            on)
+                [[ $# == 2 ]] || { usage >&2; exit 2; }
+                mkdir -p "$TOOLS/state"
+                : > "$SHADOW_FLAG"
+                echo 'swarm: Qwen shadow verifier ON'
+                ;;
+            off)
+                [[ $# == 2 ]] || { usage >&2; exit 2; }
+                if [[ -e "$SHADOW_FLAG" ]]; then
+                    "$TOOLS/bin/safe-delete" file -- "$SHADOW_FLAG"
+                fi
+                echo 'swarm: Qwen shadow verifier OFF'
+                ;;
+            ask)
+                if [[ -e "$FLAG" ]]; then
+                    echo 'swarm: disabled by kill-switch (state/swarm.off)' >&2
+                    exit 2
+                fi
+                [[ $# == 3 ]] || { usage >&2; exit 2; }
+                if [[ ! -e "$SHADOW_FLAG" ]]; then
+                    echo 'swarm: Qwen shadow OFF (state/qwen-shadow.on absent)'
+                    exit 0
+                fi
+                question=${3//$'\n'/\\n}
+                question=${question//$'\r'/\\r}
+                printf '%s question=%s verdict=unsure reason=model_unconfigured\n' \
+                    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$question" \
+                    >> "$TOOLS/state/qwen-shadow.log" || :
+                echo 'swarm: Qwen shadow unavailable (no decision model configured); verdict=unsure'
+                ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        exit 0
+        ;;
     pilot)
         if [[ $# != 3 || ${2-} != bitrix ]]; then
             usage >&2
