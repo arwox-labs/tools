@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fail() { printf 'approve: %s\n' "$*" >&2; exit 2; }
+usage='swarm-approve <out-card> --project DIR --task TASK --role ROLE --goal TEXT --evidence TEXT --validation TEXT --verification TEXT --proof PATH --impact TEXT [--proof PATH]...'
+(( $# )) || fail "$usage"
+out=$1; shift
+project= task= role= goal= evidence= validation= verification= impact=
+proofs=()
+while (( $# )); do
+    (( $# >= 2 )) || fail "$usage"
+    [[ $2 =~ [^[:space:]] ]] || fail 'empty argument'
+    case $1 in
+        --project) project=$2 ;;
+        --task) task=$2 ;;
+        --role) role=$2 ;;
+        --goal) goal=$2 ;;
+        --evidence) evidence=$2 ;;
+        --validation) validation=$2 ;;
+        --verification) verification=$2 ;;
+        --impact) impact=$2 ;;
+        --proof) [[ ! -f $2 ]] || proofs+=("$2") ;;
+        *) fail "$usage" ;;
+    esac
+    shift 2
+done
+for value in "$out" "$project" "$task" "$role" "$goal" "$evidence" "$validation" "$verification" "$impact"; do
+    [[ $value =~ [^[:space:]] ]] || fail 'missing argument'
+    [[ $value != *$'\n'* && $value != *$'\r'* ]] || fail 'multiline argument'
+done
+case $role in plan|critic|designer) ;; *) fail 'invalid role' ;; esac
+[[ -d $project ]] || fail 'invalid project'
+project=$(realpath -- "$project") || fail 'invalid project'
+key=$(printf '%s\0%s' "$project" "$task" | sha256sum)
+key=${key%% *}
+claim=/root/workspaces/tools/state/codex-role-astra/$key.claim
+[[ ! -e $claim && ! -L $claim ]] || fail "claim used task=$task"
+[[ ! -e $out && ! -L $out ]] || fail 'out-card exists'
+(( ${#proofs[@]} )) || fail 'missing regular proof file'
+for path in "${proofs[@]}"; do
+    [[ $path != *$'\n'* && $path != *$'\r'* ]] || fail 'multiline proof path'
+done
+card=$(
+    printf '# %s\nRole: %s\nЗадача: %s\nProject: %s\n\n' "$task" "$role" "$task" "$project"
+    printf 'Goal: %s\nEvidence: %s\nValidation: %s\nVerification: %s\nProof:\n' "$goal" "$evidence" "$validation" "$verification"
+    printf -- '- %s\n' "${proofs[@]}"
+    printf 'Impact: %s\n\n' "$impact"
+    printf '%s\n' '## Checks' '- Return verdict first; assess only this prepared question.' \
+        '## Roadmap' '- [ ] Review the supplied evidence.' '- [ ] Return the decision with reasons.' \
+        '## Prohibitions' '- No edits, delegation, implementation or additional research.' \
+        '## Fail condition' '- Missing evidence or an unresolved architecture defect.'
+)
+[[ ! $card =~ (APPROVED|REJECTED|ACCEPT) ]] || fail 'reserved verdict text'
+bytes=$(printf '%s\n' "$card" | wc -c)
+(( bytes <= 2000 )) || fail 'card exceeds 2000 bytes'
+( set -o noclobber; printf '%s\n' "$card" > "$out" ) || fail 'cannot create out-card'

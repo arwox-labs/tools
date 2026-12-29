@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
+import argparse
+import collections
+import os
+from pathlib import Path
+import re
+import sys
+
+p = argparse.ArgumentParser(usage='swarm-digest <export.md> --out-dir DIR [--chunk-bytes N]')
+p.add_argument('export')
+p.add_argument('--out-dir', required=True)
+p.add_argument('--chunk-bytes', type=int, default=500000)
+a = p.parse_args()
+
+def refuse(message):
+    print('digest: ' + message, file=sys.stderr)
+    sys.exit(2)
+
+source = Path(a.export)
+out = Path(os.path.realpath(a.out_dir))
+if '/.agent-work/' not in str(out) or a.chunk_bytes <= 0:
+    refuse('invalid output directory or chunk size')
+try:
+    data = source.read_bytes()
+except OSError:
+    refuse('export not readable')
+secret = rb"""(?<![A-Za-z0-9_-])(?:ghp_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:VIBECODE_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|TAVILY_API_KEY|AWS_SECRET_ACCESS_KEY)\s*=\s*["']?[A-Za-z0-9_-]{16,}"""
+if re.search(secret, data):
+    refuse('secret scan FAIL')
+s = data.decode('utf-8', errors='replace')
+blocks = list(re.finditer(r'\*\*Tool: ([^*\r\n]+)\*\*', s))
+tools = collections.Counter(m.group(1).strip() for m in blocks)
+features = {
+    'wc -c': r'wc -c', 'tail -1': r'tail -1',
+    'sed/head/tail': r'\b(?:sed|head|tail)\b', 'grep ': r'grep ',
+    'role_run': r'codex-role|swarm ', 'python3': r'python3',
+}
+errors = ('ambiguous_edit_paths', 'refusal', 'astra_question_used',
+          'roadmap_stale', 'edit_path_outside_writable', 'no-architect-verdict')
+card_writes = 0
+for i, m in enumerate(blocks):
+    if m.group(1).strip() != 'write':
+        continue
+    body = s[m.end():blocks[i + 1].start() if i + 1 < len(blocks) else len(s)]
+    paths = re.findall(r'"(?:filePath|file_path|path)"\s*:\s*"([^"\n]+)"', body)
+    card_writes += int(any('/atoms' in path or 'card-' in path for path in paths))
+counts = [f'tool {name}={n}' for name, n in sorted(tools.items())]
+counts += [f'feature {name}={len(re.findall(pattern, s))}' for name, pattern in features.items()]
+counts += [f'error {name}={s.count(name)}' for name in errors]
+runner = collections.Counter(re.findall(r'RUNNER\s+rc[=: ]+(\d+)', s))
+counts += [f'RUNNER rc={rc}: {n}' for rc, n in sorted(runner.items(), key=lambda x: int(x[0]))]
+counts += [f'card writes={card_writes}']
+try:
+    chunks = out / 'chunks'
+    chunks.mkdir(parents=True, exist_ok=True)
+    names, pending, size = [], [], 0
+    def flush():
+        name = f'chunk-{len(names) + 1:02d}.md'
+        (chunks / name).write_bytes(b''.join(pending))
+        names.append('chunks/' + name)
+    for line in data.splitlines(keepends=True):
+        if pending and size + len(line) > a.chunk_bytes:
+            flush()
+            pending, size = [], 0
+        pending.append(line)
+        size += len(line)
+    if pending:
+        flush()
+    (out / 'summary.txt').write_text('\n'.join(counts + ['chunks:'] + names) + '\n', encoding='utf-8-sig')
+except OSError:
+    refuse('output write failed')
+print(f"digest: shell={tools['shell']}, card writes={card_writes}, todowrite={tools['todowrite']}, chunks={len(names)}")
+PY
