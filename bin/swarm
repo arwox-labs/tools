@@ -3,6 +3,7 @@ set -euo pipefail
 
 TOOLS="$(cd "$(dirname "$0")/.." && pwd)"
 FLAG="$TOOLS/state/swarm.off"
+PILOT_FLAG="$TOOLS/state/bitrixgpt-pilot.on"
 
 usage() {
     cat <<'USAGE'
@@ -10,11 +11,33 @@ Usage: swarm <role> <args...>
        swarm --list
        swarm wave <args...>
        swarm off|on
+       swarm pilot bitrix on|off
 USAGE
 }
 
 case "${1-}" in
     --help|-h) usage; exit 0 ;;
+    pilot)
+        if [[ $# != 3 || ${2-} != bitrix ]]; then
+            usage >&2
+            exit 2
+        fi
+        case "$3" in
+            on)
+                mkdir -p "$TOOLS/state"
+                : > "$PILOT_FLAG"
+                echo 'swarm: BitrixGPT pilot ON'
+                ;;
+            off)
+                if [[ -e "$PILOT_FLAG" ]]; then
+                    "$TOOLS/bin/safe-delete" file -- "$PILOT_FLAG"
+                fi
+                echo 'swarm: BitrixGPT pilot OFF'
+                ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        exit 0
+        ;;
     off)
         mkdir -p "$TOOLS/state"
         : > "$FLAG"
@@ -35,6 +58,13 @@ if [[ -e "$FLAG" ]]; then
     echo 'swarm: disabled by kill-switch (state/swarm.off)' >&2
     exit 2
 fi
+
+for arg in "$@"; do
+    if [[ "$arg" == *bitrix/* && ! -e "$PILOT_FLAG" ]]; then
+        echo 'swarm: BitrixGPT pilot disabled (state/bitrixgpt-pilot.on absent)' >&2
+        exit 2
+    fi
+done
 
 if [[ "$1" == wave ]]; then
     exec "$TOOLS/bin/codex-swarm" "${@:2}"
