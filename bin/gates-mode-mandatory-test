@@ -7,6 +7,15 @@ mkdir -p "$scratch"/{bin,config,state}
 cp "$root/bin/gates-mode" "$scratch/bin/gates-mode"
 cp "$root/config/mandatory-gates" "$scratch/config/mandatory-gates"
 source "$scratch/bin/gates-mode"
+state_check() {
+    local expected=$1 output=$2 actual=0 result
+    result=$(bash "$scratch/bin/gates-mode" --state-check) || actual=$?
+    [[ $actual == "$expected" && $result == "$output" ]] || {
+        printf 'FAIL state-check rc=%s output=%s\n' "$actual" "$result"; exit 1;
+    }
+}
+state_check 0 'GATES: OK'
+declare -A mandatory=()
 check() {
     local mode=$1 gate=$2 input=$3 expected=$4 label=$5 actual=0
     GATES_MODE=$mode gate_decision B "$gate" "$input" 2>"$scratch/stderr" || actual=$?
@@ -16,14 +25,27 @@ while IFS= read -r gate || [[ -n $gate ]]; do
     gate=${gate%%#*}
     [[ $gate =~ ^[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]] || continue
     gate=${BASH_REMATCH[1]}
+    mandatory[$gate]=1
+    : > "$scratch/state/$gate.off"
+    state_check 1 "GATES: DISABLED $gate"
+    "$root/bin/safe-delete" tmp "$scratch/state/$gate.off" >/dev/null
+    state_check 0 'GATES: OK'
     check warn "$gate" 1 1 "$gate mandatory"
     grep -q "gate=$gate .*rc=1 decision=reject" "$scratch/state/gates.log"
     grep -q 'GATE\[reject\]' "$scratch/stderr"
 done < "$root/config/mandatory-gates"
+: > "$scratch/state/gate.off"
+state_check 1 'GATES: DISABLED gate'
+"$root/bin/safe-delete" tmp "$scratch/state/gate.off" >/dev/null
+state_check 0 'GATES: OK'
 for gate in todo-required atom-gate; do
-    check warn "$gate" 1 0 "$gate warning"
-    grep -q "gate=$gate .*decision=warn" "$scratch/state/gates.log"
-    grep -q 'GATE\[warn\]' "$scratch/stderr"
+    if [[ ${mandatory[$gate]:-0} == 1 ]]; then
+        check warn "$gate" 1 1 "$gate mandatory refusal"
+    else
+        check warn "$gate" 1 0 "$gate warning"
+        grep -q "gate=$gate .*decision=warn" "$scratch/state/gates.log"
+        grep -q 'GATE\[warn\]' "$scratch/stderr"
+    fi
     check strict "$gate" 1 1 "$gate strict refusal"
 done
 check warn optional-gate 1 0 'optional warning'
@@ -37,8 +59,12 @@ done
 printf '# comment\n  test-first # required\ntest-last' > "$scratch/config/mandatory-gates"
 check warn test-first 1 1 'comment parsing'
 check warn test-last 1 1 'final line parsing'
+: > "$scratch/state/test-first.off"
+: > "$scratch/state/test-last.off"
+state_check 1 'GATES: DISABLED test-first,test-last'
 : > "$scratch/config/mandatory-gates"
 check strict optional-gate 1 1 'empty list strict'
 mv "$scratch/config/mandatory-gates" "$scratch/config/saved-list"
 check strict optional-gate 1 1 'unavailable list strict'
+state_check 1 'GATES: DISABLED mandatory-gates-missing'
 printf 'PASS\n'

@@ -101,16 +101,74 @@ sys.exit(int(failed))
 PYCONTRACT
 }
 
+permission_checks() {
+    python3 -B - <<'PYPERMISSIONS'
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+try:
+    root = Path(os.environ.get("CONTOUR_CHECK_ROOT", "/"))
+    project = Path("/root/workspaces/projects/clients/sanatory-avto/kint-b24")
+    def load(path):
+        text = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*',
+                      lambda m: "" if m[0].startswith("//") else m[0],
+                      (root / str(path).lstrip("/")).read_text())
+        return json.loads(text)
+    config = load(Path("/root/.config/opencode/opencode.jsonc"))
+    local = load(project / "opencode.json")
+    # Project top-level rules precede role overrides, as in the merged config.
+    layers = [config["permissions"], local["permissions"],
+              config["agents"]["build"]["permissions"],
+              local.get("agents", {}).get("build", {}).get("permissions", [])]
+    rules = []
+    for layer in layers:
+        if not isinstance(layer, list):
+            raise ValueError("permissions must be a list")
+        for rule in layer:
+            if (not isinstance(rule, dict) or
+                not all(isinstance(rule.get(k), str) for k in ("action", "resource", "effect")) or
+                rule["effect"] not in ("allow", "ask", "deny")):
+                raise ValueError("invalid permission rule")
+            rules.append(rule)
+    def matches(pattern, value):
+        return re.fullmatch(re.escape(pattern).replace(r"\*", ".*").replace(r"\?", "."),
+                            value, re.S) is not None
+    findings = 0
+    for action, resource, expected in [
+        ("edit", str(project / "docs/decisions/00123-architect-approve-x.md"), "allow"),
+        ("shell", "sed -n '1,5p' bin/check.sh", "allow"),
+        ("shell", "bash bin/check.sh --deploy-test", "deny")]:
+        effect = "ask"
+        for rule in rules:
+            if matches(rule["action"], action) and matches(rule["resource"], resource):
+                effect = rule["effect"]
+        print(f"PERMISSION_EFFECTIVE {action} {resource}: {effect}")
+        if effect != expected:
+            findings += 1
+            print(f"PERMISSION_FINDING {action} {resource}: expected {expected}, got {effect}")
+    print(f"PERMISSION_FINDINGS {findings}")
+    sys.exit(bool(findings))
+except (OSError, ValueError, KeyError, TypeError) as error:
+    print(f"PERMISSION_FINDING config error: {error}")
+    sys.exit(1)
+PYPERMISSIONS
+}
+
 case "${1-}" in
+    verify-permissions) permission_checks; exit $? ;;
     verify-rule19-layers) rule19_layers; exit $? ;;
     verify-contract) contract_checks; exit $? ;;
     --help)
         cat <<'HELP'
-Usage: contour-check [--help | verify-dedup-files [tree] | verify-dedup-entries [tree] |
+Usage: contour-check [--help | verify-permissions | verify-dedup-files [tree] | verify-dedup-entries [tree] |
                       verify-dedup-ratchet [--write-baseline]]
   With no arguments      Run the existing contour checks.
   verify-rule19-layers    Reject legacy rule 19 in all loaded instruction layers.
   verify-contract         Check linked rules, format canon and tail-guard examples.
+  verify-permissions     Check effective build decision edit, check.sh read and deploy deny.
   CONTOUR_CHECK_ROOT     Prefix absolute layer/config paths (default: /).
   verify-dedup-files     Report tracked files with identical Git blobs.
   verify-dedup-entries   Check *-test files for missing components and identical copies.

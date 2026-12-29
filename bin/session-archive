@@ -9,14 +9,41 @@ import os
 import re
 import sqlite3
 import sys
+import subprocess
+import tempfile
 from pathlib import Path
 
 DB_URI = "file:/root/.local/share/opencode/opencode.db?mode=ro"
 DEFAULT_MAX_BYTES = 3_145_728
+DEFAULT_EXPORT_DIR = Path("/root/.local/state/session-exports")
 
 
 class MissingSession(Exception):
     pass
+
+
+def export_directory(path):
+    base = Path(path).resolve()
+    if base == Path("/root/workspaces/projects") or Path("/root/workspaces/projects") in base.parents:
+        raise ValueError("export directory must be outside project worktrees")
+    probe = base
+    while not probe.exists():
+        probe = probe.parent
+    inside = subprocess.run(["git", "-C", str(probe), "rev-parse", "--is-inside-work-tree"],
+                            capture_output=True, text=True)
+    if inside.stdout.strip() == "true":
+        raise ValueError("export directory must be outside every git worktree")
+    return base
+
+
+def write_closed(target, data):
+    export_directory(target.parent)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target.parent.chmod(0o700)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+        out.write(data)
+        temporary = out.name
+    os.replace(temporary, target)
 
 
 def iso_time(value):
@@ -210,10 +237,7 @@ def archive_one(base, sid, parent, meta, messages, source, max_bytes, dry_run, c
                         "sha256": hashlib.sha256(piece).hexdigest(), "bytes": len(piece), "messages": len(messages)})
         if not dry_run:
             target = base / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(target.name + ".tmp")
-            tmp.write_bytes(piece)
-            os.replace(tmp, target)
+            write_closed(target, piece)
     return date, entries
 
 
@@ -305,27 +329,30 @@ def write_manifests(archive_dir, manifests, dry_run):
         by_file.update({x["file"]: x for x in new_entries})
         data = json.dumps(sorted(by_file.values(), key=lambda x: x["file"]), ensure_ascii=False, indent=2) + "\n"
         if not dry_run:
-            base.mkdir(parents=True, exist_ok=True)
-            tmp = manifest_path.with_name("manifest.json.tmp")
-            tmp.write_text(data, encoding="utf-8")
-            os.replace(tmp, manifest_path)
+            write_closed(manifest_path, data.encode("utf-8"))
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="session-archive", description="Export a session transcript to Markdown.")
+    parser = argparse.ArgumentParser(prog="session-archive", description=f"Export a session transcript to {DEFAULT_EXPORT_DIR} (0700 directories, 0600 files; no environment override).")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--session", metavar="SES_ID")
     mode.add_argument("--codex", metavar="ROLLOUT_JSONL")
     parser.add_argument("--repo", required=True, metavar="PATH")
-    parser.add_argument("--dir", metavar="PATH", help="Override the archive output directory.")
+    parser.add_argument("--dir", metavar="PATH", help="Test isolation: resolves to an absolute directory outside every git worktree and /root/workspaces/projects.")
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, metavar="N")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if args.max_bytes < 256:
         parser.error("--max-bytes must be at least 256")
-    repo = Path(args.repo).resolve()
-    base = Path(args.dir).resolve() if args.dir else repo / ".agent-work" / "agent-runs"
     try:
+        base = export_directory(args.dir if args.dir is not None else DEFAULT_EXPORT_DIR)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    os.umask(0o077)
+    try:
+        if not args.dry_run:
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+            base.chmod(0o700)
         if args.session:
             manifests = export_session(base, args.session, args.max_bytes, args.dry_run)
         else:

@@ -288,15 +288,28 @@ fi
 
 project_real=$(realpath -e -- "$project") || exit 2
 card=$(cat -- "$atom") || exit 2
+card_id() {
+    python3 - "$atom" <<'PYID'
+import pathlib, re, sys
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+values = [line.partition(":")[2].strip() for line in lines if line.startswith("id:")]
+heading = re.fullmatch(r"# Atom:\s*(.+)", lines[0]) if lines else None
+candidate = (values[0] if len(values) == 1 else "") if values else (re.sub(r"[\W_]+", "-", heading[1].lower()).strip("-") if heading else "")
+if not re.fullmatch(r"\w[\w.-]*", candidate): sys.exit("codex-role: invalid or missing atom ID")
+print(candidate)
+PYID
+}
 case "$role" in
     builder|tester|integrator)
         # Owner order 29.12.2026: architect-gate verification disabled via state/architect-gate.off.
-        if [[ -e /root/workspaces/tools/state/architect-gate.off ]]; then
+        state_dir=/root/workspaces/tools/state
+        if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then state_dir=${CODEX_ROLE_TEST_STATE_DIR:-$state_dir}; fi
+        if [[ -e $state_dir/architect-gate.off ]]; then
             :
         elif ! /root/workspaces/tools/bin/architect-gate --atom "$atom" --project "$project"; then
             printf 'RUNNER role=%s rc=1 reason=no-architect-verdict\n' "$role"
             printf 'Expected architect verdict: %s/docs/decisions/<5>-architect-approve-%s.md\n' \
-                "${project%/}" "$(basename -- "${atom%.md}")" >&2
+                "${project%/}" "$(card_id)" >&2
             printf '%s\n' 'The session manager (lead) writes this approval file only after receiving VERDICT: APPROVED from the architect for this exact card version; record VERDICT: APPROVED, the card sha256 and project. After card content changes, obtain a new architect verdict.' >&2
             exit 1
         fi
@@ -994,7 +1007,7 @@ run_attempt() {
         release_role_memory
         return "$budget_rc"
     fi
-    if [[ -n ${astra_claim:-} ]] && ! (set -o noclobber; : >"$astra_claim") 2>/dev/null; then
+    if [[ -n ${astra_claim:-} ]] && ! (set -o noclobber; printf '%s\n' "$decision_key" >"$astra_claim") 2>/dev/null; then
         kill "$codex_pid" 2>/dev/null || true
         systemctl stop "$mem_unit" >/dev/null 2>&1 || true
         wait "$codex_pid" 2>/dev/null || true
@@ -1121,13 +1134,33 @@ if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then
     reuse_dir=${CODEX_ROLE_TEST_REUSE_DIR:-$reuse_dir}
 fi
 mkdir -p "$reuse_dir" || exit 2
+base_sha=$(git -C "$project_real" rev-parse HEAD 2>/dev/null) || base_sha=
+[[ $base_sha =~ ^[0-9a-f]{40}$ ]] || { echo "codex-role: full base SHA unavailable" >&2; exit 2; }
+brief_path=$(awk '/^Brief:/ { sub(/^Brief:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$atom")
+brief_sha=$(printf '' | sha256sum | cut -d' ' -f1)
+if grep -q '^Brief:' "$atom"; then
+    [[ "$brief_path" = /* ]] || brief_path="$project_real/$brief_path"
+    [[ -f "$brief_path" ]] || { echo "codex-role: declared Brief path is missing" >&2; exit 2; }
+    brief_sha=$(sha256sum -- "$brief_path" | cut -d' ' -f1) || exit 2
+fi
+section_sha() {
+    awk -v section="$1" '/^## / { active=($0 == "## " section); next } active { sub(/\r$/, ""); sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); if (length) print }' "$atom" | sha256sum | cut -d' ' -f1
+}
+scope_sha=$(section_sha Files) || exit 2
+criteria_sha=$(section_sha Checks) || exit 2
+reuse_result() {
 reuse_tree=$(role_tree_fingerprint)
-reuse_key=$(printf '%s\0' "$project_real" "$runner_sha" "$role" "$model" "$(realpath -- "$atom")" "$atom_sha" "$artifact" "$reuse_tree" | sha256sum | cut -d' ' -f1)
+reuse_key=$(printf '%s\0' "$project_real" "$runner_sha" "$role" "$model" "$(realpath -- "$atom")" "$atom_sha" "$artifact" "$reuse_tree" "$decision_key" "$base_sha" "$brief_sha" "$scope_sha" "$criteria_sha" | sha256sum | cut -d' ' -f1)
 reuse_file=$reuse_dir/$reuse_key
 if [[ -f "$reuse_file" && -s "$artifact" ]] &&
     grep -Fxq -- "role=$role" "$reuse_file" &&
     grep -Fxq -- "model=$model" "$reuse_file" &&
     grep -Fxq -- "atom_sha=$atom_sha" "$reuse_file" &&
+    grep -Fxq -- "base_sha=$base_sha" "$reuse_file" &&
+    grep -Fxq -- "brief_sha=$brief_sha" "$reuse_file" &&
+    grep -Fxq -- "scope_sha=$scope_sha" "$reuse_file" &&
+    grep -Fxq -- "criteria_sha=$criteria_sha" "$reuse_file" &&
+    grep -Fxq -- "decision_key=$decision_key" "$reuse_file" &&
     grep -Fxq -- "artifact=$artifact" "$reuse_file" &&
     grep -Fxq -- "tree=$reuse_tree" "$reuse_file" &&
     grep -Fxq -- "artifact_sha=$(sha256sum -- "$artifact" | cut -d' ' -f1)" "$reuse_file"; then
@@ -1135,7 +1168,8 @@ if [[ -f "$reuse_file" && -s "$artifact" ]] &&
         "$role" "$model" "$launch_sandbox" "$(wc -c <"$artifact")" "$atom_sha" "$artifact" "$reuse_tree"
     exit 0
 fi
-
+}
+decision_key=
 astra_claim=
 case "$role" in
     plan|critic|designer)
@@ -1146,13 +1180,24 @@ case "$role" in
         mkdir -p "$astra_dir" || exit 2
         astra_key=$(printf '%s\0%s' "$project_real" "$astra_task" | sha256sum | cut -d' ' -f1) || exit 2
         astra_claim=$astra_dir/$astra_key.claim
-        if [[ -e "$astra_claim" ]]; then
-            mem_refuse astra_question_used
-            printf '%s\n' "$runner_line"
+        exec {astra_slot_fd}>"$astra_dir/$astra_key.lock" || exit 2
+        flock "$astra_slot_fd" || exit 2
+        decision_id=$(card_id) || exit 2
+        decision_key=$(printf '%s\0' "$decision_id" "$base_sha" "$brief_sha" "$atom_sha" | sha256sum | cut -d' ' -f1)
+        if [[ -e "$astra_claim" ]] && ! grep -Fxq -- "$decision_key" "$astra_claim"; then
+            printf '%s\n' 'BLOCKED quota_exhausted_requires_owner_limit'
+            printf 'RUNNER role=%s rc=29 reason=quota_exhausted_requires_owner_limit blocked=1\n' "$role"
             exit 29
         fi
         ;;
 esac
+reuse_result
+
+if [[ -n "$astra_claim" && -e "$astra_claim" ]]; then
+    mem_refuse astra_question_used
+    printf '%s\n' "$runner_line"
+    exit 29
+fi
 
 
 run_attempt
@@ -1169,8 +1214,8 @@ if (( attempt_reserved == 1 )); then
 fi
 if (( rc == 0 )); then
     reuse_tmp=$(mktemp "$reuse_dir/.${reuse_key}.XXXXXX") || exit 2
-    printf 'role=%s\nmodel=%s\natom_sha=%s\nartifact=%s\ntree=%s\nartifact_sha=%s\n' \
-        "$role" "$model" "$atom_sha" "$artifact" "$reuse_tree" "$(sha256sum -- "$artifact" | cut -d' ' -f1)" >"$reuse_tmp" &&
+    printf 'role=%s\nmodel=%s\natom_sha=%s\nartifact=%s\ntree=%s\nartifact_sha=%s\nbase_sha=%s\nbrief_sha=%s\nscope_sha=%s\ncriteria_sha=%s\ndecision_key=%s\n' \
+        "$role" "$model" "$atom_sha" "$artifact" "$reuse_tree" "$(sha256sum -- "$artifact" | cut -d' ' -f1)" "$base_sha" "$brief_sha" "$scope_sha" "$criteria_sha" "$decision_key" >"$reuse_tmp" &&
         mv -f -- "$reuse_tmp" "$reuse_file" || exit 2
 fi
 printf '%s' "${runner_line:-}"

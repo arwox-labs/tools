@@ -16,7 +16,8 @@ paths = list(dict.fromkeys([
     Path('/root/.codex/AGENTS.md'),
     *(Path(p).expanduser() for p in json.loads(re.sub(
         r'(?m)^\s*//.*$', '', config.read_text()))['instructions'])]))
-original = {p: p.read_bytes() for p in [config, *paths]}
+project_config = Path('/root/workspaces/projects/clients/sanatory-avto/kint-b24/opencode.json')
+original = {p: p.read_bytes() for p in [config, project_config, *paths]}
 failed = passed = 0
 
 def check(ok, label):
@@ -43,6 +44,28 @@ try:
         copy = root / path.relative_to('/')
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_bytes(path.read_bytes())
+    config_copy = root / config.relative_to('/')
+    clean_config = config_copy.read_text()
+    result = run(root, 'verify-permissions')
+    check(result.returncode == 0, 'clean permissions rc=0')
+    for label, mutate, resource in [
+        ('removed edit allow', lambda rules: rules.__setitem__(slice(None), [p for p in rules
+         if p != {'action': 'edit', 'resource': '**/docs/decisions/*architect-approve*.md',
+                  'effect': 'allow'}]), '00123-architect-approve-x.md'),
+        ('broad shell allow', lambda rules: rules.append(
+            {'action': 'shell', 'resource': '*bin/check.sh*', 'effect': 'allow'}), '--deploy-test'),
+        ('later read deny', lambda rules: rules.append(
+            {'action': 'shell', 'resource': "sed -n '1,5p' bin/check.sh", 'effect': 'deny'}),
+         "sed -n '1,5p' bin/check.sh")]:
+        data = json.loads(re.sub(r'(?m)^\s*//.*$', '', clean_config))
+        mutate(data['agents']['build']['permissions'])
+        config_copy.write_text(json.dumps(data))
+        result = run(root, 'verify-permissions')
+        check(result.returncode == 1 and 'PERMISSION_FINDING ' in result.stdout
+              and resource in result.stdout, f'{label} rejected rc=1')
+        config_copy.write_text(clean_config)
+        result = run(root, 'verify-permissions')
+        check(result.returncode == 0, f'restored {label} rc=0')
     result = run(root, 'verify-contract')
     check(result.returncode == 0, 'clean contract rc=0')
     agents_copy = root / 'root/.config/opencode/AGENTS.md'

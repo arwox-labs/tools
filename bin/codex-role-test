@@ -24,6 +24,8 @@ export CODEX_LAUNCH_RIGHT_OFF=1
 unset CODEX_ROLE_DAILY_LIMIT CODEX_ROLE_MAX_PARALLEL
 export CODEX_ROLE_TEST_BUDGET_DIR="$tmp/budget"
 export CODEX_ROLE_EXEC_STUB="$tmp/bin/codex"
+export CODEX_ROLE_TEST_STATE_DIR="$tmp/state"
+mkdir -p "$CODEX_ROLE_TEST_STATE_DIR"
 export CODEX_ROLE_TEST_MEM_DIR="$tmp/memory" CODEX_ROLE_TEST_MEMINFO="$tmp/meminfo"
 export CODEX_ROLE_TEST_CGROUP="$tmp/controllers"
 export CODEX_ROLE_MEM_LIMIT_MB=64 CODEX_ROLE_MEM_RESERVE_MB=16
@@ -141,7 +143,10 @@ exec "$@"
 EOF
 printf '#!/bin/sh\nexit 3\n' >"$tmp/bin/systemctl"
 chmod +x "$tmp/bin/systemd-run" "$tmp/bin/systemctl"
-printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/git"
+cat >"$tmp/bin/git" <<'GIT'
+#!/bin/bash
+[[ " $* " != *' rev-parse HEAD '* ]] || printf '%s\n' "${CODEX_TEST_BASE_SHA-0123456789abcdef0123456789abcdef01234567}"
+GIT
 printf '#!/bin/sh\necho "[]"\n' >"$tmp/bin/bd"
 cat >"$tmp/bin/find" <<'EOF'
 #!/usr/bin/env bash
@@ -765,12 +770,19 @@ run_astra_task() {
     env CODEX_ARGS_LOG="$tmp/task.args" CODEX_TEST_MODEL_LOG="$tmp/task.models" PATH="$tmp/bin:$PATH" \
         "$runner" "$1" "$tmp/astra-task.md" --project "$2" --out "$tmp/out"
 }
+base_ok=1; mkdir -p "$tmp/task-astra"
+for base in '' invalid; do
+    output=$(CODEX_TEST_BASE_SHA="$base" run_astra_task plan "$tmp/project" 2>&1); rc=$?
+    [[ $rc == 2 && $output == *'codex-role: full base SHA unavailable'* && ! -e "$tmp/task.models" &&
+        -z $(find "$tmp/task-astra" -name '*.claim' -print) ]] || base_ok=0
+done
+check "$base_ok" astra_missing_or_invalid_base_sha_rejected
 output=$(run_astra_task plan "$tmp/project" 2>&1); first_rc=$?
 # Changing role, question, goal and whitespace cannot grant another question.
 printf '\nЦель: Changed goal\nChanged question.\n' >>"$tmp/astra-task.md"
 sed -i 's/^Задача:.*/Задача:   astra-task  /' "$tmp/astra-task.md"
 output=$(run_astra_task critic "$tmp/project" 2>&1); repeated_rc=$?
-[[ $output == *'rc=29 reason=astra_question_used'* ]] && repeated_reason=1 || repeated_reason=0
+[[ $output == *'BLOCKED quota_exhausted_requires_owner_limit'* && $output == *'rc=29 reason=quota_exhausted_requires_owner_limit blocked=1'* ]] && repeated_reason=1 || repeated_reason=0
 sed -i 's/^Задача:.*/Задача: 103.3/' "$tmp/astra-task.md"
 output=$(run_astra_task designer "$tmp/project" 2>&1); next_rc=$?
 mkdir -p "$tmp/another-project"
@@ -780,6 +792,69 @@ check "$( [[ $first_rc == 0 && $repeated_rc == 29 && $repeated_reason == 1 &&
     $next_rc == 0 && $project_rc == 0 && $(wc -l <"$tmp/task.models") == 3 &&
     -e "$tmp/task-astra/$expected_key.claim" ]] && echo 1 || echo 0 )" astra_question_once_per_task
 unset CODEX_ROLE_TEST_ASTRA_DIR CODEX_ROLE_TEST_REUSE_DIR
+
+# G1a decisions use dedicated task keys, projects and persistent fixture state.
+run_g1a() {
+    local case_dir=$1 limit=${2:-1000}
+    env CODEX_ROLE_TEST_ASTRA_DIR="$case_dir/astra" CODEX_ROLE_TEST_REUSE_DIR="$case_dir/reuse" \
+        CODEX_ROLE_TEST_BUDGET_DIR="$case_dir/budget" CODEX_ROLE_DAILY_LIMIT="$limit" \
+        CODEX_TEST_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
+        CODEX_ARGS_LOG="$case_dir/args" CODEX_TEST_MODEL_LOG="$case_dir/models" PATH="$tmp/bin:$PATH" \
+        "$runner" plan "$case_dir/atom.md" --project "$case_dir/project" --out "$case_dir/out"
+}
+for g1a_case in full-input pre-execution changed-card; do
+    g1a_dir="$tmp/g1a-$g1a_case"
+    mkdir -p "$g1a_dir/project" "$g1a_dir/out" "$g1a_dir/astra" "$g1a_dir/budget"
+    write_card "g1a-$g1a_case" 'Brief: brief.md'
+    cp "$tmp/g1a-$g1a_case.md" "$g1a_dir/atom.md"
+    printf 'Accepted G1a decision brief.\n' >"$g1a_dir/project/brief.md"
+done
+
+g1a_dir="$tmp/g1a-full-input"
+output=$(run_g1a "$g1a_dir" 2>&1); first_rc=$?
+output=$(run_g1a "$g1a_dir" 2>&1); rc=$?
+check "$( [[ $first_rc == 0 && $rc == 0 && $output == *'reused=1'* &&
+    -f "$g1a_dir/models" && $(wc -l <"$g1a_dir/models") == 1 ]] && echo 1 || echo 0 )" \
+    g1a_full_input_match_reuses_decision
+
+g1a_dir="$tmp/g1a-pre-execution"
+printf '1\n' >"$g1a_dir/budget/$(date -u +%Y%m%d).count"
+output=$(run_g1a "$g1a_dir" 1 2>&1); refused_rc=$?
+[[ $refused_rc == 29 && $output == *'daily_budget_exceeded'* &&
+    -z $(find "$g1a_dir/astra" -name '*.claim' -print) && ! -e "$g1a_dir/models" ]] && right_preserved=1 || right_preserved=0
+output=$(run_g1a "$g1a_dir" 2 2>&1); rc=$?
+check "$( [[ $right_preserved == 1 && $rc == 0 && -f "$g1a_dir/models" &&
+    $(wc -l <"$g1a_dir/models") == 1 ]] && echo 1 || echo 0 )" \
+    g1a_pre_execution_rc29_preserves_right
+
+g1a_dir="$tmp/g1a-changed-card"
+output=$(run_g1a "$g1a_dir" 2>&1); first_rc=$?
+g1a_models_before=$(sha256sum "$g1a_dir/models")
+printf '\nChanged decision question.\n' >>"$g1a_dir/atom.md"
+output=$(run_g1a "$g1a_dir" 2>&1); rc=$?
+g1a_claim=$(printf '%s\0%s' "$(realpath "$g1a_dir/project")" 'g1a-changed-card' | sha256sum | cut -d' ' -f1)
+check "$( [[ $first_rc == 0 && $rc == 29 && $output == *'BLOCKED quota_exhausted_requires_owner_limit'* &&
+    $output == *'blocked=1'* && -f "$g1a_dir/astra/$g1a_claim.claim" &&
+    $(wc -l <"$g1a_dir/models") == 1 && $(sha256sum "$g1a_dir/models") == "$g1a_models_before" ]] && echo 1 || echo 0 )" \
+    g1a_changed_card_is_blocked_without_launch
+
+# G1a/G3 fixtures share state only inside each isolated case; every launch uses the existing stub.
+run_slot_case() { env CODEX_ROLE_TEST_BUDGET_DIR="$case_dir/budget" CODEX_ROLE_TEST_MEM_DIR="$case_dir/memory" CODEX_ROLE_TEST_ASTRA_DIR="$case_dir/astra" CODEX_ROLE_TEST_REUSE_DIR="$case_dir/reuse" CODEX_ARGS_LOG="$case_dir/args-$2" CODEX_TEST_MODEL_LOG="$case_dir/models" CODEX_TEST_DELAY=1 PATH="$tmp/bin:$PATH" timeout -k 2 30 "$runner" "$case_role" "$1" --project "$case_dir/project" --out "$case_dir/out"; }
+for variant in identical changed; do
+    case_dir="$tmp/g1a-$variant"; case_role=plan; mkdir -p "$case_dir/project" "$case_dir/out"; cp "$tmp/with-roadmap.md" "$case_dir/card.md"; cp "$case_dir/card.md" "$case_dir/changed.md"; printf '\nChanged question.\n' >>"$case_dir/changed.md"
+    second_card="$case_dir/card.md"; [[ $variant == identical ]] || second_card="$case_dir/changed.md"
+    run_slot_case "$case_dir/card.md" 1 >"$case_dir/1.log" 2>&1 & first_pid=$!; run_slot_case "$second_card" 2 >"$case_dir/2.log" 2>&1 & second_pid=$!
+    wait "$first_pid"; first_rc=$?; wait "$second_pid"; second_rc=$?; slot_ok=0
+    if [[ $variant == identical ]]; then [[ $first_rc == 0 && $second_rc == 0 ]] && grep -q 'reused=1' "$case_dir/"*.log && slot_ok=1
+    else [[ "$first_rc,$second_rc" == 0,29 || "$first_rc,$second_rc" == 29,0 ]] && grep -q 'rc=29 reason=quota_exhausted_requires_owner_limit blocked=1' "$case_dir/"*.log && slot_ok=1; fi
+    check "$( [[ $slot_ok == 1 && -f "$case_dir/models" && $(wc -l <"$case_dir/models") == 1 ]] && echo 1 || echo 0 )" "G1a concurrent $variant card launches exactly once"
+done
+case_dir="$tmp/g3-invalidation"; case_role=analyst; mkdir -p "$case_dir/project" "$case_dir/out"; printf 'brief v1\n' >"$case_dir/project/brief.md"; cp "$tmp/with-roadmap.md" "$case_dir/card.md"; printf '\nBrief: brief.md\n## Files\n- a.md (read)\n## Checks\n- Inspect a.md\n' >>"$case_dir/card.md"
+for change in initial identical Files Checks Brief; do
+    case $change in Files) sed -i 's/a.md (read)/b.md (read)/' "$case_dir/card.md";; Checks) sed -i 's/Inspect a.md/Inspect b.md/' "$case_dir/card.md";; Brief) printf 'brief v2\n' >"$case_dir/project/brief.md";; esac
+    output=$(run_slot_case "$case_dir/card.md" "$change" 2>&1); rc=$?; [[ $change == identical ]] && expected_reuse=1 || expected_reuse=0; [[ $change == initial ]] && expected_launches=1; [[ $change == Files || $change == Checks || $change == Brief ]] && expected_launches=$((expected_launches + 1))
+    check "$( [[ $rc == 0 && -f "$case_dir/models" && $(wc -l <"$case_dir/models") == "$expected_launches" ]] && { [[ $expected_reuse == 1 && $output == *reused=1* ]] || [[ $expected_reuse == 0 && $output != *reused=1* ]]; } && echo 1 || echo 0 )" "G3 analyst $change reuse invalidation"
+done
 
 echo "codex-role-test: $passed passed, $((total - passed)) failed"
 [[ $passed -eq $total ]]

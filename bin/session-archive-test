@@ -4,7 +4,42 @@ set -u
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 1
 cd -- "$repo" || exit 1
 
-session=ses_dc4f6d2aaffeYjeJsg0yWtnBXv
+session=archive-synthetic
+mkdir -p /tmp/opencode || exit 1
+fixture=$(mktemp -d /tmp/opencode/session-archive-test.XXXXXX) || exit 1
+trap '/root/workspaces/tools/bin/safe-delete tmp "$fixture" >/dev/null' EXIT
+export ARCHIVE_TEST_FIXTURE=$fixture
+python3 - "$fixture" "$session" "$repo" <<'PYFIXTURE'
+import json
+from pathlib import Path
+import sqlite3
+import sys
+root, sid, repo = sys.argv[1:]
+root = Path(root)
+conn = sqlite3.connect(root / "sessions.db")
+conn.executescript("""
+CREATE TABLE session_v2(id TEXT, directory TEXT, parent_id TEXT, time_created INTEGER, time_updated INTEGER, title TEXT);
+CREATE TABLE session_message(id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+CREATE TABLE session_part(session_id TEXT, message_id TEXT, type TEXT, call_id TEXT, ordinal INTEGER, data TEXT);
+""")
+conn.execute("INSERT INTO session_v2 VALUES (?, ?, NULL, 1796860800000, 1796860800000, 'synthetic')", (sid, repo))
+conn.execute("INSERT INTO session_message VALUES ('m1', ?, 'user', 1, 1796860800000, '{}')", (sid,))
+conn.execute("INSERT INTO session_part VALUES (?, 'm1', 'text', NULL, 1, ?)", (sid, json.dumps({"text": "synthetic sample " * 1000})))
+conn.commit()
+conn.close()
+(root / "sitecustomize.py").write_text("""import os, sqlite3
+_connect = sqlite3.connect
+def connect(database, *args, **kwargs):
+    if database == 'file:/root/.local/share/opencode/opencode.db?mode=ro':
+        database = 'file:' + os.environ['ARCHIVE_TEST_FIXTURE'] + '/sessions.db?mode=ro'
+    return _connect(database, *args, **kwargs)
+sqlite3.connect = connect
+""")
+(root / "rollout.jsonl").write_text(json.dumps({"type": "session_meta", "timestamp": "2026-12-10T00:00:00Z", "payload": {"id": "archive-synthetic", "title": "sample"}}) + "\n" + json.dumps({"type": "response_item", "timestamp": "2026-12-10T00:00:01Z", "payload": {"type": "message", "role": "user", "content": "synthetic rollout"}}) + "\n")
+PYFIXTURE
+export PYTHONPATH="$fixture${PYTHONPATH:+:$PYTHONPATH}"
+archive_default=/root/.local/state/session-exports
+archive_target=$fixture/exports
 passed=0
 total=0
 
@@ -37,27 +72,24 @@ check_help() {
   ((archive_rc == 0 && save_rc == 0))
 }
 
-export_session() {
-  bin/agent-runs-save --no-commit --session "$session" --repo "$repo"
-}
-
 check_export() {
   local output rc line path= bytes
-  output=$(export_session 2>/dev/null)
+  output=$export_output
   rc=$?
   reason="agent-runs-save rc=$rc"
   ((rc == 0)) || return 1
 
   while IFS= read -r line; do
-    if [[ $line =~ ^RUNS\ session=$session\ repo=.*\ file=(\.agent-work/agent-runs/[0-9]{4}-[0-9]{2}-[0-9]{2}/[^/]+)\ commit=none$ ]]; then
+    if [[ $line =~ ^RUNS\ session=$session\ repo=.*\ file=([^[:space:]]+)\ commit=none$ ]]; then
       path=${BASH_REMATCH[1]}
       break
     fi
   done <<< "$output"
   reason='export output has no archive path in a RUNS line'
   [[ -n $path ]] || return 1
-  reason='exported archive is missing'
-  [[ -f $path ]] || return 1
+  reason='exported archive is missing or permissions are open'
+  [[ $path == "$archive_target/"* && -f $path ]] || return 1
+  [[ -z $(find "$archive_target" -type d ! -perm 0700 -print -o -type f ! -perm 0600 -print) ]] || return 1
   reason='cannot measure archive size'
   bytes=$(stat -c '%s' -- "$path" 2>/dev/null) || return 1
   reason="archive is $bytes bytes, expected at least 10000"
@@ -73,11 +105,11 @@ check_export() {
 hash_codex_export() {
   local output path
   local -a archives
-  output=$(bin/session-archive --codex "$1" --repo "$2") || return 1
+  output=$(bin/session-archive --codex "$1" --repo "$2" --dir "$fixture/codex-exports") || return 1
   [[ -n $output ]] || return 1
   mapfile -t archives <<< "$output"
   for path in "${archives[@]}"; do
-    [[ $path == "$2/.agent-work/agent-runs/"*.md ]] || return 1
+    [[ $path == "$fixture/codex-exports/"*.md ]] || return 1
   done
   sha256sum -- "${archives[@]}"
 }
@@ -85,13 +117,9 @@ hash_codex_export() {
 check_idempotent() {
   local transcript before after
   reason='no nonempty *.transcript.jsonl in docs/codex-audit/20261203/'
-  transcript=$(first_codex_transcript) || return 1
-  # The exporter writes its Markdown and manifest beneath --repo.
-  reason='cannot create temporary archive directory'
-  test_tmp=$(mktemp -d) || return 1
-  trap 'rm -rf -- "$test_tmp" || exit 1' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  transcript=$fixture/rollout.jsonl
+  [[ -s $transcript ]] || return 1
+  local test_tmp=$fixture
 
   reason='cannot export and hash Codex Markdown on first run'
   before=$(hash_codex_export "$transcript" "$test_tmp") || return 1
@@ -115,8 +143,9 @@ check_roles() {
   rc=$?
   reason="codex-role --list rc=$rc"
   ((rc == 0)) || return 1
-  reason='builder with codex-role --list is missing'
-  grep -E '^\| `builder` \|[^|]*`tools/bin/codex-role --list`' /root/.config/opencode/ROLE-MODELS.md >/dev/null || return 1
+  reason='builder role or its dynamic model reference is missing'
+  grep -E '^builder([[:space:]]|$)' <<< "$output" >/dev/null || return 1
+  grep -E '^\| Реализация атома \| `builder` \|[^|]*`tools/bin/codex-role --list`' /root/.config/opencode/ROLE-MODELS.md >/dev/null || return 1
   reason='log-auditor is missing'
   grep -E '^log-auditor([[:space:]]|$)' <<< "$output" >/dev/null
 }
@@ -125,99 +154,93 @@ check_syntax() {
   local bash_rc python_rc
   bash -n bin/agent-runs-save >/dev/null 2>&1
   bash_rc=$?
-  # py_compile ignores PYTHONDONTWRITEBYTECODE for its explicit output.
-  # Run its CLI entry point with only the final bytecode write disabled.
-  PYTHONDONTWRITEBYTECODE=1 python3 - bin/session-archive >/dev/null 2>&1 <<'PY'
-import importlib._bootstrap_external
-import runpy
-
-importlib._bootstrap_external._write_atomic = lambda path, data, mode: None
-runpy.run_module("py_compile", run_name="__main__", alter_sys=True)
+  python3 - bin/session-archive "$fixture/session-archive.pyc" >/dev/null 2>&1 <<'PY'
+import py_compile, sys
+py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)
 PY
   python_rc=$?
   reason="bash -n agent-runs-save rc=$bash_rc, py_compile session-archive rc=$python_rc"
   ((bash_rc == 0 && python_rc == 0))
 }
 
-first_codex_transcript() {
-  local LC_ALL=C path
-  for path in docs/codex-audit/20261203/*.transcript.jsonl; do
-    if [[ -f $path && -s $path ]]; then
-      printf '%s\n' "$path"
-      return 0
-    fi
+check_default() {
+  reason='default export directory is not the fixed external location'
+  python3 - "$repo/bin/session-archive" "$repo/bin/agent-runs-save" "$archive_default" <<'PYDEFAULT'
+import ast, pathlib, sys
+source, wrapper, expected = sys.argv[1:]
+tree = ast.parse(pathlib.Path(source).read_text())
+value = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == 'DEFAULT_EXPORT_DIR' for t in n.targets))
+assert isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == 'Path'
+assert ast.literal_eval(value.args[0]) == expected
+assert '${dir_arg:-' + expected + '}' in pathlib.Path(wrapper).read_text()
+assert expected == '/root/.local/state/session-exports'
+PYDEFAULT
+}
+
+check_clean_tree() {
+  local target=$archive_target first second before after
+  reason='cannot snapshot repository export paths'
+  before=$(find "$repo" -path "$repo/.git" -prune -o \( -name 'session-*.md' -o -path "$repo/.agent-work/agent-runs" \) -print | sort) || return 1
+  reason='project cwd export failed'
+  first=$(cd "$repo" && bin/agent-runs-save --no-commit --session "$session" --repo "$repo" --dir "$target") || return 1
+  reason='foreign cwd export failed'
+  second=$(cd /tmp/opencode && "$repo/bin/agent-runs-save" --no-commit --session "$session" --repo "$repo" --dir "$target") || return 1
+  reason='cwd changed export target'
+  [[ $first == "$second" && $first == *"file=$target/"* ]] || return 1
+  reason='expected 1 Markdown file and closed permissions'
+  [[ $(find "$target" -name '*.md' | wc -l) == 1 ]] || return 1
+  [[ -z $(find "$target" -type d ! -perm 0700 -print -o -type f ! -perm 0600 -print) ]] || return 1
+  after=$(find "$repo" -path "$repo/.git" -prune -o \( -name 'session-*.md' -o -path "$repo/.agent-work/agent-runs" \) -print | sort) || return 1
+  reason='new repository session files or .agent-work/agent-runs directory'
+  [[ $before == "$after" ]] || return 1
+  export_output=$first
+  printf 'EVIDENCE: 2 cwd, 1 external Markdown, 0 new repo exports; %s\n' "$first"
+}
+
+check_reject_worktrees() {
+  local path rc
+  for path in "$repo" "$repo/nonexistent/export" /root/workspaces/projects/nonexistent-export /proc/self/cwd/export; do
+    bin/session-archive --codex "$fixture/rollout.jsonl" --repo "$repo" --dir "$path" >/dev/null 2>&1
+    rc=$?
+    reason="session-archive accepted in-tree path (rc=$rc)"
+    ((rc == 2)) || return 1
+    bin/agent-runs-save --session "$session" --repo "$repo" --dir "$path" >/dev/null 2>&1
+    rc=$?
+    reason="agent-runs-save accepted in-tree path (rc=$rc)"
+    ((rc == 2)) || return 1
   done
-  return 1
 }
 
-check_codex_transcript() {
-  reason='no nonempty *.transcript.jsonl in docs/codex-audit/20261203/'
-  first_codex_transcript >/dev/null
-}
-
-check_protected_branch() {
-  local branch output rc staged_count
-  branch=$(git symbolic-ref --short HEAD 2>/dev/null) || branch='detached HEAD'
-  if [[ $branch != main ]]; then
-    reason="requires main, current HEAD is $branch"
-    return 77
-  fi
-
-  output=$(bin/session-archive --session "$session" --repo "$repo")
+check_missing_repo() {
+  local rc
+  reason='cannot clear synthetic session directory'
+  python3 - "$fixture/sessions.db" <<'PYDB'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.execute("UPDATE session_v2 SET directory = ''")
+PYDB
+  (cd "$repo" && bin/agent-runs-save --session "$session" --dir "$fixture/missing-repo") >/dev/null 2>&1
   rc=$?
-  reason="session-archive rc=$rc"
-  ((rc == 0)) || return 1
-  reason='expected archive output under .agent-work/agent-runs'
-  [[ $output == "$repo/.agent-work/agent-runs/"* ]] || return 1
-  reason='cannot count staged files in docs/agent-runs'
-  staged_count=$(
-    set -o pipefail
-    git -C "$repo" diff --cached --name-only -- docs/agent-runs | wc -l
-  ) || return 1
-  reason='staged files after run'
-  ((staged_count == 0))
+  python3 - "$fixture/sessions.db" "$repo" <<'PYDB'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.execute("UPDATE session_v2 SET directory = ?", (sys.argv[2],))
+PYDB
+  reason="missing repo context rc=$rc, expected 4"
+  ((rc == 4))
 }
-
-check_clean_tree() (
-  local fixture output status path
-  reason='cannot create temporary Git repository'
-  fixture=$(mktemp -d) || return 1
-  trap 'rm -rf -- "$fixture"' EXIT
-  git init -q "$fixture/repo" || return 1
-  # Match the project's existing /.agent-work/ ignore without tracked files.
-  mkdir -p -- "$fixture/repo/.git/info" || return 1
-  printf '/.agent-work/\n' >> "$fixture/repo/.git/info/exclude" || return 1
-  cat > "$fixture/rollout.jsonl" <<'JSONL'
-{"type":"session_meta","timestamp":"2026-12-10T00:00:00Z","payload":{"id":"archive-clean-tree","title":"sample"}}
-{"type":"response_item","timestamp":"2026-12-10T00:00:01Z","payload":{"type":"message","role":"user","content":"sample rollout"}}
-JSONL
-  reason='cannot archive sample rollout'
-  output=$(bin/session-archive --repo "$fixture/repo" --codex "$fixture/rollout.jsonl") || return 1
-  reason='archive or manifest missing from default directory'
-  [[ $output == "$fixture/repo/.agent-work/agent-runs/2026-12-10/"*.md ]] || return 1
-  [[ -f $output && -f $fixture/repo/.agent-work/agent-runs/2026-12-10/manifest.json ]] || return 1
-  reason='archive created docs directory'
-  [[ ! -e $fixture/repo/docs ]] || return 1
-  reason='cannot inspect Git working tree'
-  status=$(git -C "$fixture/repo" status --porcelain) || return 1
-  reason="Git working tree changed: $status"
-  [[ -z $status ]] || return 1
-  reason='cannot archive into --dir override'
-  path=$(bin/session-archive --repo "$fixture/repo" --dir "$fixture/custom" --codex "$fixture/rollout.jsonl") || return 1
-  reason='archive or manifest missing from override directory'
-  [[ $path == "$fixture/custom/2026-12-10/"*.md ]] || return 1
-  [[ -f $path && -f $fixture/custom/2026-12-10/manifest.json ]]
-)
 
 check help check_help
-check export check_export
 check idempotent check_idempotent
+check default check_default
 check clean-tree check_clean_tree
+check export check_export
+check reject-worktrees check_reject_worktrees
+check missing-repo check_missing_repo
 check plugin-syntax check_plugin_syntax
 check roles check_roles
 check syntax check_syntax
-check codex-transcript check_codex_transcript
-check protected-branch check_protected_branch
 
 printf 'RESULT: %d/%d passed, %d failed\n' "$passed" "$total" "$((total - passed))"
 ((passed == total))

@@ -1,5 +1,30 @@
 #!/usr/bin/env bash
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --state-check ]]; then
+    script_dir=${BASH_SOURCE[0]%/*}
+    [[ $script_dir != "${BASH_SOURCE[0]}" ]] || script_dir=.
+    if [[ ! -r $script_dir/../config/mandatory-gates ]]; then
+        printf 'GATES: DISABLED mandatory-gates-missing\n'
+        exit 1
+    fi
+    disabled=()
+    while IFS= read -r entry || [[ -n $entry ]]; do
+        entry=${entry%%#*}
+        [[ $entry =~ ^[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]] || continue
+        gate=${BASH_REMATCH[1]}
+        if [[ -e $script_dir/../state/$gate.off ]]; then
+            disabled+=("$gate")
+        fi
+    done < "$script_dir/../config/mandatory-gates"
+    [[ ! -e $script_dir/../state/gate.off ]] || disabled+=(gate)
+    if (( ${#disabled[@]} )); then
+        (IFS=,; printf 'GATES: DISABLED %s\n' "${disabled[*]}")
+        exit 1
+    fi
+    printf 'GATES: OK\n'
+    exit 0
+fi
+
 gate_decision() {
     local gate_class=$1 gate=$2 rc=$3
     local mode=${GATES_MODE:-warn} reason=check_failed decision=allow
