@@ -6,6 +6,14 @@ trap '"$root/bin/safe-delete" tmp "$scratch" >/dev/null' EXIT
 mkdir -p "$scratch"/{bin,config,state}
 cp "$root/bin/gates-mode" "$scratch/bin/gates-mode"
 cp "$root/config/mandatory-gates" "$scratch/config/mandatory-gates"
+mkdir -p "$scratch"/{plugins,expected,wrong}
+: > "$scratch/expected/index.js"
+: > "$scratch/wrong/index.js"
+# Isolate the installed autoload paths without adding a runtime bypass.
+sed -i \
+    -e "s|/root/.config/opencode/plugins/todo-required/index.js|$scratch/plugins/todo-required/index.js|g" \
+    -e "s|/root/workspaces/tools/opencode-plugins/todo-required/index.js|$scratch/expected/index.js|g" \
+    "$scratch/bin/gates-mode"
 source "$scratch/bin/gates-mode"
 state_check() {
     local expected=$1 output=$2 actual=0 result
@@ -14,7 +22,15 @@ state_check() {
         printf 'FAIL state-check rc=%s output=%s\n' "$actual" "$result"; exit 1;
     }
 }
+printf 'todo-required\n' > "$scratch/config/mandatory-gates"
+state_check 1 'GATES: DISABLED todo-required-autoload'
+mkdir -p "$scratch/plugins/todo-required"
+: > "$scratch/plugins/todo-required/index.js"
+state_check 1 'GATES: DISABLED todo-required-autoload'
+sed -i "s|$scratch/plugins/todo-required/index.js|$scratch/expected/index.js|g" \
+    "$scratch/bin/gates-mode"
 state_check 0 'GATES: OK'
+cp "$root/config/mandatory-gates" "$scratch/config/mandatory-gates"
 declare -A mandatory=()
 check() {
     local mode=$1 gate=$2 input=$3 expected=$4 label=$5 actual=0

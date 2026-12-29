@@ -15,6 +15,13 @@ if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --state-check ]]; then
         if [[ -e $script_dir/../state/$gate.off ]]; then
             disabled+=("$gate")
         fi
+        if [[ $gate == todo-required ]]; then
+            autoload=/root/.config/opencode/plugins/todo-required/index.js
+            expected=/root/workspaces/tools/opencode-plugins/todo-required/index.js
+            if [[ ! -f $autoload || $(readlink -f -- "$autoload") != "$expected" ]]; then
+                disabled+=(todo-required-autoload)
+            fi
+        fi
     done < "$script_dir/../config/mandatory-gates"
     [[ ! -e $script_dir/../state/gate.off ]] || disabled+=(gate)
     if (( ${#disabled[@]} )); then
