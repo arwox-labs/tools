@@ -22,38 +22,49 @@ usage: codex-role --list
        The stub receives the normal exec arguments plus --opencode-session-id ID
        after exec (empty if no parent ID was supplied) and inherits the launcher environment.
 
-Роли (15): plan critic designer explorer analyst builder tester verifier
-           reviewer integrator reporter guard log-auditor name-registrar fixture-designer
-
 Артефакт: <out>/NN-<role>.md, на stdout — машинный отчёт строкой:
   RUNNER role=… model=… sandbox=… rc=… bytes=… atom_sha=… out=… transcript=…
 TXT
 }
 
+# name model provider substitutions effort sandbox output-order
+ROLE_CATALOG=(
+    'plan gpt-6.2-astra auto none high read-only 2'
+    'critic gpt-6.2-astra auto gpt-6.3-astra high read-only 3'
+    'designer gpt-6.2-astra auto none high read-only 4'
+    'explorer gpt-6-luna auto none low read-only 5'
+    'analyst gpt-6-luna auto none high read-only 6'
+    'builder gpt-6.1-sol auto non-astra low workspace-write 7'
+    'tester gpt-6.1-sol auto non-astra low workspace-write 8'
+    'verifier gpt-6.1-sol auto non-astra medium read-only 12'
+    'reviewer gpt-6.1-sol auto none high read-only 10'
+    'integrator gpt-6.1-sol auto non-astra low workspace-write 9'
+    'reporter gpt-6-luna auto none low read-only 12'
+    'guard gpt-6.2-sol auto none high read-only 11'
+    'log-auditor gpt-6-luna auto none low read-only 14'
+    'name-registrar gpt-6-luna auto none low read-only 15'
+    'fixture-designer gpt-6.1-sol auto none low read-only 16'
+)
+
+role_record() {
+    local record
+    for record in "${ROLE_CATALOG[@]}"; do
+        [[ ${record%% *} == "$1" ]] && { printf '%s\n' "$record"; return; }
+    done
+    return 1
+}
+
 role_spec() {
-    case "$1" in
-        plan)       echo "gpt-6.2-astra high read-only 2" ;;
-        critic)     echo "gpt-6.2-astra high read-only 3" ;;
-        designer)   echo "gpt-6.2-astra high read-only 4" ;;
-        explorer)   echo "gpt-6-luna low read-only 5" ;;
-        analyst)    echo "gpt-6-luna high read-only 6" ;;
-        builder)    echo "gpt-6.1-sol low workspace-write 7" ;;
-        tester)     echo "gpt-6.1-sol low workspace-write 8" ;;
-        verifier)   echo "gpt-6.1-sol medium read-only 12" ;;
-        reviewer)   echo "gpt-6.1-sol high read-only 10" ;;
-        integrator) echo "gpt-6.1-sol low workspace-write 9" ;;
-        reporter)   echo "gpt-6-luna low read-only 12" ;;
-        guard)      echo "gpt-6.2-sol high read-only 11" ;;
-        log-auditor) echo "gpt-6-luna low read-only 14" ;;
-        name-registrar) echo "gpt-6-luna low read-only 15" ;;
-        fixture-designer) echo "gpt-6.1-sol low read-only 16" ;;
-        *) return 1 ;;
-    esac
+    local r m p substitutions e s o record
+    record=$(role_record "$1") || return 1
+    read -r r m p substitutions e s o <<<"$record"
+    printf '%s %s %s %s\n' "$m" "$e" "$s" "$o"
 }
 
 list_roles() {
-    for r in plan critic designer explorer analyst builder tester verifier reviewer integrator reporter guard log-auditor name-registrar fixture-designer; do
-        read -r m e s o <<<"$(role_spec "$r")"
+    local record r m p substitutions e s o
+    for record in "${ROLE_CATALOG[@]}"; do
+        read -r r m p substitutions e s o <<<"$record"
         printf '%-11s %-14s %-7s %-16s %s\n' "$r" "$m" "$e" "$s" "$o"
     done
 }
@@ -65,6 +76,7 @@ if [[ "$1" == "--help" || "$1" == "-h" ]]; then usage; exit 0; fi
 role=$1; shift
 spec=$(role_spec "$role") || { echo "codex-role: неизвестная роль '$role'" >&2; usage >&2; exit 2; }
 read -r model effort sandbox order <<<"$spec"
+read -r _ default_model provider substitutions _ _ _ <<<"$(role_record "$role")"
 
 [[ $# -ge 1 ]] || { echo "codex-role: нужен atom-file" >&2; exit 2; }
 atom=$1; shift
@@ -104,9 +116,9 @@ while [[ $# -gt 0 ]]; do
                 echo 'codex-role: --model requires a model ID' >&2
                 exit 2
             fi
-            case "$role" in
-                builder|tester|integrator|verifier) ;;
-                critic)
+            case "$substitutions" in
+                non-astra) ;;
+                gpt-6.3-astra)
                     [[ "$2" == gpt-6.3-astra ]] || {
                         echo 'codex-role: critic model override requires gpt-6.3-astra' >&2
                         exit 2
@@ -118,8 +130,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --effort)
-            case "$role" in
-                builder|tester|integrator|verifier) ;;
+            case "$substitutions" in
+                non-astra) ;;
                 *) printf 'codex-role: effort override not allowed for role %s\n' "$role" >&2; exit 2 ;;
             esac
             case "${2:-}" in
@@ -179,15 +191,11 @@ if ! /root/workspaces/tools/bin/todo-gate --roadmap-check >/dev/null 2>&1; then
     exit 2
 fi
 model=${model_override:-$model}
-case "$role:$model" in
-    plan:gpt-6.2-astra|designer:gpt-6.2-astra|critic:gpt-6.2-astra|critic:gpt-6.3-astra) ;;
-    *)
-        if [[ "$role" == plan || "$role" == designer || "$role" == critic || ${model,,} == *astra* ]]; then
-            printf 'codex-role: invalid role/model pair: %s/%s\n' "$role" "$model" >&2
-            exit 2
-        fi
-        ;;
-esac
+if [[ "$model" != "$default_model" && ${model,,} == *astra* &&
+      ( "$substitutions" == non-astra || "$model" != "$substitutions" ) ]]; then
+    printf 'codex-role: invalid role/model pair: %s/%s\n' "$role" "$model" >&2
+    exit 2
+fi
 case "$model" in
     deepseek/*)
         if [[ -z ${DEEPSEEK_API_KEY:-} ]]; then
@@ -211,8 +219,8 @@ if [[ "$model" == deepseek[/]* || "$model" == deepseek-* ]]; then
 fi
 # Маршрутизация моделей к провайдерам BitrixGPT и OpenRouter.
 provider_args=()
-case "$model" in
-    bitrix/*) provider_args=(-c 'model_provider="bitrixgpt"' -c 'model_providers.bitrixgpt={name="BitrixGPT",base_url="https://vibecode.bitrix24.tech/v1",env_key="VIBECODE_API_KEY",wire_api="responses"}') ;;
+case "$provider:$model" in
+    auto:bitrix/*) provider_args=(-c 'model_provider="bitrixgpt"' -c 'model_providers.bitrixgpt={name="BitrixGPT",base_url="https://vibecode.bitrix24.tech/v1",env_key="VIBECODE_API_KEY",wire_api="responses"}') ;;
 esac
 effort=${effort_override:-$effort}
 

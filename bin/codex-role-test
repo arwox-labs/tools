@@ -179,6 +179,32 @@ approve_card() {
         >"$project/docs/decisions/00001-architect-approve-$atom.md"
 }
 
+# Catalog edits are isolated from the installed launcher and use only the CLI stub.
+catalog_runner="$tmp/catalog-role"
+cp "$real_runner" "$catalog_runner"
+cp "$tmp/with-roadmap.md" "$tmp/catalog-card.md"
+printf 'Role: catalog-probe\n' >>"$tmp/catalog-card.md"
+sed -i "/^ROLE_CATALOG=(/a\\    'catalog-probe gpt-6-luna auto none low read-only 17'" "$catalog_runner"
+output=$(CODEX_ARGS_LOG="$tmp/catalog-added.args" PATH="$tmp/bin:$PATH" \
+    "$catalog_runner" catalog-probe "$tmp/catalog-card.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc == 0 && $output == *'RUNNER role=catalog-probe model=gpt-6-luna'* &&
+    -e "$tmp/catalog-added.args" ]] && "$catalog_runner" --list | \
+    awk '$1 == "catalog-probe" && NF == 5 { found=1 } END { exit !found }' && echo 1 || echo 0 )" \
+    'one catalog record adds a listed launchable role'
+for catalog_role in builder catalog-probe; do
+    output=$(CODEX_ARGS_LOG="$tmp/catalog-forbidden-$catalog_role.args" PATH="$tmp/bin:$PATH" \
+        "$catalog_runner" "$catalog_role" "$tmp/with-roadmap.md" --model gpt-6.3-astra \
+        --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+    check "$( [[ $rc == 2 && ! -e "$tmp/catalog-forbidden-$catalog_role.args" ]] && echo 1 || echo 0 )" \
+        "catalog forbids model substitution for $catalog_role"
+done
+sed -i "/^    'catalog-probe /d" "$catalog_runner"
+output=$(CODEX_ARGS_LOG="$tmp/catalog-removed.args" PATH="$tmp/bin:$PATH" \
+    "$catalog_runner" catalog-probe "$tmp/catalog-card.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
+check "$( [[ $rc == 2 && $output == *"неизвестная роль 'catalog-probe'"* &&
+    ! -e "$tmp/catalog-removed.args" ]] && echo 1 || echo 0 )" \
+    'removing a catalog record rejects its active card before executor starts'
+
 for gate_role in builder tester integrator; do
     for gate_case in missing stale-sha wrong-project; do
         gate_project="$tmp/gate-$gate_role-$gate_case"

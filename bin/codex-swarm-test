@@ -11,11 +11,18 @@ export CODEX_SWARM_TIMEOUT_SECONDS=10
 export CODEX_SWARM_ROLE_BIN=$tmp/role
 export SWARM_TEST_DELAY=0.3 SWARM_TEST_GATE=0
 export CODEX_SWARM_RETRY_SECONDS=4 CODEX_SWARM_RETRY_INTERVAL_SECONDS=1
-unset SWARM_TEST_REASON SWARM_TEST_RETRIES SWARM_TEST_NO_OUT
+unset SWARM_TEST_REASON SWARM_TEST_RETRIES SWARM_TEST_NO_OUT SWARM_TEST_INPUT SWARM_TEST_CATALOG
 
 cat >"$CODEX_SWARM_ROLE_BIN" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$1" == --list ]]; then
+    if [[ -n ${SWARM_TEST_CATALOG:-} ]]; then cat "$SWARM_TEST_CATALOG"; else
+        for role in builder tester reviewer log-auditor; do printf '%s gpt-6.1-sol low workspace-write 7\n' "$role"; done
+        for role in plan critic designer; do printf '%s gpt-6.2-astra high read-only 2\n' "$role"; done
+    fi; exit 0
+fi
+: >"$CODEX_ROLE_QUOTA_STATE"
 id=${2##*/}
 printf 'start %s %s\n' "$id" "$1" >>"$SWARM_TEST_EVENTS"
 if (( SWARM_TEST_GATE > 0 )); then
@@ -27,7 +34,7 @@ if (( SWARM_TEST_GATE > 0 )); then
 fi
 case "$id" in
     01-hold.md) sleep 0.6 ;;
-    01-timeout.md) sleep 5 ;;
+    01-timeout.md) timeout "$CODEX_ROLE_TIMEOUT" sleep 5 ;;
     *) sleep "$SWARM_TEST_DELAY" ;;
 esac
 printf 'end %s\n' "$id" >>"$SWARM_TEST_EVENTS"
@@ -54,12 +61,13 @@ fixture() {
     base=$tmp/$name
     mkdir -p "$base/atoms"
     export SWARM_TEST_EVENTS=$base/events
+    export CODEX_ROLE_QUOTA_STATE=$base/quota-state
     : >"$SWARM_TEST_EVENTS"
 }
 
 run_swarm() {
     rc=0
-    "$swarm" "$base/atoms" --project "$base" --out "$base/out" "$@" \
+    "$swarm" "${SWARM_TEST_INPUT:-$base/atoms}" --project "$base" --out "$base/out" "$@" \
         >"$base/stdout" 2>"$base/stderr" || rc=$?
 }
 
@@ -100,7 +108,7 @@ fixture default
 make_disjoint_cards 12
 SWARM_TEST_GATE=4 run_swarm
 expect 0 'SWARM total=12 ok=12 failed=0 lock=0 queued=0 stopped=done'
-expect_peak 4
+expect_peak 8
 passed=$((passed + 1))
 
 fixture overlap
@@ -134,12 +142,12 @@ expect_no_launch() {
     [[ ! -s "$SWARM_TEST_EVENTS" && ! -e "$base/out" ]] || fail "unexpected launch or output directory"
 }
 
-for invalid in 3 9 19; do
+for invalid in 0 9 19; do
     fixture "parallel_$invalid"
     make_disjoint_cards 1
     run_swarm --parallel "$invalid"
     expect 2
-    [[ $(<"$base/stderr") == *'--parallel must be between 4 and 8'* ]] || fail "missing range diagnostic"
+    [[ $(<"$base/stderr") == *'--parallel must be between 1 and 8'* ]] || fail "missing range diagnostic"
     expect_no_launch
     passed=$((passed + 1))
 
@@ -147,7 +155,7 @@ for invalid in 3 9 19; do
     make_disjoint_cards 1
     CODEX_SWARM_MAX=$invalid run_swarm
     expect 2
-    [[ $(<"$base/stderr") == *'CODEX_SWARM_MAX must be between 4 and 8'* ]] || fail "missing cap diagnostic"
+    [[ $(<"$base/stderr") == *'CODEX_SWARM_MAX must be between 1 and 8'* ]] || fail "missing cap diagnostic"
     expect_no_launch
     passed=$((passed + 1))
 done
@@ -182,7 +190,7 @@ printf 'id: 2.106\nGoal: Update file\nRole: builder\n\n## Files\n- fixture-file 
 printf 'Role: log-auditor\nid: 2.107\nGoal: Update file\n# Filename role\n\n## Files\n- auditor-file (edit)\n' >"$base/atoms/02-log-auditor.md"
 run_swarm --dry-run
 expect 0
-expected=$(printf 'SWARM dry-run total=2 parallel=4 project=%s\nbuilder %s\nlog-auditor %s\n' \
+expected=$(printf 'SWARM dry-run total=2 parallel=8 project=%s\nbuilder %s\nlog-auditor %s\n' \
     "$base" "$base/atoms/01-reviewer.md" "$base/atoms/02-log-auditor.md")
 [[ $(<"$base/stdout") == "$expected" ]] ||
     fail "unexpected dry-run output"
@@ -378,7 +386,7 @@ for mode in normal dry; do
         fixture astra_card_requires_task
         printf 'id: 10.3\nGoal: Review file\nRole: %s\n## Files\n- sample (edit)\n' "$role" >"$base/atoms/1.md"
         for task in missing empty; do
-            [[ "$task" == missing ]] || printf 'Задача: \t\n' >>"$base/atoms/1.md"
+            [[ "$task" == missing ]] || sed -i '/^## Files/i Задача: \t' "$base/atoms/1.md"
             run_swarm "${args[@]}"
             expect 2
             [[ $(<"$base/stderr") == 'codex-swarm: invalid atom card 10.3: missing Задача' ]] || fail 'incorrect task diagnostic'
@@ -393,7 +401,7 @@ for mode in normal dry; do
         python3 - "$base/atoms/1.md" "$size" <<'CARD'
 import sys
 from pathlib import Path
-card = 'id: 10.4\nGoal: Update file\nRole: builder\n## Files\n- sample (edit)\n'.encode()
+card = 'id: 10.4\nGoal: Update file\nRole: builder\n## Files\n- sample (edit)\n## Padding\n'.encode()
 size = int(sys.argv[2])
 padding = size - len(card)
 Path(sys.argv[1]).write_bytes(card + 'я'.encode() * (padding // 2) + b'x' * (padding % 2))
@@ -421,8 +429,8 @@ for mode in normal dry; do
 import sys
 from pathlib import Path
 atoms, role, size = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
-junior = 'id: 10.6\nGoal: Update file\nRole: builder\n## Files\n- junior (edit)\n'.encode()
-astra = f'id: 10.7\nGoal: Review file\nRole: {role}\nЗадача: Review prepared change\n## Files\n- senior (edit)\n'.encode()
+junior = 'id: 10.6\nGoal: Update file\nRole: builder\n## Files\n- junior (edit)\n## Padding\n'.encode()
+astra = f'id: 10.7\nGoal: Review file\nRole: {role}\nЗадача: Review prepared change\n## Files\n- senior (edit)\n## Padding\n'.encode()
 for path, card, limit in [(atoms / '1.md', junior, 2500), (atoms / '2.md', astra, size)]:
     padding = limit - len(card)
     payload = card + 'я'.encode() * (padding // 2) + b'x' * (padding % 2)
@@ -457,5 +465,28 @@ for role in plan critic designer; do
     passed=$((passed + 1))
 done
 
-printf 'swarm-test: %s passed\n' "$passed"
+for variant in valid forbidden removed incompatible; do
+    fixture "input_parity_$variant"; make_disjoint_cards 1
+    printf 'builder selected-model low workspace-write 7\n' >"$base/catalog"
+    case "$variant" in
+        forbidden) printf 'Role: unavailable\n' >>"$base/atoms/1.md" ;;
+        removed) printf 'tester selected-model low workspace-write 8\n' >"$base/catalog" ;;
+        incompatible) printf 'builder selected-model low unsafe 7\n' >"$base/catalog" ;;
+    esac
+    for input in "$base/atoms" "$base/atoms/1.md"; do
+        fixture "input_parity_${variant}_${input##*/}"
+        SWARM_TEST_INPUT=$input SWARM_TEST_CATALOG=${input%/atoms*}/catalog run_swarm
+        if [[ "$variant" == valid ]]; then
+            expect 0 'SWARM total=1 ok=1 failed=0 lock=0 queued=0 stopped=done'
+            [[ $(<"$SWARM_TEST_EVENTS") == $'start 1.md builder\nend 1.md' ]] || fail 'parity launch differs'
+            [[ -f "$CODEX_ROLE_QUOTA_STATE" ]] || fail 'stub quota marker missing'
+        else
+            expect 2; expect_no_launch
+            [[ ! -e "$CODEX_ROLE_QUOTA_STATE" ]] || fail 'quota created before rejection'
+        fi
+        passed=$((passed + 1))
+    done
+done
+
+printf 'swarm-test: %s passed, 0 failed\n' "$passed"
 printf 'PASS\n'

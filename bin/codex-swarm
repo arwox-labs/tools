@@ -11,9 +11,9 @@ ready_list=
 
 usage() {
     cat <<'TXT'
-usage: codex-swarm <atoms-dir> [--ready-list FILE] [--role ROLE] [--project DIR] [--out DIR] [--parallel N] [--dry-run]
+usage: codex-swarm <card.md|atoms-dir> [--ready-list FILE] [--role ROLE] [--project DIR] [--out DIR] [--parallel N] [--dry-run]
 
-Атомы: *.md в каталоге. Пересечения по разделу ## Files ждут освобождения путей.
+Атомы: 1 файл *.md или *.md в каталоге. Пересечения по разделу ## Files ждут освобождения путей.
 --ready-list FILE: полный список готовых независимых ID менеджера, по 1 ID на строку.
 Роль: обязательная строка Role:; --role допускается только при совпадении.
 Параллельность: 1–8, по умолчанию 8. CODEX_SWARM_MAX дополнительно ограничивает пул.
@@ -27,7 +27,7 @@ TXT
 [[ $# -ge 1 ]] || { usage >&2; exit 2; }
 [[ "$1" == "--help" || "$1" == "-h" ]] && { usage; exit 0; }
 atoms=$1; shift
-[[ -d "$atoms" ]] || { echo "codex-swarm: нет каталога '$atoms'" >&2; exit 2; }
+[[ -d "$atoms" || ( -f "$atoms" && "$atoms" == *.md ) ]] || { echo "codex-swarm: нет карточки или каталога '$atoms'" >&2; exit 2; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -70,17 +70,26 @@ export CODEX_ROLE_MAX_PARALLEL=$role_cap
 
 here=$(cd "$(dirname "$0")" && pwd)
 role_bin=${CODEX_SWARM_ROLE_BIN:-$here/codex-role}
-mapfile -t files < <(find "$atoms" -maxdepth 1 -type f -name '*.md' | sort)
+if [[ -f "$atoms" ]]; then files=("$atoms")
+else
+    mapfile -t files < <(find "$atoms" -maxdepth 1 -type f -name '*.md' | sort)
+fi
 total=${#files[@]}
 (( total > 0 )) || { echo "codex-swarm: в '$atoms' нет *.md" >&2; exit 2; }
 
-catalog=$("$here/codex-role" --list) || {
+catalog=$("$role_bin" --list) || {
     echo "codex-swarm: could not read role catalog" >&2
     exit 2
 }
 declare -A live_roles=()
-while read -r name _; do
-    [[ -n "$name" ]] && live_roles[$name]=1
+while read -r name model effort sandbox order extra; do
+    if [[ ! "$name" =~ ^[a-z][a-z0-9-]*$ || ! "$model" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ||
+          ! "$effort" =~ ^(low|medium|high)$ || ! "$sandbox" =~ ^(read-only|workspace-write)$ ||
+          ! "$order" =~ ^[0-9]+$ || -n "$extra" || -n ${live_roles[$name]+duplicate} ]]; then
+        echo "codex-swarm: incompatible role catalog entry" >&2
+        exit 2
+    fi
+    live_roles[$name]=1
 done <<<"$catalog"
 
 # Validate the complete batch before dry-run output or filesystem side effects.
