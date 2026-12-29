@@ -340,6 +340,12 @@ case "$role" in
             echo 'codex-role: astra card requires Задача: line' >&2
             exit 2
         fi
+        for field in Evidence Validation Verification Proof Impact; do
+            if ! grep -Eq "^${field}:[[:space:]]*[^[:space:]].*$" "$atom"; then
+                echo "codex-role: astra card requires non-empty ${field}: line" >&2
+                exit 2
+            fi
+        done
         ;;
     *)
         card_bytes=$(wc -c <"$atom") || exit 2
