@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TOOLS="$(cd "$(dirname "$0")/.." && pwd)"
+FLAG="$TOOLS/state/swarm.off"
+
+usage() {
+    cat <<'USAGE'
+Usage: swarm <role> <args...>
+       swarm --list
+       swarm wave <args...>
+       swarm off|on
+USAGE
+}
+
+case "${1-}" in
+    --help|-h) usage; exit 0 ;;
+    off)
+        mkdir -p "$TOOLS/state"
+        : > "$FLAG"
+        echo 'swarm: kill-switch ON'
+        exit 0
+        ;;
+    on)
+        if [[ -e "$FLAG" ]]; then
+            "$TOOLS/bin/safe-delete" file -- "$FLAG"
+        fi
+        echo 'swarm: kill-switch OFF'
+        exit 0
+        ;;
+    '') usage >&2; exit 2 ;;
+esac
+
+if [[ -e "$FLAG" ]]; then
+    echo 'swarm: disabled by kill-switch (state/swarm.off)' >&2
+    exit 2
+fi
+
+if [[ "$1" == wave ]]; then
+    exec "$TOOLS/bin/codex-swarm" "${@:2}"
+fi
+exec "$TOOLS/bin/codex-role" "$@"
