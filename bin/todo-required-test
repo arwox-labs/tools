@@ -2,7 +2,7 @@
 exec node --input-type=module - "$0" "$@" <<'TODO_REQUIRED_TEST_JS'
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -47,8 +47,15 @@ const logFile = join(temp, "todo-required.log")
 fixture.append = (_path, line) => appendFileSync(logFile, line)
 fixture.stat = (_path, options) => statSync(switchFile, options)
 const gateCLI = join(temp, "todo-gate")
-// Freeze only the fixture clock; production keeps the real shared clock.
+const gatesModeCLI = join(temp, "bin", "gates-mode")
+for (const directory of ["bin", "config", "state"]) mkdirSync(join(temp, directory))
+writeFileSync(gatesModeCLI, readFileSync(new URL("./gates-mode", testURL)))
+writeFileSync(join(temp, "config", "mandatory-gates"),
+  readFileSync(new URL("../config/mandatory-gates", testURL)))
+// Isolate fixture switches and clock; production keeps the real shared state.
 writeFileSync(gateCLI, readFileSync(new URL("./todo-gate", testURL), "utf8")
+  .replaceAll("/root/workspaces/tools/state/gate.off", join(temp, "gate.off"))
+  .replaceAll("/root/workspaces/tools/state/roadmap-check.off", join(temp, "roadmap-check.off"))
   .replace('Path(SENTINEL).with_name("todo-gate-claims.sqlite")', 'Path(":memory:")')
   .replace('from time import time', 'def time(): return float(os.environ["TEST_NOW"])'))
 const now = 1800000000000
@@ -64,7 +71,9 @@ const realExec = (file, args, options, callback) => {
   if (file === "bash") {
     assert.deepEqual(args, ["-c", 'source /root/workspaces/tools/bin/gates-mode && gate_decision B todo-required 1'])
     assert.ok(options.env.OPENCODE_SESSION_ID)
-    return execFile(file, args, options, callback)
+    return execFile(file, ["-c", 'source "$1" && gate_decision B todo-required 1', "fixture", gatesModeCLI],
+      { ...options, env: { ...gateEnv(), GATES_MODE: options.env.GATES_MODE,
+        OPENCODE_SESSION_ID: options.env.OPENCODE_SESSION_ID } }, callback)
   }
   assert.equal(file, "/root/workspaces/tools/bin/todo-gate")
   assert.ok(["--roadmap-hook", "--check-writes"].includes(args[0]))
@@ -101,12 +110,6 @@ async function capture(run) {
   return messages
 }
 async function denied(sessionID, code, tool = "shell") {
-  if (process.env.GATES_MODE === "warn") {
-    const messages = await capture(() => before(tool, sessionID))
-    assert.equal(messages.length, 1)
-    assert.ok(messages[0].startsWith(`TODO-REQUIRED[WARN]: ${code}: `))
-    return messages[0]
-  }
   let denial
   const messages = await capture(async () => {
     await assert.rejects(before(tool, sessionID), (error) => { denial = error; return error.code === code })
@@ -123,23 +126,39 @@ async function warned(run, diagnostic) {
   assert.ok(messages[0].includes(diagnostic))
 }
 delete process.env.TODO_REQUIRED_OFF
-for (const mode of ["warn", "strict"]) {
-  process.env.GATES_MODE = mode
-  for (const code of ["no_roadmap", "roadmap_stale", "no_active", "no_progress"]) {
-    await check(`${mode}: ${code} has matching decision and log`, async () => {
-      const session = `${mode}-${code}`
+await check("mandatory gate table: denials, unavailable gate and TODO recovery in both modes", async () => {
+  for (const mode of ["warn", "strict"]) {
+    process.env.GATES_MODE = mode
+    for (const code of ["no_roadmap", "roadmap_stale", "no_active", "no_progress", "gate_unavailable", "recovery"]) {
+      const session = `${mode}-table-${code}`
       if (code === "roadmap_stale") seed(session, -2700001, active)
       if (code === "no_active") seed(session, 0, [{ content: "Waiting", status: "pending" }])
-      if (code === "no_progress") {
-        seed(session, 0, active)
+      if (code === "no_progress" || code === "gate_unavailable" || code === "recovery") seed(session, 0, active)
+      if (code === "no_progress" || code === "gate_unavailable") {
         await before("shell", session)
         await before("edit", session)
       }
-      const message = await denied(session, code)
-      if (code === "no_progress") assert.equal(message,
-        `TODO-REQUIRED[${mode === "warn" ? "WARN" : "DENY"}]: no_progress: Зафиксируй фактический результат текущего пункта в TODO перед следующим рабочим вызовом`)
-    })
+      if (code === "gate_unavailable") {
+        const count = calls
+        fixture.execFile = (_file, _args, _options, callback) => callback({ code: "ENOENT" }, "", "")
+        try { await warned(() => before("shell", session), "ENOENT") }
+        finally { fixture.execFile = realExec }
+        assert.equal(calls, count, `${mode}: unavailable gate skips enforcement call`)
+        await denied(session, "no_progress")
+      } else if (code === "recovery") {
+        const messages = await capture(() => before("todowrite", session, []))
+        assert.equal(messages.length, 1)
+        assert.ok(messages[0].startsWith("TODO-REQUIRED[WARN]: dropped_item:"))
+      } else {
+        const message = await denied(session, code)
+        if (code === "no_progress") assert.equal(message,
+          "TODO-REQUIRED[DENY]: no_progress: Зафиксируй фактический результат текущего пункта в TODO перед следующим рабочим вызовом")
+      }
+    }
   }
+})
+for (const mode of ["warn", "strict"]) {
+  process.env.GATES_MODE = mode
   await check(`${mode}: exact stale boundary and same-card repeat`, async () => {
     const session = `${mode}-boundary`
     seed(session, -2700000, active)
