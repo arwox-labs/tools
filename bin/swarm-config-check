@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Validate configuration syntax without modifying input files.
+if (( $# == 0 )); then
+    printf 'Usage: swarm-config-check <file>...\n' >&2
+    exit 2
+fi
+result=0
+for f in "$@"; do
+    check=utf8
+    ok=1
+    if ! python3 -c 'import pathlib,sys; pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")' "$f" >/dev/null 2>&1; then
+        ok=0
+    else
+        first=''
+        IFS= read -r first < "$f" || :
+        case "$f" in
+            *.json)
+                check=json
+                python3 -m json.tool "$f" >/dev/null 2>&1 || ok=0
+                ;;
+            *.jsonc)
+                check=jsonc
+                timeout 5 opencode debug config >/dev/null 2>&1 || ok=0
+                ;;
+            *.sh)
+                check=bash
+                bash -n "$f" >/dev/null 2>&1 || ok=0
+                ;;
+            *.py)
+                check=python
+                python3 -c 'import pathlib,sys; p=sys.argv[1]; compile(pathlib.Path(p).read_text(encoding="utf-8"), p, "exec")' "$f" >/dev/null 2>&1 || ok=0
+                ;;
+            *)
+                if [[ "$first" == '#!'*bash* ]]; then
+                    check=bash
+                    bash -n "$f" >/dev/null 2>&1 || ok=0
+                fi
+                ;;
+        esac
+    fi
+    if (( ok )); then
+        printf 'config-check: OK %s (%s)\n' "$f" "$check"
+    else
+        printf 'config-check: FAIL %s (%s)\n' "$f" "$check"
+        result=2
+    fi
+done
+exit "$result"

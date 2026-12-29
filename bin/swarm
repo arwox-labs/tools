@@ -15,6 +15,8 @@ Usage: swarm <role> <args...>
        swarm card new|lint <args>
        swarm result <out-dir> <card-id> [--log FILE] [--card FILE]
        swarm doctor [--project DIR]
+       swarm land <card> --project DIR --message MSG [--dry-run]
+       swarm config-check <file>...
        swarm off|on
        swarm pilot bitrix on|off
        swarm shadow on|off
@@ -107,6 +109,8 @@ case "${1-}" in
     card) exec "$TOOLS/bin/swarm-card" "${@:2}" ;;
     result) exec "$TOOLS/bin/swarm-result" "${@:2}" ;;
     doctor) exec "$TOOLS/bin/swarm-doctor" "${@:2}" ;;
+    land) exec "$TOOLS/bin/swarm-land" "${@:2}" ;;
+    config-check) exec "$TOOLS/bin/swarm-config-check" "${@:2}" ;;
 esac
 
 for arg in "$@"; do

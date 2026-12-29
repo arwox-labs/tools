@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export GIT_LITERAL_PATHSPECS=1
+fail() { printf 'land: %s\n' "$2" >&2; exit "$1"; }
+usage() { fail 2 'usage: swarm-land <card> --project DIR --message MSG [--dry-run]'; }
+[[ $# -ge 1 ]] || usage
+card=$1; shift
+project= message= dry=0
+while (($#)); do
+  case $1 in
+    --project|--message)
+      [[ $# -ge 2 && -n $2 ]] || usage
+      if [[ $1 == --project ]]; then project=$2; else message=$2; fi
+      shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    *) usage ;;
+  esac
+done
+[[ -f $card && -n $project && -n $message ]] || usage
+card=$(realpath -e -- "$card") || usage
+project=$(realpath -e -- "$project") || usage
+[[ -d $project ]] || usage
+cd -- "$project"
+[[ $(git rev-parse --show-toplevel 2>/dev/null) == "$project" ]] || fail 2 'non-git project or non-root directory'
+branch=$(git symbolic-ref --quiet --short HEAD) || fail 2 'detached HEAD'
+[[ $branch == codex/* || $branch == claude/* ]] || fail 2 'wrong branch'
+head=$(git rev-parse HEAD) || fail 2 'missing HEAD'
+base_ref=origin/main
+base=$(git merge-base HEAD "$base_ref" 2>/dev/null) || {
+  base_ref=origin/master
+  base=$(git merge-base HEAD "$base_ref" 2>/dev/null) || fail 2 'missing base'
+}
+mapfile -t declared < <(awk '
+  /^## Files[[:space:]]*$/ { active=1; next }
+  active && /^## / { exit }
+  active { while (match($0, /`[^`]+`/)) {
+    p=substr($0,RSTART+1,RLENGTH-2); if (p ~ /^\//) print p
+    $0=substr($0,RSTART+RLENGTH)
+  }}' "$card")
+((${#declared[@]} >= 1 && ${#declared[@]} <= 3)) || fail 2 'expected 1-3 declared absolute paths'
+paths=()
+for p in "${declared[@]}"; do
+  resolved=$(realpath -m -- "$p") || fail 2 'invalid path'
+  [[ $resolved == "$project/"* ]] || fail 2 'path outside project'
+  [[ $p != *$'\n'* && -f $p && ! -L $p ]] || fail 2 'expected regular file'
+  paths+=("${resolved#"$project/"}")
+done
+expected=$(printf '%s\n' "${paths[@]}" | LC_ALL=C sort)
+[[ $(printf '%s\n' "${paths[@]}" | LC_ALL=C sort -u | wc -l) -eq ${#paths[@]} ]] || fail 2 'duplicate paths'
+staged() { git -c core.quotepath=false diff --cached --name-only --no-renames | LC_ALL=C sort; }
+index_hash() { git ls-files -s -- "${paths[@]}" | sha256sum; }
+work_hash() { sha256sum -- "${paths[@]}"; }
+initial_index=$(index_hash)
+initial_work=$(work_hash)
+[[ $(git rev-parse HEAD) == "$head" ]] || fail 3 'HEAD changed before staging'
+[[ $(index_hash) == "$initial_index" && $(work_hash) == "$initial_work" ]] || fail 3 'hash changed before staging'
+git add -- "${paths[@]}"
+[[ $(staged) == "$expected" ]] || fail 3 'staged paths differ from declared paths'
+indexed=$(index_hash)
+[[ $(work_hash) == "$initial_work" ]] || fail 3 'working-tree hash changed during staging'
+if ((dry)); then
+  printf 'land: path=%s\n' "${paths[@]}"
+  printf 'land: DRY-RUN paths=%s head=%s base=%s\n' "${#paths[@]}" "$head" "$base"
+  exit 0
+fi
+[[ $(git symbolic-ref --quiet --short HEAD) == "$branch" ]] || fail 3 'branch changed'
+[[ $(git rev-parse HEAD) == "$head" ]] || fail 3 'HEAD changed before commit'
+[[ $(git merge-base HEAD "$base_ref") == "$base" ]] || fail 3 'base changed'
+[[ $(staged) == "$expected" ]] || fail 3 'staged paths changed'
+[[ $(index_hash) == "$indexed" ]] || fail 3 'index hash changed'
+[[ $(work_hash) == "$initial_work" ]] || fail 3 'working-tree hash changed'
+git commit -m "$message" --no-status
+commit=$(git rev-parse HEAD)
+[[ $(git rev-parse "$commit^") == "$head" ]] || fail 3 'unexpected commit parent'
+[[ $(git symbolic-ref --quiet --short HEAD) == "$branch" ]] || fail 3 'branch changed before push'
+[[ $(git rev-parse HEAD) == "$commit" ]] || fail 3 'HEAD changed before push'
+git push origin "HEAD:refs/heads/$branch"
+printf 'land: commit=%s branch=%s\nrollback: git revert %s (push cannot be undone)\n' "$commit" "$branch" "$commit"
