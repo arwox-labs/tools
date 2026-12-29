@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -u
+base=/root/workspaces/tools/bin
+failed=0
+fail() { printf 'preflight: FAIL %s\n' "$*" >&2; failed=1; }
+if (( $# < 2 )); then
+    fail 'usage: swarm-preflight <role> <card> [--project DIR] [--out DIR] [--writable DIR]...'
+    exit 2
+fi
+role=$1 card=$2 project= out= project_set=0 out_set=0
+shift 2
+while (( $# )); do
+    case $1 in
+        --project|--out|--writable)
+            opt=$1
+            if (( $# < 2 )) || [[ $2 == --* || -z $2 ]]; then
+                fail "missing value: $opt"; shift; continue
+            fi
+            case $opt in
+                --project) project=$2; project_set=1 ;;
+                --out) out=$2; out_set=1 ;;
+                --writable)
+                    if [[ ! -d $2 ]]; then fail "writable directory not found: $2"; fi ;;
+            esac
+            shift 2 ;;
+        *) fail "unknown argument: $1"; shift ;;
+    esac
+done
+roles=$("$base/codex-role" --list) || { fail 'role list unavailable'; roles=; }
+if ! awk -v r="$role" '$1 == r { found=1 } END { exit !found }' <<<"$roles"; then
+    fail "unknown role: $role"
+fi
+bytes=0 task=
+if [[ ! -f $card || ! -r $card ]]; then
+    fail "card not readable: $card"
+else
+    bytes=$(wc -c < "$card") || fail 'card size unavailable'
+    limit=2500
+    case $role in plan|critic|designer) limit=2000 ;; esac
+    (( bytes <= limit )) || fail "card exceeds $limit bytes"
+    grep -q '^Goal:' "$card" || fail 'missing Goal:'
+    for section in Files Contract Checks Roadmap Prohibitions 'Fail condition'; do
+        grep -Eq "^## ${section}[[:space:]]*$" "$card" || fail "missing section: $section"
+    done
+    count=$(awk '/^## / {active=($0 ~ /^## Roadmap[[:space:]]*$/); next} active && /^- \[ \]/ {n++} END {print n+0}' "$card")
+    (( count >= 2 )) || fail 'Roadmap requires >=2 unchecked items'
+    case $role in
+        plan|critic|designer)
+            task=$(awk '/^Задача:/ {sub(/^Задача:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); if (length) {print; exit}}' "$card")
+            [[ -n $task ]] || fail 'missing non-empty Задача:'
+            for field in Evidence Validation Verification Proof Impact; do
+                grep -Eq "^${field}:[[:space:]]*[^[:space:]].*$" "$card" || fail "missing non-empty $field:"
+            done ;;
+    esac
+fi
+if (( project_set )); then
+    if [[ ! -d $project ]]; then fail "project directory not found: $project"
+    else
+        project_real=$(realpath -- "$project") || fail 'project resolution failed'
+        (cd -- "$project" && "$base/todo-gate" --roadmap-check) >/dev/null 2>&1 || fail 'roadmap-check failed'
+        case $role in
+            plan|critic|designer)
+                key=$(printf '%s\0%s' "$project_real" "$task" | sha256sum) || fail 'claim hash failed'
+                [[ ! -e /root/workspaces/tools/state/codex-role-astra/${key%% *}.claim ]] || fail 'claim_used' ;;
+        esac
+    fi
+fi
+if (( out_set )); then
+    if [[ -e $out ]]; then [[ -d $out ]] || fail "out is not a directory: $out"
+    else [[ -d $(dirname -- "$out") ]] || fail "out parent not found: $out"; fi
+fi
+(( failed == 0 )) || exit 2
+printf 'preflight: PASS role=%s card=%s bytes=%s\n' "$role" "$card" "$bytes"

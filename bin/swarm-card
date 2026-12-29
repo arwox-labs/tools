@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage() {
+    echo 'Usage: swarm-card new <role> <task-id> <out-file> | swarm-card lint <role> <card>' >&2
+    exit 2
+}
+[[ $# -ge 1 ]] || usage
+case "$1" in
+    lint)
+        [[ $# -eq 3 ]] || usage
+        exec "$(dirname "$0")/swarm-preflight" "$2" "$3"
+        ;;
+    new)
+        [[ $# -eq 4 ]] || usage
+        role=$2 task_id=$3 out=$4
+        if ! (set -o noclobber; cat > "$out" <<CARD
+# $task_id
+id: $task_id
+Role: $role
+Задача: $task_id
+
+Goal: Describe the required outcome.
+
+## Files
+List the allowed paths.
+
+## Contract
+Describe the required behavior.
+
+## Checks
+Describe the acceptance checks.
+
+## Roadmap
+- [ ] Implement the contract.
+- [ ] Verify the acceptance checks.
+
+## Prohibitions
+Stay within the allowed paths and scope.
+
+## Fail condition
+An acceptance check fails.
+CARD
+        ); then
+            echo "swarm-card: cannot create $out" >&2
+            exit 2
+        fi
+        case "$role" in
+            plan|critic|designer)
+                cat >> "$out" <<'CARD'
+
+Evidence: Replace with verified facts.
+Validation: Replace with the validation method.
+Verification: Replace with the verification method.
+Proof: Replace with supporting evidence.
+Impact: Confirm architecture preservation and describe rollback.
+CARD
+                ;;
+        esac
+        printf '%s\n' "$out"
+        ;;
+    *) usage ;;
+esac

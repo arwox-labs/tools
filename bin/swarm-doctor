@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Read-only, bounded workspace diagnostics.
+project=$PWD
+if (( $# )); then
+  if [[ $# != 2 || $1 != --project || ! -d $2 ]]; then
+    printf 'Usage: swarm-doctor [--project DIR]\n' >&2
+    exit 2
+  fi
+  project=$2
+fi
+state=/root/workspaces/tools/state
+for flag in swarm.off bitrixgpt-pilot.on qwen-shadow.on architect-gate.off; do
+  value=absent
+  [[ -e $state/$flag ]] && value=present
+  printf 'flags: %s=%s\n' "$flag" "$value"
+done
+roadmap=$(cd -- "$project" && timeout 0.6s /root/workspaces/tools/bin/todo-gate --roadmap-check 2>&1)
+rc=$?
+roadmap=${roadmap//$'\n'/; }
+printf 'roadmap: %s\n' "${roadmap:-unavailable (rc=$rc)}"
+count=0
+budget=$state/codex-role-budget/$(date +%Y%m%d).count
+[[ -r $budget ]] && read -r count < "$budget"
+printf 'budget: %s\n' "${count:-0}"
+if git -C "$project" rev-parse --git-dir >/dev/null 2>&1; then
+  branch=$(git -C "$project" symbolic-ref --quiet --short HEAD 2>/dev/null)
+  branch=${branch:-detached}
+  ahead=unknown behind=unknown
+  if delta=$(git -C "$project" rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null); then
+    read -r ahead behind <<< "$delta"
+  fi
+  changes=$(timeout 0.6s git --no-optional-locks -C "$project" status --porcelain 2>/dev/null)
+  rc=$?
+  uncommitted=0
+  if (( rc )); then uncommitted=unknown
+  elif [[ -n $changes ]]; then
+    while IFS= read -r line; do ((uncommitted+=1)); done <<< "$changes"
+  fi
+  printf 'git: branch=%s ahead=%s behind=%s uncommitted=%s\n' "$branch" "$ahead" "$behind" "$uncommitted"
+else
+  printf 'git: not a repository\n'
+fi
+python3 - <<'PY'
+import json
+path = '/etc/opencode/opencode.json'
+try:
+    with open(path, encoding='utf-8') as stream:
+        json.load(stream)
+    status = 'ok'
+except (OSError, ValueError, RecursionError):
+    status = 'bad'
+print(f'config: {path}={status}')
+PY
+if timeout 5 opencode debug config >/dev/null 2>&1; then
+  printf 'config: /root/.config/opencode/opencode.jsonc=ok\n'
+else
+  printf 'config: /root/.config/opencode/opencode.jsonc=bad\n'
+fi
+exit 0

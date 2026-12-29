@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fail() { printf 'result: %s\n' "$2"; exit "$1"; }
+[[ $# -ge 2 ]] || fail 2 'usage: swarm-result <out-dir> <card-id> [--log FILE] [--card FILE]'
+out_dir=$1; card_id=$2; shift 2
+log=; card=
+while (( $# )); do
+  [[ $# -ge 2 ]] || fail 2 'missing option value'
+  case $1 in --log) log=$2;; --card) card=$2;; *) fail 2 "unknown option: $1";; esac
+  shift 2
+done
+[[ -n $card_id ]] || fail 2 'empty card-id'
+shopt -s nullglob
+matches=()
+for file in "$out_dir"/results/*.result; do
+  [[ ${file##*/} == *"$card_id"* ]] && matches+=("$file")
+done
+if (( ${#matches[@]} > 1 )); then
+  printf 'result: ambiguous sources\n'; printf '%s\n' "${matches[@]}"; exit 3
+fi
+result=; runner=
+if (( ${#matches[@]} == 1 )); then
+  result=$(awk '/^RESULT / {line=$0} END {print line}' "${matches[0]}")
+  [[ -n $result ]] || fail 3 'missing RESULT line'
+  read -r tag name rc reason rest <<< "$result"
+  [[ $name != */* && -n $name ]] || fail 3 'invalid RESULT name'
+  log="$out_dir/$name.attempt.log"
+else
+  [[ -n $log && -f $log ]] || fail 2 'no source'
+fi
+if [[ -f $log ]]; then
+  runner=$(awk '/^RUNNER / {line=$0} END {print line}' "$log")
+fi
+field() {
+  local token
+  for token in $1; do
+    if [[ $token == "$2="* ]]; then printf '%s' "${token#*=}"; return; fi
+  done
+}
+if [[ -z $result ]]; then
+  [[ -n $runner ]] || fail 2 'no source'
+  rc=$(field "$runner" rc); reason=$(field "$runner" reason)
+fi
+[[ $rc =~ ^[0-9]+$ ]] || fail 3 'invalid rc'
+if [[ $rc == 29 ]]; then
+  case $reason in
+    daily_budget_exceeded) class=stop;;
+    parallel_budget_exceeded) class=defer;;
+    astra_question_used|quota_exhausted_requires_owner_limit) class=new_task;;
+    *) class=raw;;
+  esac
+  fail 29 "rc=29 reason=$reason class=$class"
+fi
+[[ $rc == 0 ]] || fail 1 "rc=$rc reason=$reason flags=$runner"
+artifact=$(field "${result:-$runner}" out)
+[[ -n $artifact && $artifact != none && -f $artifact ]] || fail 3 'missing artifact'
+root=$(realpath -e -- "$out_dir") || fail 3 'invalid out-dir'
+resolved=$(realpath -e -- "$artifact") || fail 3 'invalid artifact'
+[[ $resolved == "$root/"* && ${resolved##*/} == *"$card_id"* ]] || fail 3 'artifact scope mismatch'
+[[ -n $runner ]] || fail 3 'missing RUNNER line'
+if [[ -n $card ]]; then
+  [[ -f $card ]] || fail 3 'missing card'
+  digest=$(sha256sum -- "$card"); digest=${digest%% *}
+  [[ $(field "$runner" atom_sha) == "$digest" ]] || fail 3 'atom_sha mismatch'
+fi
+reused=
+if [[ $(field "$runner" reused) == 1 ]]; then
+  reused=' reused=1'
+else
+  digest=$(sha256sum /root/workspaces/tools/bin/codex-role); digest=${digest%% *}
+  [[ $(field "$runner" runner_sha) == "$digest" ]] || fail 3 'runner_sha mismatch'
+fi
+printf 'result: pass rc=0 out=%s%s\n' "$artifact" "$reused"

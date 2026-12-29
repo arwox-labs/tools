@@ -11,6 +11,10 @@ usage() {
 Usage: swarm <role> <args...>
        swarm --list
        swarm wave <args...>
+       swarm preflight <role> <card> [opts]
+       swarm card new|lint <args>
+       swarm result <out-dir> <card-id> [--log FILE] [--card FILE]
+       swarm doctor [--project DIR]
        swarm off|on
        swarm pilot bitrix on|off
        swarm shadow on|off
@@ -97,6 +101,13 @@ if [[ -e "$FLAG" ]]; then
     echo 'swarm: disabled by kill-switch (state/swarm.off)' >&2
     exit 2
 fi
+
+case "${1-}" in
+    preflight) exec "$TOOLS/bin/swarm-preflight" "${@:2}" ;;
+    card) exec "$TOOLS/bin/swarm-card" "${@:2}" ;;
+    result) exec "$TOOLS/bin/swarm-result" "${@:2}" ;;
+    doctor) exec "$TOOLS/bin/swarm-doctor" "${@:2}" ;;
+esac
 
 for arg in "$@"; do
     if [[ "$arg" == *bitrix/* && ! -e "$PILOT_FLAG" ]]; then
