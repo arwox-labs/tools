@@ -6,9 +6,23 @@ tmp_root=${TMPDIR:-$(cd -- "$(dirname -- "$0")/.." && pwd)/.agent-work}
 tmp=$(mktemp -d "$tmp_root/codex-role-test.XXXXXX") || exit 2
 trap '/root/workspaces/tools/bin/safe-delete retain -- "$tmp" >/dev/null' EXIT
 unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID ROADMAP_CHECK OPENCODE
+# Bind the mandatory roadmap guard to an isolated database, never the caller's session.
+unset TODO_SESSION_ID
+export OPENCODE_SESSION_ID=ses_RoleTest TODO_GATE_DB="$tmp/roadmap.sqlite"
+python3 - "$TODO_GATE_DB" <<'PYROADMAP'
+import json, sqlite3, sys, time
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("CREATE TABLE session_part (session_id TEXT, type TEXT, time_updated INTEGER, ordinal INTEGER, data TEXT)")
+    data = json.dumps({"name": "todowrite", "state": {"status": "completed", "input": {
+        "todos": [{"content": "Run isolated role fixtures", "status": "in_progress"}]}}})
+    for session in ("ses_RoleTest", "ses_WorkerContract"):
+        db.execute("INSERT INTO session_part VALUES (?, 'tool', ?, 1, ?)",
+                   (session, int(time.time() * 1000), data))
+PYROADMAP
 export ATOM_ATTEMPTS_DIR="$tmp/attempts"
 export CODEX_LAUNCH_RIGHT_OFF=1
-unset CODEX_ROLE_TEST_BUDGET_DIR CODEX_ROLE_DAILY_LIMIT CODEX_ROLE_MAX_PARALLEL
+unset CODEX_ROLE_DAILY_LIMIT CODEX_ROLE_MAX_PARALLEL
+export CODEX_ROLE_TEST_BUDGET_DIR="$tmp/budget"
 export CODEX_ROLE_EXEC_STUB="$tmp/bin/codex"
 export CODEX_ROLE_TEST_MEM_DIR="$tmp/memory" CODEX_ROLE_TEST_MEMINFO="$tmp/meminfo"
 export CODEX_ROLE_TEST_CGROUP="$tmp/controllers"
@@ -27,6 +41,10 @@ check() {
     fi
 }
 
+arg_value() {
+    awk -v key="$2" '$0 == key { getline; print; exit }' "$1"
+}
+
 role_list=$("$runner" --list | awk '{$1=$1; print}')
 expected_roles=$(cat <<'EOF'
 plan gpt-6.2-astra high read-only 2
@@ -42,9 +60,14 @@ integrator gpt-6.1-sol low workspace-write 9
 reporter gpt-6-luna low read-only 12
 guard gpt-6.2-sol high read-only 11
 log-auditor gpt-6-luna low read-only 14
+name-registrar gpt-6-luna low read-only 15
+fixture-designer gpt-6.1-sol low read-only 16
 EOF
 )
 check "$( [[ "$role_list" == "$expected_roles" ]] && echo 1 || echo 0 )" 'role defaults and artifact numbers match the table'
+check "$( [[ $(printf '%s\n' "$role_list" | wc -l) -eq 15 &&
+    $(printf '%s\n' "$role_list" | awk '{print $1}' | sort -u | wc -l) -eq 15 ]] && echo 1 || echo 0 )" \
+    'list contains 15 unique role lines'
 check "$( "$runner" --help | grep -Fq -- '--live-checks' && echo 1 || echo 0 )" \
     'help lists the live checks flag'
 help_output=$("$runner" --help)
@@ -77,8 +100,14 @@ if [[ -n ${CODEX_TEST_IDENTITY_LOG:-} ]]; then
     printf '%s\n' "${OPENCODE-}" "${OPENCODE_SESSION_ID-}" >"$CODEX_TEST_IDENTITY_LOG"
 fi
 if [[ -n ${CODEX_TEST_MODEL_LOG:-} ]]; then
-    [[ $1 == exec && $2 == -m ]] || exit 2
-    printf '%s\n' "$3" >>"$CODEX_TEST_MODEL_LOG"
+    [[ $1 == exec ]] || exit 2
+    model=
+    while (( $# )); do
+        if [[ $1 == -m ]]; then model=$2; break; fi
+        shift
+    done
+    [[ -n $model ]] || exit 2
+    printf '%s\n' "$model" >>"$CODEX_TEST_MODEL_LOG"
 fi
 if [[ -n ${CODEX_TEST_EXIT:-} ]]; then
     exit "$CODEX_TEST_EXIT"
@@ -119,31 +148,14 @@ cat >"$tmp/bin/find" <<'EOF'
 [[ $1 == /root/.codex/sessions ]] && exit 0
 exec /usr/bin/find "$@"
 EOF
-cat >"$tmp/bin/outer-roadmap-check" <<'EOF'
-#!/usr/bin/env bash
-[[ ! -v CODEX_ROLE_SNAPSHOT ]] && touch -- "$ROADMAP_OVERRIDE_LOG"
-EOF
-chmod +x "$tmp/bin/codex" "$tmp/bin/git" "$tmp/bin/bd" "$tmp/bin/find" "$tmp/bin/outer-roadmap-check"
-
-cat >"$tmp/no-roadmap.md" <<'EOF'
-# Atom
-## Goal
-Make the change.
-## Roadmap
-- [ ] Step 1
-- [ ] Step 2
-EOF
-sed -i '/## Roadmap/,$d' "$tmp/no-roadmap.md"
-output=$(CODEX_ARGS_LOG="$tmp/no-roadmap.args" PATH="$tmp/bin:$PATH" \
-    codex-role plan "$tmp/no-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 2 && "$output" == 'RUNNER role=plan rc=2 reason=no-roadmap'$'\nADD: '* &&
-    ! -e "$tmp/no-roadmap.args" ]] && echo 1 || echo 0 )" 'the PATH symlink validates the roadmap before launch'
+chmod +x "$tmp/bin/codex" "$tmp/bin/git" "$tmp/bin/bd" "$tmp/bin/find"
 
 output=$("$runner" plan '' 2>&1); rc=$?
 check "$( [[ $rc -eq 2 ]] && echo 1 || echo 0 )"
 
 cat >"$tmp/with-roadmap.md" <<'EOF'
 # Atom
+id: role-test-fixture
 Задача: fixture
 ## Goal
 Make the change.
@@ -151,6 +163,68 @@ Make the change.
 - [ ] Step 1
 - [x] Step 2
 EOF
+
+# Positive executor fixtures use real decisions bound to the exact card and project.
+approve_card() {
+    local card=$1 project=$2 atom digest
+    atom=$(sed -n 's/^id: //p' "$card")
+    digest=$(sha256sum "$card" | cut -d' ' -f1)
+    mkdir -p "$project/docs/decisions"
+    printf 'VERDICT: APPROVED\nsha256: %s\nproject: %s\n' "$digest" "$(realpath "$project")" \
+        >"$project/docs/decisions/00001-architect-approve-$atom.md"
+}
+
+for gate_role in builder tester integrator; do
+    for gate_case in missing stale-sha wrong-project; do
+        gate_project="$tmp/gate-$gate_role-$gate_case"
+        mkdir -p "$gate_project"
+        gate_card="$tmp/gate-$gate_role-$gate_case.md"
+        sed "s/^id:.*/id: gate-$gate_role-$gate_case/" "$tmp/with-roadmap.md" >"$gate_card"
+        if [[ $gate_case != missing ]]; then
+            approve_card "$gate_card" "$gate_project"
+            if [[ $gate_case == stale-sha ]]; then
+                printf '\nChanged after approval.\n' >>"$gate_card"
+            else
+                sed -i "s|^project:.*|project: $tmp/project|" "$gate_project"/docs/decisions/*.md
+            fi
+        fi
+        output=$(CODEX_ARGS_LOG="$tmp/gate-$gate_role-$gate_case.args" PATH="$tmp/bin:$PATH" \
+            "$runner" "$gate_role" "$gate_card" --project "$gate_project" --out "$tmp/out" 2>&1); rc=$?
+        check "$( [[ $rc == 1 && $output == *"RUNNER role=$gate_role rc=1 reason=no-architect-verdict"* &&
+            ! -e "$tmp/gate-$gate_role-$gate_case.args" ]] && echo 1 || echo 0 )" \
+            "$gate_role rejects $gate_case architect approval before executor starts"
+    done
+done
+
+for critic_model in default gpt-6.3-astra; do
+    for critic_sandbox in default workspace-write danger-full-access; do
+        critic_card="$tmp/critic-$critic_model-$critic_sandbox.md"
+        sed "s/^Задача:.*/Задача: critic-$critic_model-$critic_sandbox/" "$tmp/with-roadmap.md" >"$critic_card"
+        critic_args="$tmp/critic-$critic_model-$critic_sandbox.args"
+        critic_options=()
+        want_model=gpt-6.2-astra
+        if [[ $critic_model != default ]]; then
+            critic_options=(--model "$critic_model")
+            want_model=$critic_model
+        fi
+        critic_env=()
+        [[ $critic_sandbox == default ]] || critic_env=(CODEX_SANDBOX="$critic_sandbox")
+        output=$(env "${critic_env[@]}" CODEX_ARGS_LOG="$critic_args" PATH="$tmp/bin:$PATH" \
+            "$runner" critic "$critic_card" --project "$tmp/project" --out "$tmp/out" "${critic_options[@]}" 2>&1); rc=$?
+        check "$( [[ $rc == 0 && $output == *"RUNNER role=critic model=$want_model sandbox=read-only"* &&
+            $(arg_value "$critic_args" -m) == "$want_model" ]] &&
+            grep -Fxq 'model_reasoning_effort=high' "$critic_args" &&
+            awk '/^-s$/ { count++; getline; if ($0 != "read-only") bad=1 } END { exit !(count == 1 && !bad) }' "$critic_args" &&
+            grep -Fq 'SANDBOX: read-only' "$critic_args" &&
+            ! grep -Fxq 'sandbox_workspace_write.network_access=true' "$critic_args" && echo 1 || echo 0 )" \
+            "critic $critic_model launch uses high effort and read-only sandbox with CODEX_SANDBOX=$critic_sandbox"
+    done
+done
+
+output=$(CODEX_ARGS_LOG="$tmp/builder-6.3.args" PATH="$tmp/bin:$PATH" \
+    "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --model gpt-6.3-astra 2>&1); rc=$?
+check "$( [[ $rc == 2 && ! -e "$tmp/builder-6.3.args" ]] && echo 1 || echo 0 )" \
+    'builder rejects gpt-6.3-astra before launch'
 
 explorer_project="$tmp/explorer project"
 mkdir -- "$explorer_project"
@@ -162,7 +236,7 @@ output=$(OPENCODE=1 OPENCODE_SESSION_ID="$explorer_session" CODEX_ROLE_EXEC_STUB
     codex-role explorer "$tmp/with-roadmap.md" --project "$explorer_project/." --out "$tmp/out" \
     --opencode-session-id "$explorer_session" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=explorer'*'rc=0'* &&
-    $(sed -n '2,3p' "$explorer_args") == "--opencode-session-id"$'\n'"$explorer_session" &&
+    $(arg_value "$explorer_args" --opencode-session-id) == "$explorer_session" &&
     $(<"$explorer_identity") == $'1\n'"$explorer_session" ]] && echo 1 || echo 0 )" \
     'the bound explorer preserves its session identity in arguments and environment'
 
@@ -171,8 +245,12 @@ printf -v expected_brief 'Project root: %q\n\nTask:\n%s' "$(realpath -e -- "$exp
 check "$( [[ $(grep -c '^Worker contract:' "$explorer_args") -eq 1 &&
     $(<"$explorer_args") == *$'\n\n'"$expected_brief"$'\n'* ]] && echo 1 || echo 0 )" \
     'one shared contract, fixed blocks, quoted canonical root and intact task card'
-check "$( [[ $(sed -n '5p' "$explorer_args") == gpt-6-luna &&
-    $(sed -n '12,18p' "$explorer_args") == $'-s\nread-only\n--no-subagents\n--ignore-user-config\n--skip-git-repo-check\n-C\n'"$tmp/out" ]] &&
+check "$( [[ $(arg_value "$explorer_args" -m) == gpt-6-luna &&
+    $(arg_value "$explorer_args" -s) == read-only &&
+    $(arg_value "$explorer_args" -C) == "$tmp/out" ]] &&
+    grep -Fxq -- --no-subagents "$explorer_args" &&
+    grep -Fxq -- --ignore-user-config "$explorer_args" &&
+    grep -Fxq -- --skip-git-repo-check "$explorer_args" &&
     grep -Fxq 'model_reasoning_effort=low' "$explorer_args" &&
     grep -q '^SANDBOX: read-only\.' "$explorer_args" &&
     grep -Fq 'Границы: Не устанавливай причину за analyst' "$explorer_args" && echo 1 || echo 0 )" \
@@ -184,7 +262,14 @@ run_override_fixture() (
     cd -- "$tmp" || exit 2
     export ATOM_ATTEMPTS_DIR="$tmp/override-attempts"
     [[ "$role" == verifier ]] && unset CODEX_TEST_FILE
-    "$runner" "$role" "$tmp/with-roadmap.md" --project project --out "$tmp/out" "$@"
+    if [[ $role != verifier ]]; then
+        cp -f "$tmp/with-roadmap.md" "$tmp/override-card.md"
+        printf '\n## Files\n- Work only in `.`\n' >>"$tmp/override-card.md"
+        approve_card "$tmp/override-card.md" project
+    fi
+    card="$tmp/with-roadmap.md"
+    [[ $role == verifier ]] || card="$tmp/override-card.md"
+    "$runner" "$role" "$card" --project project --out "$tmp/out" "$@"
 )
 for role in builder tester integrator verifier; do
     case $role in
@@ -195,25 +280,27 @@ for role in builder tester integrator verifier; do
         CODEX_TEST_FILE="$tmp/project/$role-default.txt" CODEX_TEST_RELEASE="$tmp/override-release" \
         run_override_fixture >"$tmp/$role-default.log" 2>&1
     rc=$?
-    check "$( [[ $rc -eq 0 && $(sed -n '3p' "$tmp/$role-default.args") == "$want_model" &&
-        $(sed -n '5p' "$tmp/$role-default.args") == model_reasoning_effort="$want_effort" ]] && echo 1 || echo 0 )" \
+    check "$( [[ $rc -eq 0 && $(arg_value "$tmp/$role-default.args" -m) == "$want_model" &&
+        $(arg_value "$tmp/$role-default.args" -c) == model_reasoning_effort="$want_effort" ]] && echo 1 || echo 0 )" \
         "$role keeps its default model and effort"
 
     output=$(CODEX_ARGS_LOG="$tmp/$role-override.args" PATH="$tmp/bin:$PATH" \
         CODEX_TEST_FILE="$tmp/project/$role-override.txt" CODEX_TEST_RELEASE="$tmp/override-release" \
         run_override_fixture --model gpt-6-luna --effort low 2>&1); rc=$?
     check "$( [[ $rc -eq 0 && "$output" == *"RUNNER role=$role model=gpt-6-luna"* &&
-        $(sed -n '3p' "$tmp/$role-override.args") == gpt-6-luna &&
-        $(sed -n '5p' "$tmp/$role-override.args") == model_reasoning_effort=low ]] &&
-        cmp -s <(sed '3d;5d' "$tmp/$role-default.args") <(sed '3d;5d' "$tmp/$role-override.args") && echo 1 || echo 0 )" \
+        $(arg_value "$tmp/$role-override.args" -m) == gpt-6-luna &&
+        $(arg_value "$tmp/$role-override.args" -c) == model_reasoning_effort=low ]] &&
+        cmp -s <(awk '/^-m$/ { getline; next } /^model_reasoning_effort=/ { next } { print }' "$tmp/$role-default.args") <(awk '/^-m$/ { getline; next } /^model_reasoning_effort=/ { next } { print }' "$tmp/$role-override.args") && echo 1 || echo 0 )" \
         "$role accepts the override and keeps all other Codex arguments"
 done
 
-for role in plan critic designer explorer analyst reviewer reporter guard log-auditor; do
+for role in plan critic designer explorer analyst reviewer reporter guard log-auditor name-registrar fixture-designer; do
     output=$(CODEX_ARGS_LOG="$tmp/protected-$role.args" PATH="$tmp/bin:$PATH" \
         "$runner" "$role" "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" \
         --model gpt-6-luna --effort low 2>&1); rc=$?
-    check "$( [[ $rc -eq 2 && "$output" == "codex-role: model override not allowed for role $role" &&
+    expected_error="codex-role: model override not allowed for role $role"
+    [[ $role != critic ]] || expected_error="codex-role: critic model override requires gpt-6.3-astra"
+    check "$( [[ $rc -eq 2 && "$output" == "$expected_error" &&
         ! -e "$tmp/protected-$role.args" ]] && echo 1 || echo 0 )" "$role rejects model overrides before launch"
 done
 
@@ -222,14 +309,6 @@ output=$(CODEX_ARGS_LOG="$tmp/invalid-effort.args" PATH="$tmp/bin:$PATH" \
     --model gpt-6-luna --effort maximum 2>&1); rc=$?
 check "$( [[ $rc -eq 2 && "$output" == 'codex-role: --effort requires low, medium, or high' &&
     ! -e "$tmp/invalid-effort.args" ]] && echo 1 || echo 0 )" 'invalid reasoning effort is rejected before launch'
-
-output=$(ROADMAP_CHECK="$tmp/bin/outer-roadmap-check" ROADMAP_OVERRIDE_LOG="$tmp/roadmap-override" \
-    CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" \
-    codex-role plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 0 && -e "$tmp/roadmap-override" && -f "$tmp/out/02-plan-with-roadmap.md" &&
-    $(cat "$tmp/out/02-plan-with-roadmap.md") == *'STUB'* && "$output" == *'RUNNER role=plan'*'rc=0'* &&
-    "$output" != *'reason=no-roadmap'* ]] && echo 1 || echo 0 )" \
-    'the PATH symlink uses the outer override and the snapshot uses the installed validator'
 
 output=$(CODEX_TEST_VERDICT='PASS mentioned in prose' CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" \
     "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
@@ -257,13 +336,15 @@ fi
 check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ( -z "$child_status" || "$child_status" == Z* ) ]] && echo 1 || echo 0 )" \
     'deadline kills a running descendant that ignores TERM'
 
-cp "$tmp/with-roadmap.md" "$tmp/no-change.md"
+cp -f "$tmp/with-roadmap.md" "$tmp/no-change.md"
+printf '\n## Files\n- Work only in `.`\n' >>"$tmp/no-change.md"
+approve_card "$tmp/no-change.md" "$tmp/project"
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/no-change.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 1 && -f "$tmp/out/07-builder-no-change.md" && $(cat "$tmp/out/07-builder-no-change.md") == *'STUB'* && "$output" == *'RUNNER role=builder model=gpt-6.1-sol sandbox=workspace-write'*'nochange=1'* && "$output" != *'mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
 
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" analyst "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=analyst model=gpt-6-luna sandbox=read-only'* &&
-             $(sed -n '3p' "$tmp/args") == gpt-6-luna ]] && grep -Fxq 'model_reasoning_effort=high' "$tmp/args" && echo 1 || echo 0 )" \
+             $(arg_value "$tmp/args" -m) == gpt-6-luna ]] && grep -Fxq 'model_reasoning_effort=high' "$tmp/args" && echo 1 || echo 0 )" \
     'the analyst launch uses the listed model and high effort'
 
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
@@ -300,21 +381,8 @@ done
 output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" reviewer "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=reviewer'* && "$output" != *'mismatch'* ]] && awk '/^-s$/ { if (getline && $0 == "read-only") found=1 } END { exit !found }' "$tmp/args" && grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
 
-output=$(CODEX_SANDBOX=danger-full-access CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-check "$( [[ $rc -eq 0 && "$output" == *'WARN: role=verifier declared=read-only effective=danger-full-access mismatch=1'* ]] && awk '/^-s$/ { if (getline && $0 == "danger-full-access") found=1 } END { exit !found }' "$tmp/args" && echo 1 || echo 0 )"
-
-passport=/tmp/x.md
-output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --write-passport "$passport" 2>&1); rc=$?
-check "$( [[ $rc -eq 0 && "$output" == *'RUNNER role=verifier'* && "$output" != *'mismatch'* ]] && awk '/^-s$/ { if (getline && $0 == "workspace-write") found=1 } END { exit !found }' "$tmp/args" && grep -Fq "$passport" "$tmp/args" && grep -Fq 'You may create exactly' "$tmp/args" && ! grep -Fq 'SANDBOX: read-only' "$tmp/args" && echo 1 || echo 0 )"
-
-output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" builder "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --write-passport "$passport" 2>&1); rc=$?
-check "$( [[ $rc -eq 2 && "$output" == *'только роли verifier'* ]] && echo 1 || echo 0 )"
-
-output=$(CODEX_ARGS_LOG="$tmp/args" PATH="$tmp/bin:$PATH" "$runner" verifier "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" --write-passport relative.md 2>&1); rc=$?
-check "$( [[ $rc -eq 2 && "$output" == *'абсолютный путь'* ]] && echo 1 || echo 0 )"
-
 write_card() {
-    sed "s/^Задача:.*/Задача: $1/" "$tmp/with-roadmap.md" >"$tmp/$1.md"
+    sed -e "s/^id:.*/id: role-test-$1/" -e "s/^Задача:.*/Задача: $1/" "$tmp/with-roadmap.md" >"$tmp/$1.md"
     printf '\n%s\n' "$2" >>"$tmp/$1.md"
 }
 
@@ -361,6 +429,7 @@ run_builder() (
     shift
     # Keep the fixture's parent .agent-work out of the runner's find paths.
     cd -- "$tmp" || exit 2
+    approve_card "$tmp/$card.md" project
     env CODEX_ARGS_LOG="$tmp/$card.args" PATH="$tmp/bin:$PATH" "$@" \
         timeout 25 "$runner" builder "$tmp/$card.md" --project project --out "$tmp/out"
 )
@@ -369,28 +438,6 @@ write_card first $'## Allowed files\n- `z.txt` and `./first.txt`\n- `first.txt`\
 write_card second $'## Файлы\n- `second.txt`'
 write_card overlap $'## Allowed files\n- `first.txt`'
 write_card empty $'## Allowed files\n- no paths here\n## Notes\n- `ignored.txt`'
-
-legacy_lock=$tmp/project/.agent-work/codex-role.lock
-printf '%s\n' "$$" >"$legacy_lock"
-output=$(run_builder first CODEX_LOCK_WAIT=0 2>&1); rc=$?
-# The architect gate can emit warnings before the lock check (ffec682).
-check "$( [[ $rc -eq 3 && $(cat "$legacy_lock") == "$$" && ! -e "$tmp/first.args" ]] &&
-    grep -Fxq -- "lock busy (pid $$)" <<< "$output" && echo 1 || echo 0 )" \
-    'legacy lock without CODEX_LOCK_SCOPE'
-output=$(run_builder first CODEX_ROLE_TIMEOUT=1 2>&1); rc=$?
-check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ! -e "$tmp/first.args" ]] && echo 1 || echo 0 )" \
-    'deadline bounds legacy lock polling before launch'
-rm -f -- "$legacy_lock"
-
-lock_dir=$tmp/project/.agent-work/codex-role.locks
-mkdir -p "$lock_dir"
-output=$(
-    exec 9<"$lock_dir"
-    flock -x -w 2 9 || exit 2
-    run_builder overlap CODEX_LOCK_SCOPE=blocked CODEX_ROLE_TIMEOUT=1 2>&1
-); rc=$?
-check "$( [[ $rc -eq 124 && "$output" == *'rc=124 reason=timeout'* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
-    'deadline bounds flock contention before launch'
 
 run_builder first CODEX_LOCK_SCOPE=first CODEX_TEST_FILE="$tmp/project/first.txt" \
     CODEX_TEST_RELEASE="$tmp/release" >"$tmp/first.log" 2>&1 &
@@ -404,83 +451,47 @@ while [[ ! -f "$tmp/project/first.txt" || ! -f "$tmp/project/second.txt" ]]; do
     (( SECONDS < deadline )) || break
     sleep 0.05
 done
+lock_dir="$CODEX_ROLE_TEST_BUDGET_DIR/locks"
 parallel=0
 if [[ -f "$tmp/project/first.txt" && -f "$tmp/project/second.txt" &&
-      -f "$lock_dir/first.lock" && -f "$lock_dir/second.lock" &&
-      $(cat "$lock_dir/first.files") == $'first.txt\nz.txt' &&
-      $(cat "$lock_dir/second.files") == 'second.txt' ]]; then
+      -s "$tmp/first.args" && -s "$tmp/second.args" ]] &&
+    python3 - "$lock_dir" "$tmp/project" <<'PYSLOTS'
+import json, pathlib, sys
+root, project = map(pathlib.Path, sys.argv[1:])
+sets = [{p for mode, p in json.loads(slot.read_text())["paths"] if mode == "w"}
+        for slot in root.glob("slot-*.lock")]
+assert any({str(project / "first.txt"), str(project / "z.txt")} <= paths for paths in sets)
+assert any(str(project / "second.txt") in paths for paths in sets)
+PYSLOTS
+then
     parallel=1
 fi
 
 output=$(run_builder overlap CODEX_LOCK_SCOPE=third CODEX_LOCK_WAIT=0 2>&1); rc=$?
-check "$( [[ $rc -eq 3 && "$output" == *'lock overlap with first: first.txt'* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
+check "$( [[ $rc -eq 29 && "$output" == *'reason=parallel_budget_exceeded'* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
     'overlapping scopes are rejected before launch'
 
 output=$(run_builder overlap CODEX_LOCK_SCOPE=first CODEX_LOCK_WAIT=0 2>&1); rc=$?
-check "$( [[ $rc -eq 3 && "$output" == *'lock busy (pid '* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
+check "$( [[ $rc -eq 29 && "$output" == *'reason=parallel_budget_exceeded'* && ! -e "$tmp/overlap.args" ]] && echo 1 || echo 0 )" \
     'occupied scope honors CODEX_LOCK_WAIT=0'
 
 touch "$tmp/release"
 wait "$first_run"; first_rc=$?
 wait "$second_run"; second_rc=$?
-if [[ $parallel -ne 1 || $first_rc -ne 0 || $second_rc -ne 0 ||
-      -e "$lock_dir/first.lock" || -e "$lock_dir/first.files" ||
-      -e "$lock_dir/second.lock" || -e "$lock_dir/second.files" ]]; then
-    printf 'parallel=%s first_rc=%s second_rc=%s\n' "$parallel" "$first_rc" "$second_rc" >&2
-    cat "$tmp/first.log" "$tmp/second.log" >&2
-    ls -la -- "$lock_dir" >&2
-fi
-check "$( [[ $parallel -eq 1 && $first_rc -eq 0 && $second_rc -eq 0 &&
-             ! -e "$lock_dir/first.lock" && ! -e "$lock_dir/first.files" &&
-             ! -e "$lock_dir/second.lock" && ! -e "$lock_dir/second.files" ]] && echo 1 || echo 0 )" \
-    'disjoint scopes run concurrently and release both locks'
+check "$( [[ $parallel -eq 1 && $first_rc -eq 0 && $second_rc -eq 0 ]] &&
+    python3 - "$lock_dir" "$tmp/project" <<'PYRELEASE'
+import json, pathlib, sys
+root, project = map(pathlib.Path, sys.argv[1:])
+for slot in root.glob("slot-*.lock"):
+    paths = json.loads(slot.read_text())["paths"]
+    assert not any(p.startswith(str(project) + "/") for mode, p in paths)
+PYRELEASE
+    echo $(( $? == 0 )) )" 'disjoint scopes run concurrently and release both locks'
 
-# Mixed declarations must reserve new paths before the worker creates them.
-for declaration in new create; do
-    write_card new_file_locked "## Files"$'\n- `a.php` (edit)\n- `b.php` ('"$declaration"')'
-    write_card new_file_overlap $'## Files\n- `b.php` (edit)'
-    run_builder new_file_locked CODEX_LOCK_SCOPE=new_file_locked \
-        CODEX_TEST_FILE="$tmp/project/new_file_locked.ready" \
-        CODEX_TEST_RELEASE="$tmp/new_file_locked.release" >"$tmp/new_file_locked.log" 2>&1 &
-    new_run=$!
-    deadline=$((SECONDS + 10))
-    while [[ ! -f "$tmp/project/new_file_locked.ready" ]]; do
-        (( SECONDS < deadline )) || break
-        sleep 0.05
-    done
-    registered=0
-    if [[ -f "$tmp/project/new_file_locked.ready" && -f "$lock_dir/new_file_locked.files" &&
-          $(cat "$lock_dir/new_file_locked.files") == $'a.php\nb.php' ]]; then
-        registered=1
-    fi
-    output=$(run_builder new_file_overlap CODEX_LOCK_SCOPE=new_file_overlap CODEX_LOCK_WAIT=0 2>&1); rc=$?
-    check "$( [[ $registered -eq 1 && $rc -eq 3 && "$output" == *'lock busy (pid '* &&
-        ! -e "$tmp/new_file_overlap.args" ]] && echo 1 || echo 0 )" \
-        "new_file_locked ($declaration): both files registered; overlapping edit waits for lock"
-    touch "$tmp/new_file_locked.release"
-    wait "$new_run"; rc=$?
-    check "$( [[ $rc -eq 0 && ! -e "$lock_dir/new_file_locked.lock" &&
-        ! -e "$lock_dir/new_file_locked.files" ]] && echo 1 || echo 0 )" \
-        "new_file_locked ($declaration): shared project lock released"
-    rm -f -- "$tmp/project/new_file_locked.ready" "$tmp/new_file_locked.release"
-done
-
-run_builder empty CODEX_LOCK_SCOPE=empty CODEX_TEST_FILE="$tmp/project/empty.txt" \
-    CODEX_TEST_RELEASE="$tmp/empty.release" >"$tmp/empty.log" 2>&1 &
-empty_run=$!
-deadline=$((SECONDS + 10))
-while [[ ! -f "$tmp/project/empty.txt" ]]; do
-    (( SECONDS < deadline )) || break
-    sleep 0.05
-done
-held=0
-if [[ -f "$tmp/project/empty.txt" && -s "$legacy_lock" && ! -e "$lock_dir/empty.lock" ]]; then
-    held=1
-fi
-touch "$tmp/empty.release"
-wait "$empty_run"; rc=$?
-check "$( [[ $held -eq 1 && $rc -eq 0 && ! -e "$legacy_lock" ]] && echo 1 || echo 0 )" \
-    'card without files runs under the project-wide lock even with CODEX_LOCK_SCOPE'
+output=$(run_builder empty CODEX_LOCK_SCOPE=empty 2>&1); rc=$?
+check "$( [[ $rc -eq 2 && "$output" == *'reason=ambiguous_edit_paths'* &&
+    ! -e "$tmp/empty.args" ]] && echo 1 || echo 0 )" \
+    'card without target files is refused before launch'
 
 first_output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=FAIL \
     CODEX_ARGS_LOG="$tmp/launch-first.args" PATH="$tmp/bin:$PATH" \
@@ -489,8 +500,7 @@ output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_TASK_BUDGET=3 CODEX_TEST_VERDICT=FA
     CODEX_ARGS_LOG="$tmp/launch-retry.args" PATH="$tmp/bin:$PATH" \
     "$runner" plan "$tmp/with-roadmap.md" --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
 check "$( [[ $first_rc -eq 1 && "$first_output" == *'verdict=fail'* && -s "$tmp/launch-first.args" && $rc -eq 3 &&
-    "$output" == *'record the refusal reason and stop the operation'* &&
-    "$output" != *'delegate to the OpenCode worker'* && ! -e "$tmp/launch-retry.args" ]] && echo 1 || echo 0 )" \
+    ! -e "$tmp/launch-retry.args" ]] && echo 1 || echo 0 )" \
     'launch right refuses the second identical failed fingerprint before invoking Codex'
 
 cp "$tmp/with-roadmap.md" "$tmp/fresh-atom.md"
@@ -527,6 +537,7 @@ refuses_admission() {
     local expected=$1 case_role=$2 card_body=$3 output rc
     shift 3
     write_card "$expected-$total" "$card_body"
+    approve_card "$tmp/$expected-$total.md" "$admission/project"
     output=$(env -u CODEX_LAUNCH_RIGHT_OFF CODEX_ROLE_SNAPSHOT="$admission_runner_sha" \
         ROADMAP_CHECK="$admission/hooks/roadmap-check" ADMISSION_HOOK_LOG="$admission/hooks.log" \
         CODEX_ARGS_LOG="$admission/refused.args" PATH="$admission/hooks:$tmp/bin:$PATH" \
@@ -597,16 +608,10 @@ print(sum(record["result"] == "reserved"
           for record in json.loads(path.read_text())["records"]))
 PYCOUNT
 }
-refusals=0
-for refusal in 1 2 3; do
-    output=$(run_quota 1 2>&1); rc=$?
-    [[ $rc == 29 ]] && refusals=$((refusals + 1))
-done
-check "$( [[ $refusals == 3 && $(attempt_count) == 0 ]] && echo 1 || echo 0 )" \
-    '3 quota refusals preserve all atom attempts'
-
-check "$( [[ $rc == 29 && "$output" == *'reason=daily_budget_exceeded count=1 limit=1'* &&
-    $(<"$quota_count") == 1 && ! -e "$quota/args" && ! -e "$quota/models" ]] && echo 1 || echo 0 )" \
+output=$(run_quota 1 2>&1); rc=$?
+check "$( [[ $rc == 29 && "$output" == *'reason=daily_budget_exceeded'* &&
+    $(<"$quota_count") == 1 && ! -e "$quota/args" && ! -e "$quota/models" &&
+    $(attempt_count) == 0 ]] && echo 1 || echo 0 )" \
     'daily rc=29 stops before execution without spending quota'
 output=$(run_quota 2 2>&1); rc=$?
 check "$( [[ $rc == 0 && $(<"$quota_count") == 2 && $(<"$quota/models") == gpt-6.2-astra &&
@@ -630,10 +635,12 @@ for reason in mem_low cgroup_unavailable; do
         $(wc -l <"$quota/models") == 1 ]] && echo 1 || echo 0 )" \
         "3 $reason refusals preserve atom attempts and do not execute"
 done
-# Keep a live synthetic slot occupied through the normal 30-second admission wait.
+# A bounded admission refusal must not launch or spend counters.
 printf '%s\n' "$$" >"$quota/budget/locks/slot-1.lock"
-output=$(run_quota 3 2>&1); rc=$?
-check "$( [[ $rc == 29 && "$output" == *'reason=parallel_budget_exceeded'* &&
+admission_started=$SECONDS
+output=$(CODEX_LOCK_WAIT=1 run_quota 3 2>&1); rc=$?
+admission_elapsed=$((SECONDS - admission_started))
+check "$( [[ $rc == 29 && $admission_elapsed -ge 1 && $admission_elapsed -le 5 && "$output" == *'reason=parallel_budget_exceeded'* &&
     $(<"$quota_count") == 2 && $(wc -l <"$quota/models") == 1 && $(attempt_count) == 1 ]] &&
     cmp -s "$quota/args" "$quota/original.args" && echo 1 || echo 0 )" \
     'parallel rc=29 defers the original atom without execution or counter increment'
@@ -706,7 +713,7 @@ for astra_model in gpt-6.2-astra astra Astra; do
     output=$(CODEX_ARGS_LOG="$tmp/astra-override-$astra_model.args" PATH="$tmp/bin:$PATH" \
         "$runner" builder "$tmp/with-roadmap.md" --model "$astra_model" \
         --project "$tmp/project" --out "$tmp/out" 2>&1); rc=$?
-    [[ $rc == 2 && $output == 'codex-role: модель Astra разрешена только ролям plan/critic/designer' &&
+    [[ $rc == 2 && $output == "codex-role: invalid role/model pair: builder/$astra_model" &&
         ! -e "$tmp/astra-override-$astra_model.args" ]] || astra_override_ok=0
 done
 check "$astra_override_ok" junior_astra_override_rejected

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codex-role — 13 ролей Codex конвейера (владелец 28.11).
+# codex-role — 15 ролей Codex конвейера (владелец 28.11).
 # Одна роль = один изолированный процесс `codex exec` + один артефакт NN-<role>.md.
 # Постоянное место артефактов: /root/workspaces/tools/docs/codex-audit/<date>/ (не /tmp).
 set -uo pipefail
@@ -15,14 +15,15 @@ usage: codex-role --list
        --writable DIR adds a writable root in workspace-write mode (repeatable)
        --live-checks permits read-only service checks for verifier, analyst, reviewer, and guard
        --model ID overrides the model for builder, tester, integrator, and verifier
-       --effort low|medium|high overrides reasoning effort for the same roles
+       critic accepts only --model gpt-6.3-astra; its effort stays high
+       --effort low|medium|high overrides reasoning effort for builder, tester, integrator, and verifier
        --opencode-session-id ID requires the inherited OpenCode session ID to match ID
        CODEX_ROLE_EXEC_STUB selects a test executable in place of Codex.
        The stub receives the normal exec arguments plus --opencode-session-id ID
        after exec (empty if no parent ID was supplied) and inherits the launcher environment.
 
-Роли (13): plan critic designer explorer analyst builder tester verifier
-           reviewer integrator reporter guard log-auditor
+Роли (15): plan critic designer explorer analyst builder tester verifier
+           reviewer integrator reporter guard log-auditor name-registrar fixture-designer
 
 Артефакт: <out>/NN-<role>.md, на stdout — машинный отчёт строкой:
   RUNNER role=… model=… sandbox=… rc=… bytes=… atom_sha=… out=… transcript=…
@@ -44,12 +45,14 @@ role_spec() {
         reporter)   echo "gpt-6-luna low read-only 12" ;;
         guard)      echo "gpt-6.2-sol high read-only 11" ;;
         log-auditor) echo "gpt-6-luna low read-only 14" ;;
+        name-registrar) echo "gpt-6-luna low read-only 15" ;;
+        fixture-designer) echo "gpt-6.1-sol low read-only 16" ;;
         *) return 1 ;;
     esac
 }
 
 list_roles() {
-    for r in plan critic designer explorer analyst builder tester verifier reviewer integrator reporter guard log-auditor; do
+    for r in plan critic designer explorer analyst builder tester verifier reviewer integrator reporter guard log-auditor name-registrar fixture-designer; do
         read -r m e s o <<<"$(role_spec "$r")"
         printf '%-11s %-14s %-7s %-16s %s\n' "$r" "$m" "$e" "$s" "$o"
     done
@@ -96,25 +99,32 @@ while [[ $# -gt 0 ]]; do
             check_opencode_session=1
             shift 2
             ;;
-        --model|--effort)
+        --model)
+            if [[ -z ${2:-} || $2 == -* ]]; then
+                echo 'codex-role: --model requires a model ID' >&2
+                exit 2
+            fi
             case "$role" in
                 builder|tester|integrator|verifier) ;;
+                critic)
+                    [[ "$2" == gpt-6.3-astra ]] || {
+                        echo 'codex-role: critic model override requires gpt-6.3-astra' >&2
+                        exit 2
+                    }
+                    ;;
                 *) printf 'codex-role: model override not allowed for role %s\n' "$role" >&2; exit 2 ;;
             esac
-            case "$1" in
-                --model)
-                    if [[ -z ${2:-} || $2 == -* ]]; then
-                        echo 'codex-role: --model requires a model ID' >&2
-                        exit 2
-                    fi
-                    model_override=$2
-                    ;;
-                --effort)
-                    case "${2:-}" in
-                        low|medium|high) effort_override=$2 ;;
-                        *) echo 'codex-role: --effort requires low, medium, or high' >&2; exit 2 ;;
-                    esac
-                    ;;
+            model_override=$2
+            shift 2
+            ;;
+        --effort)
+            case "$role" in
+                builder|tester|integrator|verifier) ;;
+                *) printf 'codex-role: effort override not allowed for role %s\n' "$role" >&2; exit 2 ;;
+            esac
+            case "${2:-}" in
+                low|medium|high) effort_override=$2 ;;
+                *) echo 'codex-role: --effort requires low, medium, or high' >&2; exit 2 ;;
             esac
             shift 2
             ;;
@@ -164,19 +174,20 @@ if (( check_opencode_session )) || [[ ${OPENCODE:-} == 1 ]]; then
         exit 2
     fi
 fi
-if ! /root/workspaces/tools/bin/todo-gate --roadmap-check; then
+if ! /root/workspaces/tools/bin/todo-gate --roadmap-check >/dev/null 2>&1; then
     printf 'RUNNER role=%s rc=2 reason=roadmap-control\n' "$role" >&2
     exit 2
 fi
-case "${model_override,,}" in
-    *astra*)
-        case "$role" in
-            plan|critic|designer) ;;
-            *) echo 'codex-role: модель Astra разрешена только ролям plan/critic/designer' >&2; exit 2 ;;
-        esac
+model=${model_override:-$model}
+case "$role:$model" in
+    plan:gpt-6.2-astra|designer:gpt-6.2-astra|critic:gpt-6.2-astra|critic:gpt-6.3-astra) ;;
+    *)
+        if [[ "$role" == plan || "$role" == designer || "$role" == critic || ${model,,} == *astra* ]]; then
+            printf 'codex-role: invalid role/model pair: %s/%s\n' "$role" "$model" >&2
+            exit 2
+        fi
         ;;
 esac
-model=${model_override:-$model}
 case "$model" in
     deepseek/*)
         if [[ -z ${DEEPSEEK_API_KEY:-} ]]; then
@@ -216,6 +227,9 @@ elif [[ -n "$write_passport" ]]; then
     [[ "$write_passport" == /* ]] || { echo 'codex-role: --write-passport требует абсолютный путь' >&2; exit 2; }
     sandbox=workspace-write
     launch_sandbox=workspace-write
+elif [[ "$role" == critic ]]; then
+    launch_sandbox=read-only
+    CODEX_SANDBOX=read-only
 else
     launch_sandbox=${CODEX_SANDBOX:-$sandbox}
 fi
@@ -276,10 +290,10 @@ project_real=$(realpath -e -- "$project") || exit 2
 card=$(cat -- "$atom") || exit 2
 case "$role" in
     builder|tester|integrator)
-        # After the architect returns VERDICT: APPROVED for this exact card version,
-        # the session manager (lead) writes docs/decisions/<5>-architect-approve-<card-basename>.md
-        # with VERDICT: APPROVED, the card sha256 and project. Card content changes require a new verdict.
-        if ! /root/workspaces/tools/bin/architect-gate --atom "$atom" --project "$project"; then
+        # Owner order 29.12.2026: architect-gate verification disabled via state/architect-gate.off.
+        if [[ -e /root/workspaces/tools/state/architect-gate.off ]]; then
+            :
+        elif ! /root/workspaces/tools/bin/architect-gate --atom "$atom" --project "$project"; then
             printf 'RUNNER role=%s rc=1 reason=no-architect-verdict\n' "$role"
             printf 'Expected architect verdict: %s/docs/decisions/<5>-architect-approve-%s.md\n' \
                 "${project%/}" "$(basename -- "${atom%.md}")" >&2
@@ -323,6 +337,10 @@ for raw in open(3, errors="replace"):
     line = re.sub(r"^[-*]\s+", "", raw.strip())
     if line.startswith("## "): section = line[3:].strip()
     if section == "Checks" and (match := re.match(r"(?:\[ \]\s+)?reuse:\s*(.*)", line)): reuse.append(match[1])
+    if section in {"Allowed files", "Файлы"}:
+        (reads if sandbox == "read-only" else targets).extend(
+            str((Path(project) / path).resolve()) for path in re.findall(r"`([^`]+)`", line))
+        continue
     if section != "Files" or not line or line.startswith(("##", "Output: final answer is the artifact")): continue
     if line.startswith("Read-only:"):
         reads.extend(re.findall(r"`([^`]+)`", line) or [line.split(":", 1)[1].strip()])
@@ -341,6 +359,7 @@ for raw in open(3, errors="replace"):
         (reads if match[3] in {"read", "read-only"} else targets).append(match[1] or match[2])
     else: refuse("ambiguous_edit_paths")
 if work_only and not targets and not reads: targets.append(".")
+if sandbox == "workspace-write" and not targets: refuse("ambiguous_edit_paths")
 targets = {(base / target).resolve() for target in targets}
 if targets and (launch == "read-only" or (passport and targets != {Path(passport).resolve()}) or sandbox == "read-only"):
     refuse("readonly_role_edit")
@@ -361,6 +380,37 @@ print(json.dumps([["w", str(p)] for p in targets] + [["r", str((base / p).resolv
 PYTHON
 ); then printf 'RUNNER role=%s rc=2 reason=%s\n' "$role" "${reason:-ambiguous_edit_paths}"; exit 2; fi
 reservation_paths=$reason
+admission_wait=${CODEX_LOCK_WAIT:-30}
+if [[ ! "$admission_wait" =~ ^([0-9]+([.][0-9]+)?|[.][0-9]+)$ ]]; then
+    echo 'codex-role: CODEX_LOCK_WAIT must be a nonnegative number of seconds' >&2
+    exit 2
+fi
+admission_deadline=$(python3 - "$admission_wait" <<'PY'
+import sys, time
+print(time.monotonic() + float(sys.argv[1]))
+PY
+) || exit 2
+admission_deferred() {
+    printf -v runner_line 'RUNNER role=%s rc=29 reason=parallel_budget_exceeded' "$role"
+    printf '%s\n' "$runner_line" >&2
+    return 29
+}
+admission_remaining() {
+    python3 - "$admission_deadline" "$admission_wait" <<'PY'
+import sys, time
+remaining = max(0.0, float(sys.argv[1]) - time.monotonic())
+print(remaining)
+sys.exit(0 if remaining > 0 or float(sys.argv[2]) == 0 else 29)
+PY
+}
+admission_flock() {
+    local remaining rc
+    remaining=$(admission_remaining) || return 3
+    flock -x -w "$remaining" "$1"
+    rc=$?
+    if (( rc == 1 )); then return 3; fi
+    return "$rc"
+}
 active_key=$(printf '%s\0%s\0%s' "$project_real" "$role" "$atom_sha" | sha256sum | cut -d' ' -f1) || exit 2
 active_lock_dir=$project_real/.agent-work/codex-role-active
 refuse_duplicate_lock_path() {
@@ -376,7 +426,10 @@ exec 8>>"$active_lock" || exit 2
 active_fd_path=$(readlink -e -- "/proc/$$/fd/8" 2>/dev/null) || exit 2
 [[ "$active_fd_path" == "$active_lock" ]] || { echo 'codex-role: refusing symlinked duplicate-lock file' >&2; exit 2; }
 # Wait without holding a slot or spending quota; reuse is checked below.
-flock -x 8 || exit 2
+admission_flock 8
+admission_rc=$?
+if (( admission_rc == 3 )); then admission_deferred; exit $?; fi
+(( admission_rc == 0 )) || exit "$admission_rc"
 snapshot=$0
 
 effective_sandbox=$sandbox
@@ -733,11 +786,11 @@ acquire_codex_role_budget() {
     while :; do
         admission=$(
             exec 7>"$budget_dir/count.lock" || exit 2
-            flock -x 7 || exit 2
-            python3 - "$budget_lock_dir" "$$" "${active_key:-}" "${artifact:-}" "${reservation_paths:-[]}" "$max_parallel" "$limit" "${1:-charge}" "$budget_lock_file" <<'PY'
-import datetime, hashlib, json, os, subprocess, sys
+            admission_flock 7 || exit $?
+            python3 - "$budget_lock_dir" "$$" "${active_key:-}" "${artifact:-}" "${reservation_paths:-[]}" "$max_parallel" "$limit" "${1:-charge}" "$budget_lock_file" "$admission_deadline" "$admission_wait" <<'PY'
+import datetime, hashlib, json, os, subprocess, sys, time
 from pathlib import Path
-root, pid, key, artifact, paths, maximum, limit, mode, held = sys.argv[1:]
+root, pid, key, artifact, paths, maximum, limit, mode, held, deadline, wait = sys.argv[1:]
 root, pid, maximum, limit = Path(root), int(pid), int(maximum), int(limit)
 paths = json.loads(paths)
 if artifact:
@@ -773,6 +826,7 @@ if not held:
 else:
     slot = Path(held)
     if not any(p == slot and r["pid"] == pid for p, r in records): sys.exit(2)
+if float(wait) > 0 and time.monotonic() >= float(deadline): sys.exit(3)
 count_file = root.parent / (datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d") + ".count")
 if mode != "reserve":
     try: count = int(count_file.read_text())
@@ -802,6 +856,11 @@ if not held:
                                 "--owner", owner], stdout=subprocess.DEVNULL)
             sys.exit(3 if result.returncode == 75 else 2)
         if not inherited: acquired.append(path)
+    if float(wait) > 0 and time.monotonic() >= float(deadline):
+        for previous in acquired:
+            subprocess.run(["/root/workspaces/tools/bin/tools-lock", "release", previous,
+                            "--owner", owner], stdout=subprocess.DEVNULL)
+        sys.exit(3)
     slot.write_text(json.dumps({"pid": pid, "owner": owner, "key": key, "paths": paths, "tools": acquired}))
 if mode != "reserve": count_file.write_text(str(count + 1) + "\n")
 print(slot)
@@ -809,7 +868,13 @@ PY
         )
         rc=$?
         if (( rc == 0 )); then budget_lock_file=$admission; return 0; fi
-        if (( rc == 3 )); then sleep 0.2; continue; fi
+        if (( rc == 3 )); then
+            if [[ "$admission_wait" != *[1-9]* ]] || ! admission_remaining >/dev/null; then
+                admission_deferred; return $?
+            fi
+            sleep 0.2
+            continue
+        fi
         if (( rc == 29 )); then
             printf -v runner_line 'RUNNER role=%s rc=29 reason=daily_budget_exceeded' "$role"
             printf '%s\n' "$runner_line" >&2
@@ -833,11 +898,14 @@ mem_refuse() {
     return 29
 }
 reserve_role_memory() {
-    local available swap pending=0 file pid amount unit
+    local available swap pending=0 file pid amount unit rc
     [[ -r "$mem_cgroup" ]] && grep -qw memory "$mem_cgroup" && command -v systemd-run >/dev/null || { mem_refuse cgroup_unavailable; return 29; }
     mkdir -p "$mem_dir" || return 2
     exec 6>"$mem_dir/admission.lock" || return 2
-    flock -x 6 || return 2
+    admission_flock 6
+    rc=$?
+    if (( rc == 3 )); then admission_deferred; return $?; fi
+    (( rc == 0 )) || return "$rc"
     read -r available swap < <(awk '/^MemAvailable:/ {m=$2} /^SwapFree:/ {s=$2} END {if (m && s != "") print int(m/1024), int(s/1024)}' "$mem_info")
     local role_var=CODEX_ROLE_MEM_LIMIT_MB_${role^^}
     role_var=${role_var//-/_}

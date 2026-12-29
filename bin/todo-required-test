@@ -1,15 +1,17 @@
-#!/usr/bin/env node
-':' //; exec node "$0" "$@"
+#!/usr/bin/env bash
+exec node --input-type=module - "$0" "$@" <<'TODO_REQUIRED_TEST_JS'
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+const testURL = pathToFileURL(process.argv[2])
 import { DatabaseSync } from "node:sqlite"
 
-const pluginURL = new URL("../opencode-plugins/todo-required/index.js", import.meta.url)
-const gateURL = new URL("../opencode-plugins/todo-gate/index.js", import.meta.url)
+const pluginURL = new URL("../opencode-plugins/todo-required/index.js", testURL)
+const gateURL = new URL("../opencode-plugins/todo-gate/index.js", testURL)
 const fixtureURL = "data:text/javascript," + encodeURIComponent(`
   export const fixture = {}
   export const statSync = (...args) => fixture.stat(...args)
@@ -46,7 +48,7 @@ fixture.append = (_path, line) => appendFileSync(logFile, line)
 fixture.stat = (_path, options) => statSync(switchFile, options)
 const gateCLI = join(temp, "todo-gate")
 // Freeze only the fixture clock; production keeps the real shared clock.
-writeFileSync(gateCLI, readFileSync(new URL("./todo-gate", import.meta.url), "utf8")
+writeFileSync(gateCLI, readFileSync(new URL("./todo-gate", testURL), "utf8")
   .replace('Path(SENTINEL).with_name("todo-gate-claims.sqlite")', 'Path(":memory:")')
   .replace('from time import time', 'def time(): return float(os.environ["TEST_NOW"])'))
 const now = 1800000000000
@@ -59,6 +61,11 @@ const runGate = (args, sessionID) => new Promise((resolve) => {
 let calls = 0
 const realExec = (file, args, options, callback) => {
   calls++
+  if (file === "bash") {
+    assert.deepEqual(args, ["-c", 'source /root/workspaces/tools/bin/gates-mode && gate_decision B todo-required 1'])
+    assert.ok(options.env.OPENCODE_SESSION_ID)
+    return execFile(file, args, options, callback)
+  }
   assert.equal(file, "/root/workspaces/tools/bin/todo-gate")
   assert.ok(["--roadmap-hook", "--check-writes"].includes(args[0]))
   assert.equal(args[1], "--session")
@@ -94,6 +101,12 @@ async function capture(run) {
   return messages
 }
 async function denied(sessionID, code, tool = "shell") {
+  if (process.env.GATES_MODE === "warn") {
+    const messages = await capture(() => before(tool, sessionID))
+    assert.equal(messages.length, 1)
+    assert.ok(messages[0].startsWith(`TODO-REQUIRED[WARN]: ${code}: `))
+    return messages[0]
+  }
   let denial
   const messages = await capture(async () => {
     await assert.rejects(before(tool, sessionID), (error) => { denial = error; return error.code === code })
@@ -113,7 +126,7 @@ delete process.env.TODO_REQUIRED_OFF
 for (const mode of ["warn", "strict"]) {
   process.env.GATES_MODE = mode
   for (const code of ["no_roadmap", "roadmap_stale", "no_active", "no_progress"]) {
-    await check(`${mode}: ${code} has matching DENY log and error`, async () => {
+    await check(`${mode}: ${code} has matching decision and log`, async () => {
       const session = `${mode}-${code}`
       if (code === "roadmap_stale") seed(session, -2700001, active)
       if (code === "no_active") seed(session, 0, [{ content: "Waiting", status: "pending" }])
@@ -124,7 +137,7 @@ for (const mode of ["warn", "strict"]) {
       }
       const message = await denied(session, code)
       if (code === "no_progress") assert.equal(message,
-        "TODO-REQUIRED[DENY]: no_progress: Зафиксируй фактический результат текущего пункта в TODO перед следующим рабочим вызовом")
+        `TODO-REQUIRED[${mode === "warn" ? "WARN" : "DENY"}]: no_progress: Зафиксируй фактический результат текущего пункта в TODO перед следующим рабочим вызовом`)
     })
   }
   await check(`${mode}: exact stale boundary and same-card repeat`, async () => {
@@ -262,3 +275,5 @@ db.close()
 loader.deregister()
 console.log(`todo-required-test: ${passed} passed, ${failed} failed`)
 process.exitCode = failed === 0 ? 0 : 1
+
+TODO_REQUIRED_TEST_JS

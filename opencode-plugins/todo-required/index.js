@@ -15,7 +15,8 @@ const instructions = {
 }
 
 async function enforce({ code, message }, warnOnly = false) {
-  const warning = `TODO-REQUIRED[${warnOnly ? "WARN" : "DENY"}]: ${code}: ${message}`
+  const prefix = warnOnly ? "TODO-REQUIRED[WARN]" : "TODO-REQUIRED[DENY]"
+  const warning = `${prefix}: ${code}: ${message}`
   console.error(warning)
   try {
     appendFileSync(logFile, `${new Date().toISOString()} ${warning}\n`)
@@ -84,6 +85,18 @@ async function checkRoadmap(sessionID) {
   }
 }
 
+async function gateAllows(sessionID) {
+  return await new Promise((resolve) => {
+    try {
+      execFile("bash", ["-c", 'source /root/workspaces/tools/bin/gates-mode && gate_decision B todo-required 1'],
+        { env: { ...process.env, OPENCODE_SESSION_ID: sessionID }, timeout: 2000, killSignal: "SIGKILL" },
+        (error) => resolve(!error))
+    } catch {
+      resolve(false)
+    }
+  })
+}
+
 async function setup(ctx) {
   try {
     if (typeof ctx?.tool?.hook !== "function") return
@@ -117,7 +130,10 @@ async function setup(ctx) {
         progress.set(sessionID, { signature, calls })
         denial = calls >= 3 ? { code: "no_progress", message: instructions.no_progress } : null
       }
-      if (denial) await enforce(denial, denial.code === "gate_unavailable")
+      if (denial) {
+        const warnOnly = denial.code === "gate_unavailable" || await gateAllows(sessionID)
+        await enforce(denial, warnOnly)
+      }
     })
     active = true
   } catch {

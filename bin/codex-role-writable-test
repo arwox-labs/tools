@@ -2,15 +2,24 @@
 set -uo pipefail
 
 bin=$(cd -- "$(dirname -- "$0")" && pwd)
-tmp=$(mktemp -d "$bin/../.agent-work/codex-role-writable-test.XXXXXX") || exit 2
-trap 'rm -rf -- "$tmp"' EXIT
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/codex-role-writable-test.XXXXXX") || exit 2
+trap '"$bin/safe-delete" tmp "$tmp" >/dev/null' EXIT
 cd -- "$tmp" || exit 2
-unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX OPENCODE_SESSION_ID
+unset CODEX_LOCK_SCOPE CODEX_LOCK_WAIT CODEX_ROLE_TIMEOUT CODEX_ROLE_SNAPSHOT CODEX_SANDBOX
+export OPENCODE_SESSION_ID=${OPENCODE_SESSION_ID:-ses_writabletest}
 export ATOM_ATTEMPTS_DIR="$PWD/attempts" CODEX_ARGS_LOG="$PWD/argv"
 extra='quoted "directory" \ 🧪'
 mkdir -p bin project out external "$extra" || exit 2
-printf '## Roadmap\n- [ ] Step 1\n- [ ] Step 2\n' > atom.md
-ln -s /root/workspaces alias || exit 2
+printf 'id: writable-test\n## Roadmap\n- [ ] Step 1\n- [ ] Step 2\n' > atom.md
+
+approve_atom() {
+    local digest project
+    digest=$(sha256sum atom.md) || return
+    project=$(cd -- "$PWD/project" && pwd -P) || return
+    mkdir -p "$project/docs/decisions" || return
+    printf 'VERDICT: APPROVED\nsha256: %s\nproject: %s\n' "${digest%% *}" "$project" \
+        > "$project/docs/decisions/00001-architect-approve-writable-test.md"
+}
 
 cat > bin/codex <<'STUB'
 #!/usr/bin/env bash
@@ -18,6 +27,17 @@ printf '%s\0' "$@" > "$CODEX_ARGS_LOG"
 [[ ! -v CODEX_TEST_WRITE ]] || echo changed > "$CODEX_TEST_WRITE" || exit 2
 echo PASS
 STUB
+export CODEX_ROLE_TEST_MEM_DIR="$PWD/memory" CODEX_ROLE_TEST_MEMINFO="$PWD/meminfo"
+export CODEX_ROLE_TEST_CGROUP="$PWD/controllers"
+mkdir memory
+printf 'memory cpu\n' > controllers
+printf 'MemAvailable: 8192000 kB\n' > meminfo
+cat > bin/systemd-run <<'STUB'
+#!/usr/bin/env bash
+while [[ ${1:-} != bash ]]; do (( $# )) || exit 2; shift; done
+exec "$@"
+STUB
+chmod +x bin/systemd-run
 cat > bin/find <<'STUB'
 #!/usr/bin/env bash
 [[ $1 == /root/.codex/sessions ]] && exit 0
@@ -44,20 +64,23 @@ check() {
 reject() {
     local expected=$1 output rc
     shift
+    approve_atom || return
     output=$("${runner[@]}" "$@" 2>&1)
     rc=$?
     [[ $rc -eq 2 && "$output" == "$expected" && ! -e "$CODEX_ARGS_LOG" ]]
 }
 
+approve_atom || exit 2
 check 'help lists --writable' grep -Fq -- '--writable DIR' < <("$bin/codex-role" --help)
 check 'missing option value' reject 'codex-role: writable dir not found: ' --writable
 check 'unknown directory' reject 'codex-role: writable dir not found: missing' --writable missing
 check 'regular file' reject 'codex-role: writable dir not found: atom.md' --writable atom.md
-for dir in /root/workspaces /root/workspaces/secrets /root/.ssh alias; do
+for dir in /root/workspaces /root/workspaces/secrets /root/.ssh /proc/self/root/root/workspaces; do
     check "refuses $dir" reject 'codex-role: refused writable dir' --writable "$dir"
 done
 
 write_outside_project() {
+    approve_atom || return
     CODEX_TEST_WRITE="$PWD/external/changed" "${runner[@]}" --writable external --writable "$extra" >/dev/null
 }
 check 'workspace-write recognizes a change outside the project' write_outside_project
@@ -77,5 +100,48 @@ assert roots[0] == sys.argv[1] and roots[-2:] == sys.argv[2:], roots
 assert args[args.index("-s") + 1] == "workspace-write"
 PY
 
-printf 'codex-role-writable-test: %s passed, %s failed\n' "$passed" "$failed"
+shared_locks() {
+    python3 - "$bin" "$PWD" <<'PYTEST'
+import concurrent.futures
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+bin_dir, scratch = map(Path, sys.argv[1:])
+shared = bin_dir.parent / ".tools-lock"
+args = Path(os.environ["CODEX_ARGS_LOG"]).read_bytes().decode().split("\0")
+config = next(value for flag, value in zip(args, args[1:])
+              if flag == "-c" and value.startswith("sandbox_workspace_write.writable_roots="))
+roots = tomllib.loads(config)["sandbox_workspace_write"]["writable_roots"]
+assert str(shared) in roots and str(bin_dir.parent) not in roots, roots
+path = bin_dir / ("lock-test-" + scratch.name)
+env = dict(os.environ, TOOLS_LOCK_DIR=str(shared))
+def run(owner, command):
+    return subprocess.run([str(bin_dir / "tools-lock"), command, str(path),
+                           "--owner", owner], env=env, capture_output=True)
+try:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda owner: run(owner, "acquire"), ("test-a", "test-b")))
+    assert sorted(result.returncode for result in results) == [0, 75], results
+    owner = "test-a" if results[0].returncode == 0 else "test-b"
+    assert run(owner, "renew").returncode == 0
+finally:
+    for owner in ("test-a", "test-b"):
+        run(owner, "release")
+PYTEST
+}
+approve_atom || exit 2
+"${runner[@]}" --writable "$bin/../.tools-lock" >/dev/null
+check 'shared lock has 1 owner and refuses a concurrent contender' shared_locks
+printf '## Files\n- `%s/external/forbidden` (edit)\n' "$PWD" >> atom.md
+approve_atom || exit 2
+output=$("${runner[@]}" --writable "$bin/../.tools-lock" 2>&1)
+rc=$?
+check 'refuses a card writing outside assigned roots' test "$rc" -eq 2
+check 'outside file remains absent' test ! -e "$PWD/external/forbidden"
+check 'refusal identifies writable boundary' grep -q 'edit_path_outside_writable' <<<"$output"
+
+printf 'codex-role-writable-test: %s passed, %s failed\n'  "$passed" "$failed"
 (( failed == 0 ))
