@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fail() { echo "gate: NOT READY $*" >&2; exit 2; }
+hash() { sha256sum -- "$1" | cut -d ' ' -f1; }
+approved() { grep -qx 'VERDICT: APPROVED' "$1" && grep -q 'ACCEPT' "$1"; }
+[[ $# -ge 2 ]] || fail 'usage: record|check FILE --project DIR'
+mode=$1; record=$2; shift 2
+project=; task=; plan=; card=; brief=; paths=; critic=; designer=
+while (( $# )); do
+    [[ $# -ge 2 && -n $2 ]] || fail 'missing option value'
+    case $1 in
+        --project) project=$2 ;; --task) task=$2 ;; --plan) plan=$2 ;;
+        --card) card=$2 ;; --brief) brief=$2 ;; --paths) paths=$2 ;;
+        --critic) critic=$2 ;; --designer) designer=$2 ;;
+        *) fail "unknown option $1" ;;
+    esac
+    shift 2
+done
+[[ -d $project ]] || fail 'project missing'
+project=$(cd "$project" && pwd)
+case $record in /*) ;; *) record=$PWD/$record ;; esac
+cd "$project"
+if [[ $mode == record ]]; then
+    [[ ! -e $record && ! -L $record ]] || fail 'record exists'
+    [[ -n $task && -n ${paths//[[:space:]]/} ]] || fail 'task or paths missing'
+    for input in "$plan" "$card" "$critic" "$designer"; do
+        [[ -f $input ]] || fail "input missing: $input"
+    done
+    [[ -z $brief || -f $brief ]] || fail 'brief missing'
+    approved "$critic" && approved "$designer" || fail 'verdict not approved'
+    base=$(git rev-parse HEAD) || fail 'base SHA unavailable'
+    [[ $base =~ ^[[:xdigit:]]{40}$ ]] || fail 'invalid base SHA'
+    plan_hash=$(hash "$plan"); card_hash=$(hash "$card")
+    critic_hash=$(hash "$critic"); designer_hash=$(hash "$designer")
+    brief_hash=; [[ -z $brief ]] || brief_hash=$(hash "$brief")
+    (
+        set -o noclobber
+        printf 'Task: %s\nStatus: Approved\nBase-SHA: %s\n' "$task" "$base"
+        printf 'Plan: %s\nPlan-SHA256: %s\nCard: %s\nCard-SHA256: %s\n' "$plan" "$plan_hash" "$card" "$card_hash"
+        printf 'Brief: %s\nBrief-SHA256: %s\nPaths: %s\n' "$brief" "$brief_hash" "$paths"
+        printf 'Critic: %s\nCritic-SHA256: %s\nDesigner: %s\nDesigner-SHA256: %s\n' "$critic" "$critic_hash" "$designer" "$designer_hash"
+    ) > "$record" || fail 'cannot write record'
+    echo "gate: recorded task=$task"
+elif [[ $mode == check ]]; then
+    [[ -f $record ]] || fail 'record missing'
+    declare -A fields=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line == *': '* ]] || continue
+        key=${line%%: *}; fields["$key"]=${line#*: }
+    done < "$record"
+    [[ ${fields[Status]-} != Revoked ]] || fail 'revoked'
+    for key in Task Status Base-SHA Plan Plan-SHA256 Card Card-SHA256 Paths Critic Critic-SHA256 Designer Designer-SHA256; do
+        [[ -n ${fields[$key]-} ]] || fail "missing field: $key"
+    done
+    [[ ${fields[Status]} == Approved ]] || fail 'status not approved'
+    [[ ${fields[Base-SHA]} =~ ^[[:xdigit:]]{40}$ ]] || fail 'invalid base SHA'
+    [[ -n ${fields[Paths]//[[:space:]]/} ]] || fail 'paths empty'
+    [[ -v fields[Brief] && -v fields[Brief-SHA256] ]] || fail 'brief fields missing'
+    for key in Plan Card Brief Critic Designer; do
+        input=${fields[$key]-}; digest=${fields[$key-SHA256]-}
+        if [[ $key == Brief && -z $input ]]; then
+            [[ -z $digest ]] || fail 'brief hash without file'
+            continue
+        fi
+        [[ -f $input ]] || fail "file missing: $key"
+        actual=$(hash "$input") || fail "cannot hash: $key"
+        [[ $actual == "$digest" ]] || fail "hash mismatch: $key"
+    done
+    approved "${fields[Critic]}" && approved "${fields[Designer]}" || fail 'verdict not approved'
+    echo "gate: READY task=${fields[Task]} plan_sha=${fields[Plan-SHA256]}"
+else
+    fail 'unknown command'
+fi

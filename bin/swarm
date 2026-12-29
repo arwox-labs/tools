@@ -18,6 +18,7 @@ Usage: swarm <role> <args...>
        swarm land <card> --project DIR --message MSG [--dry-run]
        swarm config-check <file>...
        swarm approve <out-card> ...
+       swarm gate record|check ...
        swarm digest <export.md> --out-dir DIR [--chunk-bytes N]
        swarm off|on
        swarm pilot bitrix on|off
@@ -107,6 +108,7 @@ if [[ -e "$FLAG" ]]; then
 fi
 
 case "${1-}" in
+    gate) exec "$TOOLS/bin/swarm-gate" "${@:2}" ;;
     approve) exec "$TOOLS/bin/swarm-approve" "${@:2}" ;;
     digest) exec "$TOOLS/bin/swarm-digest" "${@:2}" ;;
     preflight) exec "$TOOLS/bin/swarm-preflight" "${@:2}" ;;
