@@ -160,8 +160,8 @@ def check(args):
         if item["class"] in PATTERNS
         and now - timedelta(seconds=3600) <= datetime.fromisoformat(item["utc"]) <= now
     ]
-    if len({item["class"] for item in attempts}) < 2:
-        return refuse("At least 2 recent failures from distinct eligible classes are required")
+    if len({item.get("evidence_sha256") for item in attempts}) < 2:
+        return refuse("At least 2 recent eligible failures are required")
     signals, probes = independent_signals()
     if not signals:
         return refuse("Independent probes did not confirm an outage")
@@ -232,8 +232,8 @@ def clear():
 
 def positive_ttl(value):
     seconds = int(value)
-    if seconds <= 0:
-        raise argparse.ArgumentTypeError("TTL must be positive")
+    if seconds <= 0 or seconds > 1800:
+        raise argparse.ArgumentTypeError("TTL must be 1..1800")
     return seconds
 
 
