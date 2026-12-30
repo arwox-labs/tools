@@ -192,6 +192,7 @@ For a WordPress project read `references/scaffold-wordpress.md` before proposing
 `--dry-run` asks 0 questions and does not write a flag. In `FULL`, when `STATE=missing` and code `10`, create the flag on the first run only after confirming the stack with `/root/workspaces/tools/bin/init-flag write . --contract 1 --stack <confirmed>`, then repeat `/root/workspaces/tools/bin/init-flag check .`. For `STATE=resync` and code `11`, synchronize the flag only in `FULL`, also after stack confirmation, and repeat the check. A contract-version mismatch means the flag needs synchronization, not that the project is in error.
 
 ## Shared FULL intake
+- **PoC mode (conditional)** — When a decision depends on an untested technical hypothesis, follow [PoC mode](references/poc.md); a project with a confirmed decision proceeds without PoC and creates no `docs/PoC.md`.
 
 After status and scope checks, apply this section to the first task in both FULL branches.
 
