@@ -39,9 +39,20 @@ else
     case $role in plan|critic|designer) limit=2000 ;; esac
     (( bytes <= limit )) || fail "card exceeds $limit bytes"
     grep -q '^Goal:' "$card" || fail 'missing Goal:'
-    for section in Files Contract Checks Roadmap Prohibitions 'Fail condition'; do
-        grep -Eq "^## ${section}[[:space:]]*$" "$card" || fail "missing section: $section"
-    done
+    case $role in
+        plan|critic|designer)
+            grep -Eq '^## Scope[[:space:]]*$' "$card" || fail 'missing section: Scope'
+            if grep -Eq '^## Files[[:space:]]*$' "$card"; then fail 'forbidden section: Files'; fi
+            for section in Contract Checks Roadmap Prohibitions 'Fail condition'; do
+                grep -Eq "^## ${section}[[:space:]]*$" "$card" || fail "missing section: $section"
+            done
+            ;;
+        *)
+            for section in Files Contract Checks Roadmap Prohibitions 'Fail condition'; do
+                grep -Eq "^## ${section}[[:space:]]*$" "$card" || fail "missing section: $section"
+            done
+            ;;
+    esac
     count=$(awk '/^## / {active=($0 ~ /^## Roadmap[[:space:]]*$/); next} active && /^- \[ \]/ {n++} END {print n+0}' "$card")
     (( count >= 2 )) || fail 'Roadmap requires >=2 unchecked items'
     case $role in
