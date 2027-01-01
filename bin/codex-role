@@ -1249,15 +1249,14 @@ case "$role" in
         fi
         mkdir -p "$astra_dir" || exit 2
         astra_key=$(printf '%s\0%s' "$project_real" "$astra_task" | sha256sum | cut -d' ' -f1) || exit 2
-        astra_claim=$astra_dir/$astra_key.claim
         exec {astra_slot_fd}>"$astra_dir/$astra_key.lock" || exit 2
         flock "$astra_slot_fd" || exit 2
         decision_id=$(card_id) || exit 2
         decision_key=$(printf '%s\0' "$decision_id" "$base_sha" "$brief_sha" "$atom_sha" | sha256sum | cut -d' ' -f1)
-        if [[ -e "$astra_claim" ]] && ! grep -Fxq -- "$decision_key" "$astra_claim"; then
-            printf '%s\n' 'BLOCKED quota_exhausted_requires_owner_limit'
-            printf 'RUNNER role=%s rc=29 reason=quota_exhausted_requires_owner_limit blocked=1\n' "$role"
-            exit 29
+        astra_legacy=$astra_dir/$astra_key.claim
+        astra_claim=$astra_dir/$astra_key.$decision_key.claim
+        if [[ -e "$astra_legacy" ]] && grep -Fxq -- "$decision_key" "$astra_legacy"; then
+            astra_claim=$astra_legacy
         fi
         ;;
 esac
