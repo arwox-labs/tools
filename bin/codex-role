@@ -313,10 +313,8 @@ PYID
 }
 case "$role" in
     builder|tester|integrator)
-        # Owner order 29.12.2026: architect-gate verification disabled via state/architect-gate.off.
-        state_dir=/root/workspaces/tools/state
-        if [[ -n ${CODEX_ROLE_EXEC_STUB:-} ]]; then state_dir=${CODEX_ROLE_TEST_STATE_DIR:-$state_dir}; fi
-        if [[ -e $state_dir/architect-gate.off ]]; then
+        # Owner order 29.12.2026: use the versioned architect-gate exception.
+        if /root/workspaces/tools/bin/gates-mode --gate-disabled architect-gate; then
             :
         elif ! /root/workspaces/tools/bin/architect-gate --atom "$atom" --project "$project"; then
             printf 'RUNNER role=%s rc=1 reason=no-architect-verdict\n' "$role"

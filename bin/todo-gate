@@ -29,8 +29,7 @@ WAIT_SECONDS = 4
 INPUT_LIMIT = 1024 * 1024
 
 
-SENTINEL = "/root/workspaces/tools/state/gate.off"
-CLAIMS_DATABASE = Path(SENTINEL).with_name("todo-gate-claims.sqlite")
+CLAIMS_DATABASE = Path("/root/workspaces/tools/state/todo-gate-claims.sqlite")
 DATABASE = "/root/.local/share/opencode/opencode.db"
 STATUSES = ("completed", "cancelled", "failed", "in_progress", "pending")
 TERMINAL = frozenset(("completed", "cancelled", "failed"))
@@ -86,32 +85,6 @@ def bounded_bytes(fd):
 
 def bounded_input(fd):
     return bounded_bytes(fd).decode("utf-8")
-
-
-def switch_on():
-    if os.environ.get("TODO_GATE_OFF") == "1":
-        return True
-    try:
-        info = os.lstat(SENTINEL)
-    except FileNotFoundError:
-        return False
-    if not stat.S_ISREG(info.st_mode):
-        warn("invalid_sentinel")
-        return False
-    return True
-
-
-# This precedes argument scope parsing, stdin, fd 3, and SQLite.
-if "--roadmap-check" not in sys.argv[1:] and (RECOVER or not RECONCILE):
-    report = error if MANDATORY or APPEND else warn
-    try:
-        disabled = switch_on()
-    except OSError:
-        sys.exit(recovery_error("source_unavailable") if RECOVER else report("source_unavailable"))
-    if disabled:
-        if RECOVER:
-            sys.exit(recovery_error("gate_off"))
-        sys.exit(error("gate_off") if MANDATORY or APPEND else 0)
 
 
 class ClaimSourceError(ValueError):
@@ -1538,9 +1511,6 @@ def roadmap_state(session):
 
 
 def roadmap_check():
-    if os.path.exists("/root/workspaces/tools/state/roadmap-check.off"):
-        print("TODO-GATE: ALLOW roadmap check off")
-        return 0
     session = os.environ.get("OPENCODE_SESSION_ID", "")
     if not nonblank(session):
         return error("roadmap_session_missing")
