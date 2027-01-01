@@ -85,9 +85,7 @@ function readRecord(read, scope) {
 }
 
 export function killSwitch() {
-  if (process.env.TODO_GATE_OFF === "1") return true
-  try { fs.statSync("/root/workspaces/tools/state/gate.off"); return true }
-  catch (error) { if (error.code === "ENOENT") return false; warn("kill_switch_unavailable"); return true }
+  return false
 }
 
 function warn(code, report = console.warn) {

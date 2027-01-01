@@ -3,7 +3,6 @@ import { appendFileSync, statSync } from "node:fs"
 
 const gatePath = "/root/workspaces/tools/bin/todo-gate"
 const logFile = "/root/workspaces/tools/state/todo-required.log"
-const switchFile = "/root/workspaces/tools/state/todo-required.off"
 const workTools = new Set(["shell", "bash", "execute", "write", "edit"])
 
 const instructions = {
@@ -115,12 +114,7 @@ async function setup(ctx) {
       if (["todowrite", "todo-write"].includes(input?.tool ?? input?.name)) cache.delete(input.sessionID)
     })
     await ctx.tool.hook("execute.before", async (input, output) => {
-      if (!active || process.env.TODO_REQUIRED_OFF === "1") return
-      try {
-        if (statSync(switchFile, { throwIfNoEntry: false })) return
-      } catch {
-        // An unreadable switch does not disable enforcement.
-      }
+      if (!active) return
       const { sessionID } = input ?? {}
       if (!sessionID) return
 

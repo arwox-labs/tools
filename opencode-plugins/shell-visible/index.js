@@ -1,7 +1,7 @@
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 
-const switchFile = "/root/workspaces/tools/state/shell-visible.off";
 const warningLog = "/root/workspaces/tools/state/shell-visible.log";
 const database = "/root/.local/share/opencode/opencode.db";
 const leadSessions = new Map();
@@ -299,10 +299,6 @@ function isLeadSession(sessionID) {
   }
 }
 
-function visibilityDisabled() {
-  return process.env.SHELL_VISIBLE_OFF === "1" || fs.existsSync(switchFile);
-}
-
 const classBViolations = new Set([
   "lead_tool_write", "detach", "codex_foreground", "background_chain", "write_unknown", "lead_write", "launcher",
 ]);
@@ -318,7 +314,7 @@ function findFinding(event, ctx) {
       return ["tool_write_unknown", "write destination cannot be determined; specify a valid path"];
     }
     if (isSecretPath(path, directory)) return secretWrite;
-    if (!visibilityDisabled() && isProtectedPath(path, directory) && isLeadSession(event.sessionID)) {
+    if (isProtectedPath(path, directory) && isLeadSession(event.sessionID)) {
       return ["lead_tool_write", "delegate repo writes to codex-role builder"];
     }
     return;
@@ -345,7 +341,6 @@ function findFinding(event, ctx) {
     if (isSecretPath(path, directory)) return secretWrite;
   }
 
-  if (visibilityDisabled()) return;
   if (commands.some(([program]) => detachProgram.test(program))) {
     return ["detach", "keep the process attached to the Shell"];
   }
@@ -373,7 +368,16 @@ function beforeExecute(event, ctx) {
   const finding = findFinding(event, ctx);
   if (!finding) return;
   const [code, reason] = finding;
-  if (classBViolations.has(code) && process.env.GATES_MODE !== "strict") {
+  let warnOnly = false;
+  if (classBViolations.has(code)) {
+    try {
+      warnOnly = execFileSync("/root/workspaces/tools/bin/gates-mode", ["--mode"],
+        { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "pipe"] }).trim() === "warn";
+    } catch {
+      // A policy read failure preserves the existing refusal.
+    }
+  }
+  if (warnOnly) {
     const tool = event.tool ?? event.name;
     const sessionID = typeof event.sessionID === "string" ? event.sessionID : null;
     const warning = `VISIBLE[WARN] ${code}: ${JSON.stringify({ tool, sessionID })}\n`;
