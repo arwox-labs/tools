@@ -500,7 +500,7 @@ cleanup_tmp() {
   [ -d "$root" ] && [ ! -L "$root" ] || return 0
   local -a live_cwds=() candidates=()
   local -A open_fds=()
-  local cwd tgt p name c skip deleted=0 fd top sub
+  local cwd tgt p name c skip deleted=0 skipped=0 protected fd top sub
   # Один проход по cwd живых процессов до цикла кандидатов.
   for cwd in /proc/[0-9]*/cwd; do
     [ -L "$cwd" ] || continue
@@ -533,9 +533,21 @@ cleanup_tmp() {
     done
     [ "$skip" -eq 1 ] && continue
     [ -n "${open_fds[$p]:-}" ] && continue
+    protected=$(find -P "$p" \( -name .git -o -name '*.git' -o -name '.env*' -o -name '*token*' -o -name '*.pem' -o -name '*.key' \) -print -quit 2>/dev/null) || protected=scan-failed
+    if [ -n "$protected" ]; then
+      journal_row tmp skipped "$p" - - - protected
+      skipped=$((skipped + 1))
+      continue
+    fi
+    if [ -L "$p" ] || [ -n "$(find -P "$p" -type l -print -quit 2>/dev/null)" ]; then
+      journal_row tmp skipped "$p" - - - symlink
+      skipped=$((skipped + 1))
+      continue
+    fi
     candidates+=("$p")
   done < <({ find -P "$root" -mindepth 1 -maxdepth 1 -mmin +"$age_min" ! -type s -print0 2>/dev/null
              [ -d "$root/opencode" ] && [ ! -L "$root/opencode" ] && find -P "$root/opencode" -mindepth 1 -maxdepth 1 -mmin +"$age_min" ! -type s -print0 2>/dev/null; } )
+  echo "tmp: skipped $skipped protected" >>"$DR_LOG"
   [ "${#candidates[@]}" -gt 0 ] || return 0
   [ "${#candidates[@]}" -gt "$max" ] && candidates=("${candidates[@]:0:$max}")
   if [ "$MODE" = dry-run ]; then
@@ -544,17 +556,19 @@ cleanup_tmp() {
     done
     return 0
   fi
-  if [ "$root" = /tmp ]; then
-    nice -n 19 ionice -c3 "$TOOLS/bin/safe-delete" tmp "${candidates[@]}" 2>>"$DR_LOG"
-  else
-    nice -n 19 ionice -c3 rm -r -- "${candidates[@]}" 2>>"$DR_LOG"
-  fi
   for p in "${candidates[@]}"; do
-    if [ -e "$p" ]; then
-      journal_row tmp failed "$p" - - - "removal failed"
+    if [ "$root" = /tmp ]; then
+      nice -n 19 ionice -c3 "$TOOLS/bin/safe-delete" tmp "$p" 2>>"$DR_LOG" || :
     else
+      nice -n 19 ionice -c3 rm -r -- "$p" 2>>"$DR_LOG" || :
+    fi
+    if [ ! -e "$p" ]; then
       journal_row tmp deleted "$p" - - - -
       deleted=$((deleted + 1))
+    else
+      journal_row tmp skipped "$p" - - - "safe-delete refused"
+      skipped=$((skipped + 1))
+      continue
     fi
   done
   echo "tmp: deleted $deleted" >>"$DR_LOG"
@@ -1036,7 +1050,7 @@ clean_dir() { # base mtime class
   [ "$(realpath -e -- "$base" 2>/dev/null)" = "$base" ] || return 0
   # ponytail: skip a whole cache containing project markers; narrower cleanup needs owner approval.
   marker=$(find -P "$base" \( -name .git -o -name package.json -o -name pyproject.toml -o -name Cargo.toml -o -name go.mod -o -name '*.py' -o -name '*.js' -o -name '*.sh' \) -print -quit 2>/dev/null)
-  [ -z "$marker" ] || return 0
+  [ "$base" = /root/.nvm/.cache ] || [ -z "$marker" ] || return 0
   handle "$cls" < <(find -P "$base" -mindepth 1 -mtime "+$mtime" -type f -print0 2>/dev/null)
 }
 
