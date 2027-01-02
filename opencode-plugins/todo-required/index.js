@@ -1,5 +1,13 @@
 import { execFile } from "node:child_process"
 import { appendFileSync, statSync } from "node:fs"
+import { resolve, sep } from "node:path"
+
+export function isIncidentsDir(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return false
+  const directory = resolve(dir)
+  const incidents = "/root/workspaces/projects/incidents"
+  return directory === incidents || directory.startsWith(incidents + sep)
+}
 
 const gatePath = "/root/workspaces/tools/bin/todo-gate"
 const logFile = "/root/workspaces/tools/state/todo-required.log"
@@ -146,6 +154,10 @@ async function setup(ctx) {
       }
       if (denial.code === "ok") return
       if (denial) {
+        if (denial.code === "no_active" && isIncidentsDir(ctx.location?.directory)) {
+          await enforce(denial, true)
+          return
+        }
         const warnOnly = denial.code === "gate_unavailable" || denial.code === "roadmap_stale" || await gateAllows(sessionID)
         await enforce(denial, warnOnly)
       }
